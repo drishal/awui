@@ -186,8 +186,8 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 
 | Tool | Arguments | Serves |
 |---|---|---|
-| `delegate_task` | `brief` (1–32 000 chars), `harness`, `profile`, `model`, `thinkingLevel`, `permissionMode`, `role`, `title`, `workspaceId`, `isolation` (`worktree`), `notify`, `clientRequestId`, `writeScope` (≤8 globs of ≤128 chars) | yes |
-| `plan_workers` | `action` = `save` (title, ≤16 tasks with id/prompt/harness/model/role/writeScope/dependsOn; a saved `role` alone brings its harness, model, access and instructions, as on `delegate_task`; `maxParallel` 1–4, optional planId), `confirm` or `cancel` (planId) | yes |
+| `delegate_task` | `brief` (1–32 000 chars), `harness`, `profile`, `model`, `thinkingLevel`, `permissionMode`, `role`, `title`, `workspaceId`, `isolation` (`worktree`), `notify`, `clientRequestId`, `writeScope` (≤8 globs of ≤128 chars), `replaces` (a task this one [takes over](#handing-a-task-over)) | yes |
+| `plan_workers` | `action` = `save` (title, ≤16 tasks with id/prompt/harness/model/role/writeScope/dependsOn; a saved `role` alone brings its harness, model, access and instructions, as on `delegate_task`; `maxParallel` 1–4, optional planId), `confirm` or `cancel` (planId); on the native server also `recipe` (title, tasks) and `save` from a [recipe](#recipes) (`recipe`, `inputs`, `skip`) | yes |
 | `task_review` | `taskId` (isolated tasks only) | yes |
 | `task_status` | `taskId` (omitted: every task this chat started) | yes |
 | `task_cancel` | `taskId` (idempotent) | yes |
@@ -203,7 +203,7 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `fetch_content` | `url` or `urls` (≤4, http/https only), `mode` (`readable`/`raw`); same listing rule | yes |
 | `get_search_content` | `responseId`, `offset`, `limit` (≤20 000), `findText`; same listing rule | yes |
 | `routine_propose` | `name` (≤80 chars), `prompt` (1–4 000 chars), `schedule` (`{interval, minutes}` 5 to 10 080, or `{cron, expr}`), `botId` (only the caller's own bot), `roomId`, `waitMs` (≤110 000, optional) | yes |
-| `role_propose` | `action` (`save` by default, `remove`, `starters`), `id`, `route`, `prompt`, `harness`, `model`, `thinkingLevel`, `access`, `isolation`, `waitMs` (optional) | yes |
+| `role_propose` | `action` (`save` by default, `remove`, `starters`), `id`, `route`, `prompt`, `harness`, `model`, `thinkingLevel`, `access`, `isolation`, `scope` (`chat` for [this chat only](#an-agent-for-one-chat)), `waitMs` (optional) | yes |
 | `schedule_heartbeat` | `name` (≤80 chars), `prompt` (1–32 000 chars), `intervalMs` (5 minutes to a day), `maxRuns` (≤10 000, optional), `cancelId` (optional) | yes |
 | `pr_read` | `pr` (number; omitted: the current branch's PR) | yes |
 | `ci_logs` | `pr`, `check` (a failing check's name) | yes |
@@ -393,6 +393,48 @@ so a restart does not lose it; the agent that asked hears the answer only if it 
 The chat's tool card names the role, its harness and model, and where it stands (waiting for
 approval, saved, removed, declined, or approved but not saved). A `delegate_task` result names the model and the saved role that
 took the task.
+
+### An agent for one chat
+
+`role_propose` with `scope: "chat"` makes the role at once, with no card, and offers it to that chat
+alone. It gives the agent nothing it could not already pass to `delegate_task` in one call; it only
+saves repeating the instructions. The same id again changes it, `remove` drops it, and calling
+`role_propose` with its id and no `scope` raises the ordinary Save card with what the chat's role says
+filled in, so a role that worked can be kept. A saved agent's id is refused (`invalid_role`). At most
+eight per chat and 200 in all are kept, in `orchestration/chat-roles.json`.
+
+## Recipes
+
+A recipe is a [plan](#tools) kept to draft from again. Its prompts may hold `{{blanks}}`. An agent asks
+to keep one with `plan_workers` action `recipe` (`title`, `tasks`, `maxParallel`); the person answers one
+card that shows every step in full, with **Save** and **Decline**. After that `list_profiles` names it
+with its steps and blanks, and `plan_workers` action `save` with `recipe`, `inputs` (a value for each
+blank) and `skip` (steps to leave out; what waited on one waits on what it waited on) drafts an
+ordinary plan, still a draft until it is confirmed. A blank with no value is refused
+(`invalid_recipe`), as is a name nothing has (`unknown_recipe`). Settings → **Agents** lists them with
+**Delete** and Undo (`GET /api/recipes`, `PUT`/`DELETE /api/recipes/:id`); at most 32, in
+`orchestration/recipes.json`. The native awui-serve only: the Node server answers `unsupported`.
+
+## Lineups
+
+A lineup is a name for which model and level each agent runs on: one for a hard week, one for a tight
+budget. It is kept with `PUT /api/lineups/:id` (`name`, and `agents` as `botId`, `model`,
+`thinkingLevel`), listed by `GET`, removed by `DELETE`; at most 32, in `orchestration/lineups.json`. It
+names no harness, since an agent keeps its own, and saving one changes nothing. Switching is the
+client's work: Settings → **Agents** shows each agent whose model or level would change, and **Apply**
+saves those agents one by one through `/api/bots/:id`, so each change is a version that can be restored.
+The native awui-serve only; the web hides both lists on a server without them.
+
+## Handing a task over
+
+`delegate_task` with `replaces` (a task id of this chat) stops that task and starts this one in its
+place, for work that went to the wrong agent. The new brief is the caller's, so it can say what the first
+one got wrong. The place it frees counts, so a chat at its limit can still hand work over, and a launch
+the limits refuse stops nothing. It works only when the first task left nothing behind in the shared
+project: it was read-only, or had its own worktree. Otherwise it is refused `unsafe_replace` and the
+caller is told to cancel, look at the tree, and delegate what is left. (The Node server records no
+access, so there only a worktree task can be handed over.) Work is handed over once: a task that
+replaced another, or was replaced, answers `already_replaced`.
 
 ## Routine proposals
 
@@ -824,6 +866,10 @@ parsing the words:
 | `no_watch` | 404 | this chat holds no PR watch by that URL (or none at all) |
 | `no_failure` | 409 | no failing check to read or re-run by that name on that PR |
 | `cancel_timeout` | 504 | a cancelled task's chat did not settle within five seconds; the record still says cancelled |
+| `already_replaced` | 409 | the task `replaces` names was already handed over once |
+| `unsafe_replace` | 409 | that task could write in the shared project, so it may have left changes there |
+| `unknown_recipe` | 404 | no saved recipe has that name |
+| `invalid_recipe` | 400 | a blank has no value, or the steps make no valid plan |
 
 ## At-least-once
 

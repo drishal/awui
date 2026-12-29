@@ -262,7 +262,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
             notify: request.notify.unwrap_or_default(), client_request_id: request.client_request_id.clone(), wake: Default::default(),
             // Managed checkout allocation belongs to the transport; no placeholder worktree is claimed here.
             isolation: None,
-            scope: scoped(request, &workspace_path, &id), computer: request.computer.as_ref().map(|computer| crate::types::TaskComputer { id: computer.clone(), name: computer.clone(), folder: request.folder.clone(), remote_task: None, link_origin: None }), bot: launch.bot.clone(), access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()),
+            scope: scoped(request, &workspace_path, &id), computer: request.computer.as_ref().map(|computer| crate::types::TaskComputer { id: computer.clone(), name: computer.clone(), folder: request.folder.clone(), remote_task: None, link_origin: None }), bot: launch.bot.clone(), access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()), replaces: request.replaces.clone(),
         };
         self.ledger.tasks.insert(0, task.clone());
         self.ledger.runtime.launches.insert(id.clone(), launch.clone());
@@ -318,7 +318,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         launch.harness_id=child.harness_id.clone().unwrap_or_else(||caller.harness_id.clone());
         launch.model=request.model.clone();launch.thinking_level=request.thinking_level.clone();launch.read_only=request.access==Some(crate::Access::ReadOnly);launch.isolation=request.isolation.unwrap_or_default();launch.client_request_id=request.client_request_id.clone();launch.remaining_depth=self.budget(&caller).checked_sub(caller.depth).ok_or_else(||OrchestrationError::new("max_depth","The linked delegation budget is exhausted"))?;launch.role=request.role.clone();launch.link_origin=request.link_origin.clone();
         let id=crate::ids::generate().map_err(|error|OrchestrationError::new("id_failed",error.to_string()))?;
-        let task=StoredTask{id:id.clone(),parent_chat_id:caller.chat_id.clone(),child_chat_id:Some(child.chat_id.clone()),model:request.model.clone(),title:request.title.clone().or_else(||crate::first_line(&request.brief,120)).unwrap_or_else(||"Delegated task".into()),harness_id:child.harness_id.clone().unwrap_or_else(||caller.harness_id.clone()),role:request.role.clone().unwrap_or_default(),profile:None,depth:caller.depth+1,state:crate::TaskState::Working,outcome:None,created_at:request.now,ended_at:None,activity:None,result:None,asking:None,workspace_path:caller.workspace_path.clone(),parent_title:caller.title.clone(),parent_session_id:caller.session_id.clone(),child_session_id:child.session_id.clone(),generation:0,cancel_requested_at:None,completion_group:None,notify:crate::Notify::None,client_request_id:request.client_request_id.clone(),wake:Default::default(),isolation:child.isolated.clone(),scope:scoped(request,&caller.workspace_path,&id),computer:Some(crate::types::TaskComputer{id:origin.clone(),name:"Leader".into(),folder:None,remote_task:Some(id.to_string()),link_origin:Some(origin)}),bot:None,access:request.access,role_id:request.role.as_ref().and_then(|role|crate::RoleId::parse(role).ok())};
+        let task=StoredTask{id:id.clone(),parent_chat_id:caller.chat_id.clone(),child_chat_id:Some(child.chat_id.clone()),model:request.model.clone(),title:request.title.clone().or_else(||crate::first_line(&request.brief,120)).unwrap_or_else(||"Delegated task".into()),harness_id:child.harness_id.clone().unwrap_or_else(||caller.harness_id.clone()),role:request.role.clone().unwrap_or_default(),profile:None,depth:caller.depth+1,state:crate::TaskState::Working,outcome:None,created_at:request.now,ended_at:None,activity:None,result:None,asking:None,workspace_path:caller.workspace_path.clone(),parent_title:caller.title.clone(),parent_session_id:caller.session_id.clone(),child_session_id:child.session_id.clone(),generation:0,cancel_requested_at:None,completion_group:None,notify:crate::Notify::None,client_request_id:request.client_request_id.clone(),wake:Default::default(),isolation:child.isolated.clone(),scope:scoped(request,&caller.workspace_path,&id),computer:Some(crate::types::TaskComputer{id:origin.clone(),name:"Leader".into(),folder:None,remote_task:Some(id.to_string()),link_origin:Some(origin)}),bot:None,access:request.access,role_id:request.role.as_ref().and_then(|role|crate::RoleId::parse(role).ok()),replaces:None};
         self.ledger.tasks.insert(0,task);self.ledger.runtime.launches.insert(id.clone(),launch);self.persist().await?;
         // The host watch already spans the first send; retain it before letting the child run.
         let settled=self.host.subscribe_settled(&child.chat_id).await.ok();
@@ -362,6 +362,30 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         let task = self.ledger.task(id).cloned().ok_or_else(|| OrchestrationError::new("unknown_task", id.to_string()))?;
         if outcome != TaskOutcome::Cancelled && task.notify == crate::Notify::Wake { self.queue_wake(&task); }
         self.persist().await?; Ok(task)
+    }
+    /// Whether another agent may take this task's work over. A worker that could write in the shared project may have
+    /// left it half changed, and nothing can tell: running the same work again there could undo or double it.
+    pub fn may_replace(&self, caller: &CallContext, id: &TaskId) -> Result<(), OrchestrationError> {
+        let task = self.owned_task(caller, id)?;
+        if task.replaces.is_some() || self.ledger.tasks.iter().any(|other| other.replaces.as_ref() == Some(id)) {
+            return Err(OrchestrationError::new("already_replaced", format!("Task {id}'s work was already handed over once; report what went wrong to the person instead of handing it on again")));
+        }
+        if task.access != Some(crate::Access::ReadOnly) && task.isolation.is_none() {
+            return Err(OrchestrationError::new("unsafe_replace", format!("Task {id} can write in the shared project, so it may have left changes there. Stop it with task_cancel, read it with thread_read, check the working tree, then delegate what is left as a new task")));
+        }
+        Ok(())
+    }
+    /// Stop a task so the launch in `request` can take its slot. Refused before anything stops when that launch would be.
+    pub async fn take_over(&mut self, caller: &CallContext, id: &TaskId, role: Option<&crate::roles::DelegationRole>) -> Result<(), OrchestrationError> {
+        self.may_replace(caller, id)?;
+        let state = self.ledger.task(id).map(|task| task.state);
+        // Counted as if the old task had already freed its slot, or a full house could never hand work over.
+        if let Some(task) = self.ledger.task_mut(id) { task.state = crate::TaskState::ResultAvailable; }
+        let admitted = self.admit(caller, role, None);
+        if let (Some(task), Some(state)) = (self.ledger.task_mut(id), state) { task.state = state; }
+        admitted?;
+        self.cancel(caller, id).await?;
+        self.consume(std::slice::from_ref(id)).await
     }
     pub async fn cancel(&mut self, caller: &CallContext, id: &TaskId) -> Result<StoredTask, OrchestrationError> {
         let existing = self.ledger.task(id).cloned().ok_or_else(|| OrchestrationError::new("unknown_task", id.to_string()))?;
@@ -590,6 +614,8 @@ pub struct DelegateRequest {
     #[serde(default)] pub profile: Option<String>,
     /// Another open project to work in, not the caller's own.
     #[serde(default)] pub workspace_path: Option<String>,
+    /// The task whose work this one takes over; `take_over` stopped it first.
+    #[serde(default)] pub replaces: Option<TaskId>,
 }
 
 

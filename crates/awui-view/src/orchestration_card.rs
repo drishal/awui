@@ -149,7 +149,7 @@ pub fn orchestration_card_of(tool: &str, data: &Value, once_label: &str) -> Opti
             let action = field("action", 20).unwrap_or_else(|| "save".into());
             let target = field("harness", 64).filter(|_| action == "save").map(|harness| format!("{harness} · {}", field("model", 160).unwrap_or_else(|| "its default model".into())));
             let done = match action.as_str() { "remove" => "Removed from Settings", "starters" => "Added to Settings", _ => "Saved to Settings" };
-            let status = match state.as_str() { "saved" => done.into(), "declined" => "Declined: nothing changed".into(), "failed" => "Approved, but not saved".into(), "pending" => "Waiting for approval".into(), _ => limit(&state, 120) };
+            let status = match state.as_str() { "saved" => done.into(), "declined" => "Declined: nothing changed".into(), "failed" => "Approved, but not saved".into(), "pending" => "Waiting for approval".into(), "chat" => "In this chat only".into(), _ => limit(&state, 120) };
             let heading = if action == "starters" { "Starter roles".into() } else { format!("{} {}", if action == "remove" { "Remove role" } else { "Role" }, field("id", 64).unwrap_or_default()).trim().to_string() };
             Some(summary(heading, target.into_iter().chain([status]).collect()))
         }
@@ -221,7 +221,7 @@ fn legacy_card(tool: &str, output: &str, args: &Map<String, Value>, once_label: 
     }
     if tool == "role_propose" {
         // The native server's own result words (it carries no marker), with the card's facts from the call's arguments.
-        let state = if text.starts_with("Still waiting") { "pending" } else if text.starts_with("The person declined") { "declined" } else if text.starts_with("The person said yes") { "failed" } else if ["Saved the ", "Removed the ", "Added the "].iter().any(|start| text.starts_with(start)) { "saved" } else { return None; };
+        let state = if text.starts_with("Still waiting") { "pending" } else if text.starts_with("The person declined") { "declined" } else if text.starts_with("The person said yes") { "failed" } else if ["Saved the ", "Removed the ", "Added the "].iter().any(|start| text.starts_with(start)) { "saved" } else if text.starts_with("Made the ") { "chat" } else { return None; };
         return orchestration_card_of(tool, &json!({"state":state,"action":args.get("action"),"id":args.get("id"),"harness":args.get("harness"),"model":args.get("model")}), once_label);
     }
     None

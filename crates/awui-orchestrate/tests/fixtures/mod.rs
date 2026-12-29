@@ -25,7 +25,7 @@ impl ChatHost for FakeHost {
     fn send(&self, child: &ChatId, prompt: &str) -> HostFuture<'_, ()> {
         let child = child.clone();
         self.prompts.lock().unwrap().push((child.clone(), prompt.into()));
-        let hold = prompt == "hold";
+        let hold = prompt.contains("hold");
         let items = self.items.clone(); let subscriptions = self.settled.clone();
         Box::pin(async move {
             if !hold {

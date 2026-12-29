@@ -1148,6 +1148,7 @@ pub fn build_app(
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/bots", get(list_bots).post(create_bot))
         .merge(crate::memory_routes::routes())
+        .merge(crate::shelf::routes())
         .merge(crate::book_routes::routes())
         .route(
             "/api/bots/{id}",

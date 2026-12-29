@@ -261,6 +261,9 @@ pub struct StoredTask {
     pub access: Option<Access>,
     #[serde(default)]
     pub role_id: Option<RoleId>,
+    /// The task this one took over from (`delegate_task`'s `replaces`): work is handed over once, never in a circle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<TaskId>,
 }
 impl StoredTask {
     /// Derive the browser's ownership-neutral projection instead of serializing session pointers.

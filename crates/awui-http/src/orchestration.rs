@@ -223,6 +223,8 @@ struct Inner {
     plans: AsyncMutex<awui_orchestrate::plan_store::PlanStore>,
     proposals: OnceLock<crate::proposal_tools::Proposals>,
     roles: crate::role_proposals::RoleProposals,
+    recipes: Arc<crate::shelf::Shelf<awui_orchestrate::recipes::Recipe>>,
+    lineups: crate::shelf::Shelf<crate::shelf::Lineup>,
     memory: OnceLock<crate::memory_tools::MemoryTools>,
     pr: OnceLock<crate::pr_tools::PrOperationTools>,
     review: OnceLock<crate::review_tools::ReviewTools>,
@@ -269,6 +271,8 @@ impl OrchestrationService {
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
             roles: crate::role_proposals::RoleProposals::open(state_dir.join("orchestration").join("role-proposals.json")),
+            recipes: Arc::new(crate::shelf::Shelf::open(state_dir.join("orchestration").join("recipes.json"))),
+            lineups: crate::shelf::Shelf::open(state_dir.join("orchestration").join("lineups.json")),
             memory:OnceLock::new(),
             host, router, app: OnceLock::new(), computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), book_hook:Mutex::new(None), web:Mutex::new(None), log,
         });
@@ -424,6 +428,14 @@ impl OrchestrationService {
         let roles = crate::agents::roles(&bots, legacy, &boards.imported_agents(), &limits, |id| adapters.iter().any(|adapter| adapter.id() == id && adapter.capabilities().read_only_harness));
         (limits, roles)
     }
+    /// The roles this chat may delegate to: the ones offered in its project, then the ones made for this chat alone.
+    fn settings_of(&self, caller: &CallContext) -> (OrchestrationLimits, Vec<DelegationRole>) {
+        let (limits, mut roles) = self.settings_in(&caller.workspace_path);
+        for role in self.inner.roles.of_chat(caller.chat_id.as_str(), caller.session_id.as_ref().map(SessionId::as_str)) { if !roles.iter().any(|saved| saved.id == role.id) { roles.push(role); } }
+        (limits, roles)
+    }
+    pub fn recipes(&self) -> &crate::shelf::Shelf<awui_orchestrate::recipes::Recipe> { &self.inner.recipes }
+    pub fn lineups(&self) -> &crate::shelf::Shelf<crate::shelf::Lineup> { &self.inner.lineups }
     pub fn base_url(&self) -> &str { &self.inner.base_url }
     pub fn enabled(&self) -> bool { self.settings().0.enabled }
     pub fn catalogue_file(&self) -> &Path { &self.inner.catalogue }
@@ -650,7 +662,7 @@ impl OrchestrationService {
             turn_id: format!("turn-{}", chat.items().iter().filter(|item| item["kind"] == "user").count()),
             caller_kind: kind,
             caller_launch: awui_orchestrate::roles::LaunchSpec { role: awui_orchestrate::RoleId::parse("general").expect("general"), brief: String::new(), harness: harness_id, model: None, thinking_level: None, access: awui_orchestrate::Access::Write, isolation: awui_orchestrate::Isolation::None, fallback_harness: None },
-            targets: Default::default(), roles: Vec::new(), computers, limits: Default::default(), primary_harness_available: true, fallback_harness_available: true,
+            targets: Default::default(), roles: Vec::new(), recipes: self.inner.recipes.list(), computers, limits: Default::default(), primary_harness_available: true, fallback_harness_available: true,
             read_only_harnesses, now: now_ms(),
         }
     }
@@ -670,6 +682,10 @@ impl OrchestrationService {
             let targets=self.targets(&context.caller,None).await?;
             return self.inner.roles.propose(chat,arguments,&roles,&limits,&targets,context.caller.depth).await;
         }
+        if name=="plan_workers" && arguments["action"]=="recipe" {
+            let depth=self.context(chat.clone()).await.caller.depth;
+            return self.inner.roles.propose_recipe(chat,arguments,depth,&self.inner.recipes).await;
+        }
         if name=="memory_propose" {
             let bot=self.bot_for_memory(&chat).await?;
             let secret=awui_orchestrate::residents::contains_live_secret(arguments.get("text").and_then(Value::as_str).unwrap_or(""),&chat.secret_values());
@@ -685,7 +701,7 @@ impl OrchestrationService {
             return self.review_of(chat,task).await;
         }
         let mut context = self.context(chat.clone()).await;
-        let (limits, roles) = self.settings_in(&context.caller.workspace_path);
+        let (limits, roles) = self.settings_of(&context.caller);
         context.limits = limits;
         context.roles = roles;
         if name == "list_profiles" || (name == "delegate_task" && arguments["computer"].is_null()) || (name == "resident_agent" && arguments.get("name").is_some())
@@ -807,7 +823,7 @@ impl OrchestrationService {
     /// The fake's delegate event is the same tool call an external harness makes.
     pub fn handle_delegate(&self, parent: &Arc<Chat>, request: DelegateRequest) {
         let (service, parent)=(self.clone(), parent.clone());
-        let arguments=serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief: request.brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title: request.title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, computer: request.computer, folder: request.folder }).unwrap_or_default();
+        let arguments=serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief: request.brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title: request.title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, computer: request.computer, folder: request.folder, replaces: None }).unwrap_or_default();
         tokio::spawn(async move {
             if let Err(error)=service.call(parent, "delegate_task".into(), arguments).await { (service.inner.log)(&format!("orchestration dispatch: {error}")); }
         });
@@ -1043,7 +1059,7 @@ impl OrchestrationService {
     pub async fn answer_role(&self,chat:&Chat,request_id:&str,answer:&Value)->bool{
         let (limits,roles)=self.settings();
         let state=self.inner.app.get().and_then(|get|get());
-        self.inner.roles.answer(chat,request_id,answer,&roles,&limits,state.as_ref().map(|state|state.boards())).await
+        self.inner.roles.answer(chat,request_id,answer,&roles,&limits,state.as_ref().map(|state|state.boards()),&self.inner.recipes).await
     }
     pub async fn answer_proposal(&self,chat:Arc<Chat>,request_id:&str,answer:&Value)->bool {match self.proposals(){Ok(proposals)=>proposals.answer(chat,request_id,answer).await,Err(_)=>false}}
     /// A record becomes a normal request only on the worker's own chat.

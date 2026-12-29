@@ -180,6 +180,7 @@ export const delegateTaskSchema = z
     clientRequestId: z.string().min(1).max(128).optional(),
     completionGroup: z.string().min(1).max(128).optional(),
     writeScope: z.array(z.string().min(1).max(MAX_GLOB_CHARS)).max(MAX_WRITE_SCOPE_GLOBS).optional(),
+    replaces: taskId.optional(),
   })
   .strict();
 
@@ -302,6 +303,7 @@ const DEFINED_TOOLS: OrchTool[] = [
           description:
             "Globs (project-relative) the child's file writes must match, so its edits stay inside its assignment; its private scratch dir is always allowed. Omit it for work that may touch the whole project.",
         },
+        replaces: stringProperty("A task of this chat that went to the wrong agent: it is stopped and this one takes its work over, from your brief. Work is handed over once, and only from a task that was read-only or had its own worktree."),
       },
       ["brief"],
     ),
@@ -348,11 +350,14 @@ const DEFINED_TOOLS: OrchTool[] = [
     description:
       "Draft and edit a lead/worker plan before anyone starts work. save with no planId creates a draft; another save edits its tasks, harness/model or a saved role, write scopes and dependencies. " +
       "Confirm runs independent tasks in at most 4 parallel workers using the real catalog; dependencies start only after the previous ones succeed. Save is always free and confirm is the only start. " +
-      "Cancel closes the proposal (never a running worker). Completed workers still require review before integration.",
+      "Cancel closes the proposal (never a running worker). Completed workers still require review before integration. " +
+      "A recipe is a plan kept for reuse, its prompts holding {{blanks}}: recipe asks the person to save one, and save with recipe and inputs drafts from one that list_profiles names.",
     parameters: {
       type: "object",
       oneOf: [
         object({ action: { type: "string", enum: ["save"] }, planId: stringProperty("Existing draft to replace; omit to create a draft."), title: stringProperty("Proposal title", 160), tasks: { type: "array", items: { type: "object" }, minItems: 1, maxItems: 16 }, maxParallel: { type: "integer", minimum: 1, maximum: 4 } }, ["action", "title", "tasks", "maxParallel"]),
+        object({ action: { type: "string", enum: ["save"] }, recipe: stringProperty("A saved recipe's id from list_profiles, in place of tasks."), inputs: { type: "object", additionalProperties: { type: "string" }, description: "The text for each of the recipe's blanks, by the blank's name." }, skip: { type: "array", items: { type: "string" }, description: "Ids of the recipe's steps to leave out." }, planId: stringProperty("Existing draft to replace; omit to create a draft.") }, ["action", "recipe"]),
+        object({ action: { type: "string", enum: ["recipe"] }, title: stringProperty("The recipe's name; saving one of the same name replaces it.", 160), tasks: { type: "array", items: { type: "object" }, minItems: 1, maxItems: 16, description: "The steps, as save takes them; write {{name}} where a prompt's text changes from use to use." }, maxParallel: { type: "integer", minimum: 1, maximum: 4 } }, ["action", "title", "tasks"]),
         object({ action: { type: "string", enum: ["confirm", "cancel"] }, planId: stringProperty("The draft to start or close.") }, ["action", "planId"]),
       ],
     },
@@ -570,7 +575,8 @@ const DEFINED_TOOLS: OrchTool[] = [
       "Ask the person to save, change or remove a delegation role: a saved specialist such as an explorer on Pi or an oracle on Codex, which delegate_task then runs by role alone. " +
       "They answer one card — Save or Decline — and nothing changes before they do; a saved role is in Settings → Agents and in list_profiles at once. " +
       "save creates the role, or changes only the fields you pass on an existing one; harness and model are the keys list_profiles names, and left out the role runs on the delegating chat's own harness. " +
-      "starters adds explorer, oracle, designer and fixer where those ids are free. Only a chat the person started may ask; a delegated child may not.",
+      "starters adds explorer, oracle, designer and fixer where those ids are free. " +
+      "With scope chat the role is made at once, without a card, and only this chat can use it; call again with its id and no scope to have it saved. Only a chat the person started may ask; a delegated child may not.",
     parameters: object(
       {
         action: { type: "string", enum: ["save", "remove", "starters"], description: "save (default), remove, or starters." },
@@ -582,6 +588,7 @@ const DEFINED_TOOLS: OrchTool[] = [
         thinkingLevel: stringProperty("That harness's own thinking level id."),
         access: { type: "string", enum: ["read-only", "write"], description: "read-only (the default for a new role) or write." },
         isolation: { type: "string", enum: ["none", "worktree"], description: "worktree gives a writing role its own checkout." },
+        scope: { type: "string", enum: ["everywhere", "chat"], description: "everywhere (default) asks the person to save it for every chat; chat makes it for this chat alone, at once." },
         waitMs: { type: "integer", minimum: 0, maximum: MAX_WAIT_MS, description: `How long to wait for the person's answer, in ms (default ${DEFAULT_WAIT_MS}, at most ${MAX_WAIT_MS}).` },
       },
       [],

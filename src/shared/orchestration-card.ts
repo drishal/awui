@@ -129,7 +129,7 @@ export function orchestrationCardOf(tool: string, data: unknown): OrchCardSummar
       const harness = word(record?.harness, 64);
       const target = action === "save" && harness ? `${harness} · ${word(record?.model, 160) ?? "its default model"}` : undefined;
       const done = action === "remove" ? "Removed from Settings" : action === "starters" ? "Added to Settings" : "Saved to Settings";
-      const status = state === "saved" ? done : state === "declined" ? "Declined: nothing changed" : state === "failed" ? "Approved, but not saved" : state === "pending" ? "Waiting for approval" : limit(state, 120);
+      const status = state === "saved" ? done : state === "declined" ? "Declined: nothing changed" : state === "failed" ? "Approved, but not saved" : state === "pending" ? "Waiting for approval" : state === "chat" ? "In this chat only" : limit(state, 120);
       const heading = action === "starters" ? "Starter roles" : `${action === "remove" ? "Remove role" : "Role"} ${word(record?.id, 64) ?? ""}`.trim();
       return { heading, facts: target ? [target, status] : [status] };
     }
@@ -192,7 +192,7 @@ function legacyCard(tool: string, output: string, args: Obj): OrchCardSummary | 
   }
   if (tool === "role_propose") {
     // The native server's own result words (it carries no marker), with the card's facts from the call's arguments.
-    const state = text.startsWith("Still waiting") ? "pending" : text.startsWith("The person declined") ? "declined" : text.startsWith("The person said yes") ? "failed" : /^(?:Saved|Removed|Added) the /.test(text) ? "saved" : undefined;
+    const state = text.startsWith("Still waiting") ? "pending" : text.startsWith("The person declined") ? "declined" : text.startsWith("The person said yes") ? "failed" : /^(?:Saved|Removed|Added) the /.test(text) ? "saved" : text.startsWith("Made the ") ? "chat" : undefined;
     return state ? orchestrationCardOf(tool, { state, action: args.action, id: args.id, harness: args.harness, model: args.model }) : undefined;
   }
   return undefined;

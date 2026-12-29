@@ -300,7 +300,7 @@ export class Orchestrator {
     this.countCall(caller.chatId);
     const kind = callerKind(caller);
     if (knownButRefusedForCaller(name, kind)) throw denial(403, "caller_read_only", `${name} is not available to a read-only caller`);
-    const args = rawArgs ?? {};
+    const args = (rawArgs ?? {}) as Record<string, unknown>;
     switch (name) {
       case "list_profiles":
         return this.listProfiles(caller, listProfilesSchema.parse(args));
@@ -309,6 +309,7 @@ export class Orchestrator {
       case "delegate_task":
         return this.delegate(caller, delegateTaskSchema.parse(args));
       case "plan_workers":
+        if (args.recipe !== undefined || args.action === "recipe") throw denial(501, "unsupported", "Recipes need the native awui-serve; save the plan's tasks instead");
         return this.editPlan(caller, planEditSchema.parse(args));
       case "task_status":
         return this.status(caller, taskStatusSchema.parse(args));
@@ -1884,13 +1885,29 @@ export class Orchestrator {
     if (!caller || (this.deps.budgetNotes !== undefined && !this.deps.budgetNotes(key))) return;
     caller.apply({ type: "notice", level: "error", text, action, ambient: true });
   }
-  /** Depth and count limits for a new task from `caller`; throws the 429 that names the limit hit. */
-  private checkRoom(caller: Chat, depth: number): void {
+  /**
+   * The task another agent is to take over from (`delegate_task`'s `replaces`). A worker that could write in the shared
+   * project may have left it half changed, and nothing can tell: the same work run again there could undo or double it.
+   */
+  private replaceable(caller: Chat, taskId: string): StoredTask {
+    const task = this.ownTask(caller, taskId);
+    if (task.replaces || this.tasks.some((other) => other.replaces === task.id)) {
+      throw denial(409, "already_replaced", `Task ${task.id}'s work was already handed over once; report what went wrong to the person instead of handing it on again`);
+    }
+    if (task.isolation === null) {
+      throw denial(409, "unsafe_replace", `Task ${task.id} can write in the shared project, so it may have left changes there. Stop it with task_cancel, read it with thread_read, check the working tree, then delegate what is left as a new task`);
+    }
+    return task;
+  }
+
+  /** Depth and count limits for a new task from `caller`; throws the 429 that names the limit hit. `leaving` is a live task about to give its place to this one. */
+  private checkRoom(caller: Chat, depth: number, leaving?: StoredTask): void {
     const limits = this.limits;
+    const freed = leaving && leaving.state !== "result_available" ? 1 : 0;
     if (depth > limits.maxDepth) throw denial(429, "max_depth", `Delegation stops at ${limits.maxDepth} levels; this chat is already at its limit`);
-    if (this.liveTasks() >= limits.maxLiveTasks) throw denial(429, "too_many_tasks", `This server already runs ${limits.maxLiveTasks} delegated tasks`);
+    if (this.liveTasks() - freed >= limits.maxLiveTasks) throw denial(429, "too_many_tasks", `This server already runs ${limits.maxLiveTasks} delegated tasks`);
     const mine = this.tasks.filter((task) => task.parentChatId === caller.chatId);
-    if (mine.filter((task) => task.state !== "result_available").length >= limits.maxChildrenPerChat) {
+    if (mine.filter((task) => task.state !== "result_available").length - freed >= limits.maxChildrenPerChat) {
       throw denial(429, "too_many_tasks", `A chat may run ${limits.maxChildrenPerChat} delegated tasks at once`);
     }
     if (mine.length >= limits.maxTasksPerChat) throw denial(429, "too_many_tasks", `A chat may start ${limits.maxTasksPerChat} delegated tasks`);
@@ -1973,6 +1990,7 @@ export class Orchestrator {
       clientRequestId?: string;
       completionGroup?: string;
       writeScope?: string[];
+      replaces?: string;
     },
   ): Promise<ToolOutput> {
     // A read-only surface (an Awui thread) delegates to agents on any harness; its own write and exec
@@ -1981,7 +1999,8 @@ export class Orchestrator {
     const repeat = this.repeatOf(caller, args.clientRequestId);
     if (repeat) return this.delegateOutput(repeat);
     const depth = (caller.lineage?.depth ?? 0) + 1;
-    this.checkRoom(caller, depth);
+    const replaced = args.replaces === undefined ? undefined : this.replaceable(caller, args.replaces);
+    this.checkRoom(caller, depth, replaced);
 
     const bot = args.profile === undefined ? undefined : await this.findProfile(args.profile);
     const harnessId = args.harness ?? bot?.harnessId ?? caller.adapter.id;
@@ -2076,12 +2095,15 @@ export class Orchestrator {
       reviewable: iso !== null,
       ...(scope.globs.length > 0 ? { scope: taskScope } : {}),
       bot: caller.bot?.id ?? null,
+      ...(replaced ? { replaces: replaced.id } : {}),
     };
     // The checks above ran before several awaits, so two calls in flight could both pass them:
     // ask again here, where nothing can interleave before the record is added.
     const again = this.repeatOf(caller, args.clientRequestId);
     if (again) return this.delegateOutput(again);
     if (model === undefined) await this.checkDefaultTarget(harnessId, workspace, bot?.name);
+    // Everything that could refuse the new worker has been asked, so the one it replaces may stop now.
+    if (replaced) await this.cancel(caller, { taskId: replaced.id });
     this.checkRoom(caller, depth);
     // A budget is asked again here, beside the other cheap refusals: the first check ran before several
     // awaits, so two calls in flight could each pass it and overshoot a cap by a chat's whole fan-out.

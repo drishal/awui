@@ -5,10 +5,14 @@
 //! (`orchestration/role-proposals.json`) and raised again when its session reopens, so a restart does not lose it.
 //! Only a chat the person started may ask: a delegated child, a bot's or room's chat, or a hidden one is refused, so a
 //! worker's output cannot install standing instructions without the person seeing the card in their own chat.
+//! Two things ride along. A role with `scope: "chat"` is made at once, with no card: it is offered to that chat alone
+//! (`orchestration/chat-roles.json`), and grants nothing a direct `delegate_task` does not. A recipe (`plan_workers`
+//! action `recipe`) is asked for on the same card, since every later chat may draft from it.
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use awui_harness::chats::Chat;
-use awui_orchestrate::{lifecycle::OrchestrationError, limits::OrchestrationLimits, roles::{DelegationRole, ModelCatalogue}, targets::Targets, tools::ToolOutput, HarnessId};
+use crate::shelf::Shelf;
+use awui_orchestrate::{recipes::Recipe, lifecycle::OrchestrationError, limits::OrchestrationLimits, roles::{DelegationRole, ModelCatalogue}, targets::Targets, tools::ToolOutput, HarnessId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::{Mutex, Notify};
@@ -18,10 +22,21 @@ pub const PREFIX: &str = "role-";
 const MAX_WAIT_MS: u64 = 300_000;
 /// Waiting cards kept across a restart; the oldest go first past it.
 const MAX_KEPT: usize = 32;
+/// Roles kept for chats alone: a handful for each, and the oldest go first past the total.
+const MAX_CHAT_ROLES: usize = 8;
+const MAX_ALL_CHAT_ROLES: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "lowercase")]
-enum Change { Save { id: String, fields: Map<String, Value> }, Remove(String), Starters }
+enum Change { Save { id: String, fields: Map<String, Value> }, Remove(String), Starters, Recipe(Recipe) }
+
+/// A role made for one chat, found again by its session after a restart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatRole { chat_id: String, session_id: Option<String>, role: Value }
+impl ChatRole {
+    fn of(&self, chat: &str, session: Option<&str>) -> bool { self.chat_id == chat || (session.is_some() && self.session_id.as_deref() == session) }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Outcome { Pending, Done(String), Declined, Failed(String) }
@@ -38,7 +53,7 @@ impl Proposal {
 }
 
 #[derive(Clone, Default)]
-pub struct RoleProposals { proposals: Arc<Mutex<HashMap<String, Proposal>>>, wake: Arc<Notify>, file: Option<PathBuf> }
+pub struct RoleProposals { proposals: Arc<Mutex<HashMap<String, Proposal>>>, wake: Arc<Notify>, file: Option<PathBuf>, chat_roles: Arc<std::sync::Mutex<Vec<ChatRole>>> }
 
 fn error(code: &str, message: impl Into<String>) -> OrchestrationError { OrchestrationError::new(code, message.into()) }
 fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64) }
@@ -97,6 +112,7 @@ fn apply(change: &Change, mut roles: Vec<Value>, limits: &OrchestrationLimits) -
             if missing.is_empty() { return Err("explorer, oracle, designer and fixer are all saved already".into()) }
             roles.extend(missing.iter().filter_map(|role| serde_json::to_value(role).ok()));
         }
+        Change::Recipe(_) => return Err("a recipe is not a role".into()),
     }
     let roles = awui_api::delegation_roles_patch(&Value::Array(roles))?;
     let parsed = serde_json::from_value::<Vec<DelegationRole>>(Value::Array(roles.clone())).map_err(|error| error.to_string())?;
@@ -147,22 +163,33 @@ fn write(change: &Change, after: &[Value], board: &crate::boards::Board, caller_
             }
             Ok(())
         }
+        Change::Recipe(_) => Err("a recipe is not a role".into()),
     }
 }
 
-/// What the card says: the change in the words Settings uses, every instruction shown in full.
-fn card(change: &Change, before: &[Value], after: &[Value]) -> (String, String, Vec<String>) {
-    let line = |role: &Value| {
-        let target = match (role["harness"].as_str(), role["model"].as_str()) {
-            (Some(harness), Some(model)) => format!("{harness} · {model}"),
-            (Some(harness), None) => format!("{harness} · its default model"),
-            _ => "the delegating chat's own harness".into(),
-        };
-        let access = if role["access"] == "write" { if role["isolation"] == "worktree" { "writes in its own worktree" } else { "writes" } } else { "read-only" };
-        let prompt = role["prompt"].as_str().map_or(String::new(), |prompt| format!("\nInstructions: {prompt}"));
-        format!("{}: {target}, {access}\nWhen: {}{prompt}", role["id"].as_str().unwrap_or(""), role["route"].as_str().unwrap_or(""))
+/// One role in the words Settings uses, every instruction shown in full.
+fn line(role: &Value) -> String {
+    let target = match (role["harness"].as_str(), role["model"].as_str()) {
+        (Some(harness), Some(model)) => format!("{harness} · {model}"),
+        (Some(harness), None) => format!("{harness} · its default model"),
+        _ => "the delegating chat's own harness".into(),
     };
+    let access = if role["access"] == "write" { if role["isolation"] == "worktree" { "writes in its own worktree" } else { "writes" } } else { "read-only" };
+    let prompt = role["prompt"].as_str().map_or(String::new(), |prompt| format!("\nInstructions: {prompt}"));
+    format!("{}: {target}, {access}\nWhen: {}{prompt}", role["id"].as_str().unwrap_or(""), role["route"].as_str().unwrap_or(""))
+}
+
+/// What the card says: its title, the change, and the answers.
+fn card(change: &Change, before: &[Value], after: &[Value]) -> (String, String, Vec<String>) {
     match change {
+        Change::Recipe(recipe) => {
+            let steps = recipe.tasks.iter().enumerate().map(|(at, task)| {
+                let who = task.role.as_deref().or(task.harness.as_deref()).map_or(String::new(), |who| format!(" · {who}"));
+                let after = if task.depends_on.is_empty() { String::new() } else { format!(" · after {}", task.depends_on.join(", ")) };
+                format!("{}. {}{who}{after}\n{}", at + 1, task.title.as_deref().unwrap_or(&task.id), task.prompt)
+            }).collect::<Vec<_>>();
+            (format!("Save the {} recipe?", recipe.title), format!("Any chat's agent can draft this plan again; drafting starts nothing.\n\n{}", steps.join("\n\n")), vec!["Save".into(), "Decline".into()])
+        }
         Change::Save { id, .. } => {
             let role = after.iter().find(|role| role["id"] == id.as_str()).cloned().unwrap_or(Value::Null);
             (format!("Save the {id} role?"), line(&role), vec!["Save".into(), "Decline".into()])
@@ -180,7 +207,31 @@ impl RoleProposals {
     pub fn open(file: PathBuf) -> Self {
         let kept: HashMap<String, Card> = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         let proposals = kept.into_iter().map(|(id, card)| (id, Proposal { card, outcome: Outcome::Pending })).collect();
-        Self { proposals: Arc::new(Mutex::new(proposals)), wake: Arc::default(), file: Some(file) }
+        let chat_roles = std::fs::read_to_string(file.with_file_name("chat-roles.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        Self { proposals: Arc::new(Mutex::new(proposals)), wake: Arc::default(), file: Some(file), chat_roles: Arc::new(std::sync::Mutex::new(chat_roles)) }
+    }
+
+    /// The roles made for this chat alone.
+    pub fn of_chat(&self, chat: &str, session: Option<&str>) -> Vec<DelegationRole> { self.chat_documents(chat, session).into_iter().filter_map(|role| serde_json::from_value(role).ok()).collect() }
+    fn chat_documents(&self, chat: &str, session: Option<&str>) -> Vec<Value> {
+        let mut held = self.chat_roles.lock().unwrap_or_else(|error| error.into_inner());
+        // The harness names its session after the first turn began; the file must carry it or a restart loses the role.
+        let mut named = false;
+        for row in held.iter_mut().filter(|row| row.chat_id == chat && row.session_id.is_none() && session.is_some()) { row.session_id = session.map(str::to_string); named = true; }
+        if named && let Err(problem) = self.keep_chat_roles(&held) { eprintln!("awui chat roles: {problem}"); }
+        held.iter().filter(|row| row.of(chat, session)).map(|row| row.role.clone()).collect()
+    }
+    fn keep_chat_roles(&self, rows: &[ChatRole]) -> std::io::Result<()> { self.file.as_ref().map_or(Ok(()), |file| awui_core::state::write_json_sync(&file.with_file_name("chat-roles.json"), rows)) }
+    /// This chat's roles after a change to them.
+    fn set_chat_roles(&self, chat: &Chat, roles: Vec<Value>) -> Result<(), String> {
+        let session = chat.session_id();
+        let mut held = self.chat_roles.lock().unwrap_or_else(|error| error.into_inner());
+        let mut next: Vec<ChatRole> = held.iter().filter(|row| !row.of(&chat.chat_id, session.as_deref())).cloned().collect();
+        next.extend(roles.into_iter().map(|role| ChatRole { chat_id: chat.chat_id.clone(), session_id: session.clone(), role }));
+        if next.len() > MAX_ALL_CHAT_ROLES { next.drain(..next.len() - MAX_ALL_CHAT_ROLES); }
+        self.keep_chat_roles(&next).map_err(|error| error.to_string())?;
+        *held = next;
+        Ok(())
     }
 
     /// Write the waiting cards, newest `MAX_KEPT`; answered ones live only until their tool call hears the outcome.
@@ -208,7 +259,8 @@ impl RoleProposals {
         if depth > 0 || chat.lineage().is_some() || chat.bot_identity().is_some() || chat.is_hidden() {
             return Err(error("not_top_level", "Only a chat the person started can propose a role; report the role you would want instead"));
         }
-        let change = change_of(&arguments)?;
+        let mut change = change_of(&arguments)?;
+        let for_chat = match arguments.get("scope").and_then(Value::as_str) { None | Some("everywhere") => false, Some("chat") => true, Some(other) => return Err(error("invalid_request", format!("scope must be chat or everywhere, not {other}"))) };
         if let Change::Save { fields, .. } = &change {
             let harness = fields.get("harness").and_then(Value::as_str);
             if let Some(harness) = harness && targets.harness(harness).is_none() { return Err(error("unknown_harness", format!("No harness called {harness}. Call list_profiles for harness ids."))) }
@@ -219,9 +271,48 @@ impl RoleProposals {
             }
         }
         let before = roles_document(roles);
+        let chat_only = self.chat_documents(&chat.chat_id, chat.session_id().as_deref());
+        let own = |id: &str| chat_only.iter().find(|role| role["id"] == id).filter(|_| !before.iter().any(|role| role["id"] == id));
+        // A role of this chat alone comes and goes without a card; only one meant for every chat is the person's to approve.
+        let removes_own = matches!(&change, Change::Remove(id) if own(id).is_some());
+        if for_chat || removes_own {
+            if let Change::Save { id, .. } | Change::Remove(id) = &change && before.iter().any(|role| role["id"] == id.as_str()) { return Err(error("invalid_role", format!("{id} is a saved agent already; use another id for this chat's own, or leave scope out to change the saved one"))) }
+            if change == Change::Starters { return Err(error("invalid_request", "The starters are saved for every chat; leave scope out")) }
+            let after = apply(&change, chat_only.clone(), limits).map_err(|reason| error("invalid_role", reason))?;
+            if after.len() > MAX_CHAT_ROLES { return Err(error("invalid_role", format!("A chat keeps at most {MAX_CHAT_ROLES} roles of its own; remove one first"))) }
+            let text = match &change {
+                Change::Save { id, .. } => format!("Made the {id} role for this chat only.\n{}\ndelegate_task with role {id} runs it. If the person wants it kept, call role_propose with id {id} and no scope.", after.iter().find(|role| role["id"] == id.as_str()).map(line).unwrap_or_default()),
+                Change::Remove(id) => format!("Took the {id} role out of this chat."),
+                _ => String::new(),
+            };
+            self.set_chat_roles(&chat, after).map_err(|reason| error("store_failed", reason))?;
+            return Ok(ToolOutput { text, data: json!({ "state": if removes_own { "removed" } else { "chat" } }), truncated: false });
+        }
+        // Keeping one of the chat's own roles: what it says already, then what this call changes.
+        if let Change::Save { id, fields } = &mut change && let Some(role) = own(id).and_then(Value::as_object) {
+            let mut whole: Map<String, Value> = role.iter().filter(|(key, _)| *key != "id").map(|(key, value)| (key.clone(), value.clone())).collect();
+            if fields.contains_key("harness") && !fields.contains_key("model") { whole.remove("model"); }
+            whole.extend(std::mem::take(fields));
+            *fields = whole;
+        }
         let after = apply(&change, before.clone(), limits).map_err(|reason| error("invalid_role", reason))?;
+        self.ask(chat, change, &before, &after, &arguments).await
+    }
+
+    /// Ask to keep a worker plan as a recipe, on the same card a role is asked for on.
+    pub async fn propose_recipe(&self, chat: Arc<Chat>, arguments: Value, depth: u32, recipes: &Shelf<Recipe>) -> Result<ToolOutput, OrchestrationError> {
+        if depth > 0 || chat.lineage().is_some() || chat.bot_identity().is_some() || chat.is_hidden() { return Err(error("not_top_level", "Only a chat the person started can propose a recipe")); }
+        let tasks = serde_json::from_value(arguments.get("tasks").cloned().unwrap_or(Value::Null)).map_err(|problem| error("invalid_request", format!("tasks: {problem}")))?;
+        let recipe = Recipe::new(arguments.get("title").and_then(Value::as_str).unwrap_or(""), tasks, arguments.get("maxParallel").and_then(Value::as_u64).unwrap_or(1) as usize).map_err(|problem| error(problem.code, problem.message))?;
+        if recipes.list().len() >= crate::shelf::MAX_KEPT && !recipes.list().iter().any(|kept| kept.id == recipe.id) { return Err(error("invalid_request", format!("{} recipes are saved already; the person can delete one in Settings → Agents", crate::shelf::MAX_KEPT))) }
+        self.ask(chat, Change::Recipe(recipe), &[], &[], &arguments).await
+    }
+
+    /// Raise the card and wait for the person's answer.
+    async fn ask(&self, chat: Arc<Chat>, change: Change, before: &[Value], after: &[Value], arguments: &Value) -> Result<ToolOutput, OrchestrationError> {
+        let place = if matches!(change, Change::Recipe(_)) { "Settings → Agents and list_profiles" } else { "Settings → Agents, Team and list_profiles" };
         let id = format!("{PREFIX}{}", &awui_harness::chats::uuid_v4().replace('-', "")[..16]);
-        let (title, message, options) = card(&change, &before, &after);
+        let (title, message, options) = card(&change, before, after);
         let created_at = now();
         {
             let mut proposals = self.proposals.lock().await;
@@ -234,9 +325,9 @@ impl RoleProposals {
         loop {
             let notified = self.wake.notified();
             match self.proposals.lock().await.get(&id).map(|proposal| proposal.outcome.clone()) {
-                Some(Outcome::Done(words)) => return Ok(ToolOutput { text: format!("{words}. It is in Settings → Agents, Team and list_profiles now."), data: json!({ "proposalId": id, "state": "saved" }), truncated: false }),
-                Some(Outcome::Declined) => return Ok(ToolOutput { text: "The person declined; no role changed.".into(), data: json!({ "proposalId": id, "state": "declined" }), truncated: false }),
-                Some(Outcome::Failed(reason)) => return Ok(ToolOutput { text: format!("The person said yes, but it could not be saved: {reason}. No role changed."), data: json!({ "proposalId": id, "state": "failed" }), truncated: false }),
+                Some(Outcome::Done(words)) => return Ok(ToolOutput { text: format!("{words}. It is in {place} now."), data: json!({ "proposalId": id, "state": "saved" }), truncated: false }),
+                Some(Outcome::Declined) => return Ok(ToolOutput { text: "The person declined; nothing changed.".into(), data: json!({ "proposalId": id, "state": "declined" }), truncated: false }),
+                Some(Outcome::Failed(reason)) => return Ok(ToolOutput { text: format!("The person said yes, but it could not be saved: {reason}. Nothing changed."), data: json!({ "proposalId": id, "state": "failed" }), truncated: false }),
                 _ => {}
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
@@ -246,7 +337,7 @@ impl RoleProposals {
     }
 
     /// The person's answer to a role card. Returns false for a card this does not own, so the route answers it as usual.
-    pub async fn answer(&self, chat: &Chat, request_id: &str, answer: &Value, roles: &[DelegationRole], limits: &OrchestrationLimits, board: Option<&crate::boards::Board>) -> bool {
+    pub async fn answer(&self, chat: &Chat, request_id: &str, answer: &Value, roles: &[DelegationRole], limits: &OrchestrationLimits, board: Option<&crate::boards::Board>, recipes: &Shelf<Recipe>) -> bool {
         if !request_id.starts_with(PREFIX) || !chat.pending_requests().iter().any(|request| request["id"] == request_id) { return false }
         let mut proposals = self.proposals.lock().await;
         let Some(proposal) = proposals.get_mut(request_id).filter(|proposal| proposal.owned_by(chat) && proposal.outcome == Outcome::Pending) else {
@@ -259,10 +350,15 @@ impl RoleProposals {
             proposal.outcome = Outcome::Declined;
             "Declined".to_string()
         } else {
-            let saved = apply(&proposal.card.change, roles_document(roles), limits).and_then(|after| write(&proposal.card.change, &after, board.ok_or("this server keeps no agents")?, &proposal.card.harness));
+            let saved = if let Change::Recipe(recipe) = &proposal.card.change { recipes.put(recipe.clone()) } else { apply(&proposal.card.change, roles_document(roles), limits).and_then(|after| write(&proposal.card.change, &after, board.ok_or("this server keeps no agents")?, &proposal.card.harness)) };
             match saved {
                 Ok(()) => {
-                    let done = match &proposal.card.change { Change::Save { id, .. } => format!("Saved the {id} role"), Change::Remove(id) => format!("Removed the {id} role"), Change::Starters => "Added the starter roles".into() };
+                    let done = match &proposal.card.change { Change::Save { id, .. } => format!("Saved the {id} role"), Change::Remove(id) => format!("Removed the {id} role"), Change::Starters => "Added the starter roles".into(), Change::Recipe(recipe) => format!("Saved the {} recipe", recipe.title) };
+                    // The saved agent stands in for the chat's own role of that name from here on.
+                    if let Change::Save { id, .. } = &proposal.card.change {
+                        let left = self.chat_documents(&chat.chat_id, chat.session_id().as_deref()).into_iter().filter(|role| role["id"] != id.as_str()).collect();
+                        if let Err(problem) = self.set_chat_roles(chat, left) { eprintln!("awui chat roles: {problem}"); }
+                    }
                     proposal.outcome = Outcome::Done(done.clone());
                     done
                 }

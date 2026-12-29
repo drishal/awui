@@ -363,6 +363,28 @@ describe("review-gated apply", () => {
   }, 30_000);
 
 
+  it("hands an isolated task over once, and never one that shares the checkout", async () => {
+    const app = await makeTestApp();
+    t = app;
+    repo(app.project);
+    const agent = await signedIn(app);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as { chatId: string };
+    const token = app.manager.get(chat.chatId).orchestration?.token as string;
+    const delegate = (args: Record<string, unknown>) => agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { notify: "none", ...args } });
+    const outcome = (id: string) => app.manager.get(chat.chatId).snapshot().delegated?.find((task) => task.id === id)?.outcome;
+    const shared = (await delegate({ brief: "slow" })).body.data.taskId as string;
+    expect((await delegate({ brief: "slow", replaces: shared })).body.code).toBe("unsafe_replace");
+    expect(outcome(shared)).toBeNull();
+    const first = (await delegate({ brief: "slow", isolation: "worktree" })).body.data.taskId as string;
+    const second = await delegate({ brief: "say hello", isolation: "worktree", replaces: first });
+    expect(second.status).toBe(200);
+    expect(outcome(first)).toBe("cancelled");
+    expect((await delegate({ brief: "again", isolation: "worktree", replaces: second.body.data.taskId })).body.code).toBe("already_replaced");
+    const recipe = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "plan_workers", args: { action: "save", recipe: "x" } });
+    expect(recipe.status).toBe(501);
+  }, 60_000);
+
   it("accepts isolated no-op work once reviewed, instead of leaving it unclosable", async () => {
     const root = tempDir("awui-noop-review-");
     repo(root);

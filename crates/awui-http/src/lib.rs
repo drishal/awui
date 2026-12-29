@@ -28,6 +28,7 @@ pub mod theme_routes;
 pub mod idempotency;
 pub mod invites;
 pub mod limits;
+pub mod shelf;
 mod memory_routes;
 pub mod model_catalog;
 mod memory_tools;

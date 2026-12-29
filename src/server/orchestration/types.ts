@@ -82,6 +82,8 @@ export interface StoredTask extends DelegatedTaskView {
    * against a bot budget.
    */
   bot?: string | null;
+  /** The task this one took over from (`delegate_task`'s `replaces`): work is handed over once, never in a circle. */
+  replaces?: string;
 }
 
 const usageSchema = z.custom<SessionUsage | null>((value) => value === null || (typeof value === "object" && !Array.isArray(value)));
@@ -144,6 +146,7 @@ export const storedTaskSchema = z.object({
     .nullable()
     .optional(),
   bot: z.string().min(1).max(64).nullable().optional(),
+  replaces: z.string().max(16).optional(),
 });
 
 /** One row from the file, or null when it is malformed: the child's session is the truth, so a bad row is dropped. */
@@ -262,6 +265,8 @@ export const ORCH_DENIAL_CODES = [
   "task_not_running",
   "cannot_send",
   "cancel_timeout",
+  "already_replaced",
+  "unsafe_replace",
   "unknown_profile",
   "mode_escalation_denied",
   "invalid_plan",

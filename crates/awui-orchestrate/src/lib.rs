@@ -13,6 +13,7 @@ pub mod pr;
 pub mod skills;
 pub mod residents;
 pub mod propose;
+pub mod recipes;
 pub mod review;
 pub mod results;
 pub mod read;

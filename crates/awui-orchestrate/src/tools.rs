@@ -191,6 +191,8 @@ pub struct DelegateTaskArgs {
     #[serde(default)] pub access: Option<crate::Access>,
     #[serde(default, alias = "peer")] pub computer: Option<String>,
     #[serde(default, alias = "peer_cwd")] pub folder: Option<String>,
+    /// A task of this chat that went to the wrong agent: it is stopped and this one does its work.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub replaces: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -246,6 +248,10 @@ pub struct PlanEditArgs {
     #[serde(default)] pub tasks: Option<Vec<crate::plans::PlanTask>>,
     #[serde(default)] pub max_parallel: Option<usize>,
     #[serde(default)] pub client_request_id: Option<crate::RequestId>,
+    /// Draft from this saved recipe instead of `title` and `tasks`, its blanks filled from `inputs`, without the `skip` steps.
+    #[serde(default)] pub recipe: Option<String>,
+    #[serde(default)] pub inputs: BTreeMap<String, String>,
+    #[serde(default)] pub skip: Vec<String>,
 }
 /// One validated save/confirm request. Plan persistence and confirmation execution are O4; this
 /// keeps the tool's argument layer and graph/scope checks real rather than starting phantom work.
@@ -297,6 +303,8 @@ pub struct DispatchContext {
     pub caller_launch: LaunchSpec,
     pub targets: Targets,
     pub roles: Vec<DelegationRole>,
+    /// Saved plans `plan_workers` can draft from.
+    pub recipes: Vec<crate::recipes::Recipe>,
     pub limits: OrchestrationLimits,
     pub primary_harness_available: bool,
     pub fallback_harness_available: bool,
@@ -318,7 +326,7 @@ pub struct ComputerProfile {
 impl DispatchContext {
     pub fn new(caller: CallContext) -> Self {
         let launch = LaunchSpec { role: RoleId::parse("general").expect("caller role"), brief: String::new(), harness: caller.harness_id.clone(), model: None, thinking_level: None, access: crate::Access::Write, isolation: Isolation::None, fallback_harness: None };
-        Self { caller, turn_id: "turn".into(), computers: Vec::new(), caller_kind: OrchCallerKind::Normal, caller_launch: launch, targets: Targets::default(), roles: Vec::new(), limits: OrchestrationLimits::default(), primary_harness_available: true, fallback_harness_available: true, read_only_harnesses: vec![HarnessId::parse("fake").expect("fake")], now: 10 }
+        Self { caller, turn_id: "turn".into(), computers: Vec::new(), caller_kind: OrchCallerKind::Normal, caller_launch: launch, targets: Targets::default(), roles: Vec::new(), recipes: Vec::new(), limits: OrchestrationLimits::default(), primary_harness_available: true, fallback_harness_available: true, read_only_harnesses: vec![HarnessId::parse("fake").expect("fake")], now: 10 }
     }
 }
 
@@ -432,7 +440,8 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             if globs.len() > scope::MAX_WRITE_SCOPE_GLOBS || globs.iter().any(|glob| glob.chars().count() > scope::MAX_GLOB_CHARS) { return Err(OrchestrationError::new("bad_scope", "writeScope accepts at most 8 patterns of at most 128 characters")); }
             let isolation = args.isolation.or(from_reader.then_some(Isolation::Worktree));
             let write_scope = (!globs.is_empty()).then(|| TaskScope { globs, ..Default::default() });
-            let base = DelegateRequest { title: args.title, isolation, write_scope, client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now, ..Default::default() };
+            let replaces = args.replaces.as_ref().map(|prefix| engine.resolve_task_id(&context.caller, prefix)).transpose()?;
+            let base = DelegateRequest { replaces: replaces.clone(), title: args.title, isolation, write_scope, client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now, ..Default::default() };
             let request = if args.computer.is_some() {
                 if args.profile.is_some() || args.permission_mode.is_some() || args.workspace_id.is_some() {
                     return Err(OrchestrationError::new("invalid_request", "profile, permissionMode and workspaceId name things on this computer; a linked one is given harness, model, role and folder"));
@@ -479,7 +488,10 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                 }
             };
             let quota = args.role.as_deref().and_then(|name| context.roles.iter().find(|role| role.id.as_str() == crate::roles::agent_slug(name)));
-            engine.admit(&context.caller, quota, request.client_request_id.as_ref())?;
+            match &replaces {
+                Some(old) if engine.repeat_of(&context.caller, request.client_request_id.as_ref()).is_none() => engine.take_over(&context.caller, old, quota).await?,
+                _ => engine.admit(&context.caller, quota, request.client_request_id.as_ref())?,
+            }
             let started = engine.spawn(context.caller.clone(), &request).await?;
             if !started.deduplicated { engine.save().await?; }
             let task = &started.task;
@@ -551,10 +563,12 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                 text.push_str(&format!("\nProjects you may pass as workspaceId:\n{}", context.targets.projects.iter().map(|project| format!("- {} · {}", project.id, project.name)).collect::<Vec<_>>().join("\n")));
             }
             if !context.roles.is_empty() { text.push_str("\nA role line is a saved specialist: pass role alone and it brings its own harness, model and access."); }
+            if !context.recipes.is_empty() { text.push_str(&format!("\nRecipes (plan_workers action save, recipe, inputs):\n{}", context.recipes.iter().map(crate::recipes::Recipe::line).collect::<Vec<_>>().join("\n"))); }
             text.push_str("\nOtherwise pass harness and model as named here, or a profile's id as profile. For more models, call list_profiles with harness and offset 64. An exact model key works even when omitted here.");
             text.push_str(&format!("\n{}", budget_line(remaining_depth, remaining_tasks)));
             let mut data = context.targets.data();
             data["roles"] = serde_json::json!(context.roles.iter().map(|role| serde_json::json!({ "id": role.id, "route": role.route, "harness": role.harness, "model": role.model, "access": role.access, "isolation": role.isolation })).collect::<Vec<_>>());
+            if !context.recipes.is_empty() { data["recipes"] = serde_json::json!(context.recipes.iter().map(|recipe| serde_json::json!({ "id": recipe.id, "title": recipe.title, "steps": recipe.tasks.iter().map(|task| &task.id).collect::<Vec<_>>(), "inputs": recipe.blanks() })).collect::<Vec<_>>()); }
             data["workspaceId"] = serde_json::json!(args.workspace_id);
             data["remainingDepth"] = serde_json::json!(remaining_depth);
             data["remainingTasks"] = serde_json::json!(remaining_tasks);
@@ -648,7 +662,13 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             Ok(pending_decision(&asked))
         },
         "plan_workers" => {
-            let args: PlanEditArgs = decode(call.arguments)?;
+            let mut args: PlanEditArgs = decode(call.arguments)?;
+            if let Some(name) = args.recipe.take() {
+                if args.action != "save" || args.tasks.is_some() { return Err(OrchestrationError::new("invalid_request", "recipe goes with action save, in place of tasks")); }
+                let recipe = context.recipes.iter().find(|recipe| recipe.id == crate::roles::agent_slug(&name)).ok_or_else(|| OrchestrationError::new("unknown_recipe", format!("There is no recipe called {name}. Saved: {}", crate::recipes::names(&context.recipes))))?;
+                let plan = recipe.plan(&args.inputs, &args.skip).map_err(|error| OrchestrationError::new(error.code, error.message))?;
+                (args.title, args.tasks, args.max_parallel) = (args.title.or(Some(plan.title)), Some(plan.tasks), args.max_parallel.or(Some(plan.max_parallel)));
+            }
             match plan_action(args)? {
                 PlanEdit::Save { plan_id, plan, .. } => {
                     let saved = services.plans.save(&context.caller, plan_id, plan, context.now).await?;

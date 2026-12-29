@@ -52,6 +52,8 @@ for (const [name, output, args] of [
   ["role_propose", "The person declined; no role changed.", JSON.stringify({ action: "remove", id: "fixer" })],
   ["role_propose", "The person said yes, but it could not be saved: no settings folder. No role changed.", JSON.stringify({ id: "x" })],
   ["role_propose", "Still waiting for the person to answer the card.", JSON.stringify({ id: "oracle" })],
+  ["role_propose", "Made the scout role for this chat only.\nscout: pi · its default model, read-only", JSON.stringify({ id: "scout", harness: "pi", scope: "chat" })],
+  ["role_propose", "Took the scout role out of this chat.", JSON.stringify({ action: "remove", id: "scout" })],
   ["role_propose", "Something else entirely.", "{}"],
 ] as const) cases.push(["orchestrationCard", [{ ...item(name, output, args) }, onceLabel]]);
 cases.push(["orchestrationCard", [{ ...item("pr_read", texts[0] + "\n" + ORCH_CARD_MARKER + JSON.stringify({ unexpected: true })) }, onceLabel]]);

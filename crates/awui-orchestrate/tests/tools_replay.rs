@@ -105,6 +105,48 @@ async fn thread_send_and_cancel_use_the_same_child_chat() {
 }
 
 #[tokio::test]
+async fn a_task_is_handed_over_once_and_never_from_a_worker_that_shares_the_tree() {
+    let (host, mut engine) = engine().await;
+    let mut services = ToolServices::default();
+    let mut context = DispatchContext::new(caller());
+    context.limits.max_children_per_chat = 1;
+    let mut ask = async |engine: &mut Orchestrator<FakeHost, MemoryStore>, args: serde_json::Value| dispatch(call("delegate_task", args), engine, &context, &mut services).await;
+    let writer = ask(&mut engine, json!({"brief": "hold", "access": "write"})).await.unwrap().data["id"].as_str().unwrap().to_string();
+    let refused = ask(&mut engine, json!({"brief": "again", "replaces": writer})).await.unwrap_err();
+    assert_eq!(refused.code, "unsafe_replace");
+    assert!(engine.ledger.task(&writer.parse().unwrap()).unwrap().state.is_live(), "a refusal stops nothing");
+    engine.cancel(&caller(), &writer.parse().unwrap()).await.unwrap();
+
+    let reader = ask(&mut engine, json!({"brief": "hold", "access": "read-only"})).await.unwrap().data["id"].as_str().unwrap().to_string();
+    let before = host.interrupts.lock().unwrap().len();
+    // The chat is at its limit of one: the old task's place is the new one's.
+    let args = json!({"brief": "hold on", "access": "read-only", "replaces": &reader[..4], "clientRequestId": "hand-over"});
+    let next = ask(&mut engine, args.clone()).await.unwrap().data["id"].as_str().unwrap().to_string();
+    assert_eq!(host.interrupts.lock().unwrap().len(), before + 1);
+    assert_eq!(engine.ledger.task(&reader.parse().unwrap()).unwrap().outcome, Some(TaskOutcome::Cancelled));
+    assert_eq!(engine.ledger.task(&next.parse().unwrap()).unwrap().replaces.as_ref().unwrap().as_str(), reader);
+    assert_eq!(ask(&mut engine, args).await.unwrap().data["id"], next.as_str(), "a repeat is the same task");
+    for id in [&next, &reader] { assert_eq!(ask(&mut engine, json!({"brief": "x", "access": "read-only", "replaces": id})).await.unwrap_err().code, "already_replaced"); }
+}
+
+#[tokio::test]
+async fn a_recipe_drafts_an_ordinary_plan_and_starts_nothing() {
+    let (host, mut engine) = engine().await;
+    let mut services = ToolServices::default();
+    let mut context = DispatchContext::new(caller());
+    let tasks = serde_json::from_value(json!([{"id": "trace", "prompt": "Trace {{bug}}"}, {"id": "fix", "prompt": "Fix {{bug}}", "dependsOn": ["trace"]}])).unwrap();
+    context.recipes = vec![awui_orchestrate::recipes::Recipe::new("Trace and fix", tasks, 1).unwrap()];
+    let listed = dispatch(call("list_profiles", json!({})), &mut engine, &context, &mut services).await.unwrap();
+    assert!(listed.text.contains("- recipe:trace-and-fix · trace → fix · inputs: bug"), "{}", listed.text);
+    let draft = dispatch(call("plan_workers", json!({"action": "save", "recipe": "trace-and-fix", "inputs": {"bug": "the crash"}})), &mut engine, &context, &mut services).await.unwrap();
+    assert_eq!((draft.data["state"].as_str(), draft.data["plan"]["tasks"][1]["prompt"].as_str(), draft.data["plan"]["title"].as_str()), (Some("draft"), Some("Fix the crash"), Some("Trace and fix")));
+    assert!(host.prompts.lock().unwrap().is_empty());
+    for (args, code) in [(json!({"action": "save", "recipe": "nope"}), "unknown_recipe"), (json!({"action": "save", "recipe": "trace-and-fix"}), "invalid_recipe"), (json!({"action": "confirm", "recipe": "trace-and-fix", "planId": "0123456789abcdef"}), "invalid_request")] {
+        assert_eq!(dispatch(call("plan_workers", args), &mut engine, &context, &mut services).await.unwrap_err().code, code);
+    }
+}
+
+#[tokio::test]
 async fn read_only_brief_role_and_unsupported_decision_are_checked() {
     let (_host, mut engine) = engine().await;
     let mut services = ToolServices::default();
@@ -200,7 +242,7 @@ async fn a_configured_role_starts_without_an_access_of_its_own_and_its_model_is_
     dispatch(call("delegate_task", json!({"brief":"hold", "role":"explorer"})), &mut engine, &context, &mut services).await.unwrap();
     assert_eq!(host.launches.lock().unwrap()[0].model.as_deref(), Some("acme/good"));
     assert!(dispatch(call("delegate_task", json!({"brief":"hold", "role":"explorer", "harness":"fake"})), &mut engine, &context, &mut services).await.unwrap_err().message.contains("cannot be combined"));
-    assert!(dispatch(call("list_profiles", json!({})), &mut engine, &context, &mut services).await.unwrap().text.contains("delegates by role"));
+    assert!(dispatch(call("list_profiles", json!({})), &mut engine, &context, &mut services).await.unwrap().text.contains("role:explorer · fake acme/good · write"));
 }
 
 #[tokio::test]

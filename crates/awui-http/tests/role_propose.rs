@@ -142,3 +142,63 @@ async fn refusals_come_back_at_once_and_a_bots_chat_may_not_ask() {
     assert_eq!(status, 403);
     assert!(agent(&app, "Explorer").await.is_none());
 }
+
+async fn tool(app: &App, token: &str, name: &str, args: Value) -> (u16, Value) { request(app, "POST", "/api/orchestration/call", Some(json!({"tool":name,"args":args})), Some(token)).await }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_for_one_chat_needs_no_card_and_is_saved_only_when_asked() {
+    let app = Arc::new(start().await);
+    let token = token_of(&app, 0);
+    let (status, made) = tool(&app, &token, "role_propose", json!({"scope":"chat","id":"tracer","route":"Follow a call.","prompt":"Name every file.","harness":"fake-b"})).await;
+    assert_eq!((status, made["data"]["state"].as_str()), (200, Some("chat")), "{made}");
+    assert!(made["text"].as_str().unwrap().contains("tracer: fake-b · its default model, read-only"), "it says the exact target: {made}");
+    assert!(app.parent.pending_requests().is_empty() && agent(&app, "Tracer").await.is_none());
+    let listed = tool(&app, &token, "list_profiles", json!({})).await.1;
+    assert!(listed["text"].as_str().unwrap().contains("role:tracer · fake-b default model · read-only"), "{listed}");
+    // Another chat is not offered it, and a saved agent's id is not taken.
+    app.chats.create(app.adapter.as_ref(), awui_core::workspaces::WorkspaceInfo { id: "project".into(), path: app.root.to_string_lossy().into(), name: "project".into(), direnv: None });
+    assert!(!tool(&app, &token_of(&app, 1), "list_profiles", json!({})).await.1["text"].as_str().unwrap().contains("tracer"));
+    assert_eq!(tool(&app, &token, "role_propose", json!({"scope":"chat","id":"scout","route":"x"})).await.1["code"], "invalid_role");
+    // Kept: the card shows what the chat's own role says plus this call's change, and the agent replaces it.
+    let pending = propose(&app, &token, json!({"id":"tracer","route":"Follow one call."}));
+    let card = wait_card(&app).await;
+    assert!(card["message"].as_str().unwrap().contains("tracer: fake-b") && card["message"].as_str().unwrap().contains("When: Follow one call.\nInstructions: Name every file."), "{card}");
+    answer(&app, &card, "Save").await;
+    pending.await.unwrap();
+    assert_eq!(agent(&app, "Tracer").await.expect("saved")["instructions"], "Name every file.");
+    assert_eq!(std::fs::read_to_string(app.root.join("state/orchestration/chat-roles.json")).unwrap().trim(), "[]");
+    // One made for the chat goes the way it came, with no card.
+    tool(&app, &token, "role_propose", json!({"scope":"chat","id":"brief","route":"x"})).await;
+    assert_eq!(tool(&app, &token, "role_propose", json!({"action":"remove","id":"brief"})).await.1["data"]["state"], "removed");
+    assert!(!tool(&app, &token, "list_profiles", json!({})).await.1["text"].as_str().unwrap().contains("role:brief"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recipe_is_kept_by_the_person_and_lineups_are_a_plain_list() {
+    let app = Arc::new(start().await);
+    let token = token_of(&app, 0);
+    let steps = json!([{"id":"trace","prompt":"Trace {{bug}}","role":"scout"},{"id":"fix","prompt":"Fix {{bug}}","dependsOn":["trace"]}]);
+    let pending = { let (app, token, steps) = (app.clone(), token.clone(), steps.clone()); tokio::spawn(async move { tool(&app, &token, "plan_workers", json!({"action":"recipe","title":"Trace and fix","tasks":steps})).await }) };
+    let card = wait_card(&app).await;
+    assert_eq!(card["title"], "Save the Trace and fix recipe?");
+    assert!(card["message"].as_str().unwrap().contains("1. trace · scout\nTrace {{bug}}\n\n2. fix · after trace\nFix {{bug}}"), "{card}");
+    assert_eq!(request(&app, "GET", "/api/recipes", None, None).await.1, json!([]));
+    assert_eq!(answer(&app, &card, "Save").await["outcome"], "Saved the Trace and fix recipe");
+    assert_eq!(pending.await.unwrap().1["data"]["state"], "saved");
+    let kept = request(&app, "GET", "/api/recipes", None, None).await.1[0].clone();
+    assert_eq!((kept["id"].as_str(), kept["maxParallel"].as_u64()), (Some("trace-and-fix"), Some(1)), "{kept}");
+    let draft = tool(&app, &token, "plan_workers", json!({"action":"save","recipe":"trace-and-fix","inputs":{"bug":"it"}})).await.1;
+    assert_eq!(draft["data"]["plan"]["tasks"][0]["prompt"], "Trace it", "{draft}");
+    // Deleting is undone by putting the same recipe back.
+    assert_eq!(request(&app, "DELETE", "/api/recipes/trace-and-fix", None, None).await.0, 200);
+    assert_eq!(request(&app, "DELETE", "/api/recipes/trace-and-fix", None, None).await.0, 404);
+    assert_eq!(request(&app, "PUT", "/api/recipes/trace-and-fix", Some(kept.clone()), None).await.1, kept);
+    assert_eq!(request(&app, "PUT", "/api/recipes/other", Some(kept), None).await.0, 400);
+
+    let lineup = json!({"name":"Deep review","agents":[{"botId":"b1","model":"m","thinkingLevel":"high"},{"botId":"b2","model":null,"thinkingLevel":null}]});
+    let saved = request(&app, "PUT", "/api/lineups/deep-review", Some(lineup.clone()), None).await.1;
+    assert_eq!((saved["id"].as_str(), &saved["agents"]), (Some("deep-review"), &lineup["agents"]), "{saved}");
+    assert_eq!(request(&app, "PUT", "/api/lineups/deep-review", Some(json!({"name":"Deep review","agents":[]})), None).await.0, 400);
+    assert_eq!(request(&app, "GET", "/api/lineups", None, None).await.1.as_array().unwrap().len(), 1);
+    assert_eq!(request(&app, "DELETE", "/api/lineups/deep-review", None, None).await.0, 200);
+}
