@@ -600,3 +600,31 @@ export function callDuration(item: ToolItem, now: number): string | undefined {
   if (ms === undefined || ms < TOOK_AFTER_MS) return undefined;
   return running ? formatDuration(ms) : callTime(ms);
 }
+
+/** How a background task's end is told (jobs.ts `jobEndLine`, Claude Code's own summary): `Background command "Build" completed (exit code 0)`. */
+const JOB_END = /^(Background command|Background agent|Agent|Monitor) "([\s\S]+)" (completed|finished|stream ended|failed|was stopped)\b([\s\S]*)$/;
+
+/**
+ * That line as a call's sentence, so the end reads as the start did: "Finished Build", with "in background" beside it.
+ * Null for any other notice, which keeps its own words. awui-view's `tool_row::job_end` is the same.
+ */
+export function jobEndSentence(line: string): (ToolSentence & { agent: boolean }) | null {
+  const [, who = "", target = "", how = "", tail = ""] = JOB_END.exec(line.trim()) ?? [];
+  if (!how) return null;
+  const failed = how === "failed";
+  const verb = failed ? "Failed" : how === "was stopped" ? "Stopped" : "Finished";
+  const exit = /exit code (\d+)/.exec(tail)?.[1];
+  const said = tail.replace(/\s*(?:\(exit code \d+\)|with exit code \d+)/, "").trim();
+  const reason = said.startsWith(":") ? said.slice(1).trim() : "";
+  return {
+    verb,
+    target,
+    ...(said && !reason ? { rest: said } : {}),
+    code: false,
+    facts: ["in background", ...(exit && exit !== "0" ? [`exit ${exit}`] : [])],
+    ...(reason ? { error: reason } : {}),
+    ...(failed ? { failed } : {}),
+    text: `${verb} ${target}`,
+    agent: /agent/i.test(who),
+  };
+}

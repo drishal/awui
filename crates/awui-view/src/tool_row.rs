@@ -9,6 +9,7 @@ use crate::turns::ToolItem;
 use crate::words::{format_duration, format_span, js_number_to_string, relative_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::sync::LazyLock;
 
 /// A call's wording, separate from any client's row layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -535,6 +536,36 @@ pub fn call_duration(item: &ToolItem, now: f64) -> Option<String> {
     if ms < TOOK_AFTER_MS { None } else { Some(if running { format_duration(ms) } else { call_time(ms) }) }
 }
 
+static JOB_END: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r#"(?s)^(Background command|Background agent|Agent|Monitor) "(.+)" (completed|finished|stream ended|failed|was stopped)\b(.*)$"#).expect("a fixed pattern")
+});
+static JOB_EXIT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s*(?:\(exit code ([0-9]+)\)|with exit code ([0-9]+))").expect("a fixed pattern"));
+
+/// A background task's end as a call's sentence, and whether the task was an agent (`tool-row.ts` `jobEndSentence`).
+/// `None` for any other notice, which keeps its own words.
+pub fn job_end(line: &str) -> Option<(ToolSentence, bool)> {
+    let found = JOB_END.captures(line.trim())?;
+    let (target, how, tail) = (&found[2], &found[3], &found[4]);
+    let failed = how == "failed";
+    let verb = if failed { "Failed" } else if how == "was stopped" { "Stopped" } else { "Finished" };
+    let exit = JOB_EXIT.captures(tail).and_then(|exit| exit.get(1).or(exit.get(2)).map(|code| code.as_str().to_string()));
+    let said = JOB_EXIT.replace(tail, "").trim().to_string();
+    let error = said.strip_prefix(':').map(|reason| reason.trim().to_string());
+    let mut facts = vec!["in background".to_string()];
+    facts.extend(exit.filter(|code| code != "0").map(|code| format!("exit {code}")));
+    let sentence = ToolSentence {
+        verb: verb.into(),
+        target: target.into(),
+        rest: Some(said).filter(|said| !said.is_empty() && error.is_none()),
+        code: false,
+        facts,
+        error,
+        failed: failed.then_some(true),
+        text: format!("{verb} {target}"),
+    };
+    Some((sentence, found[1].to_lowercase().contains("agent")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,5 +661,20 @@ mod tests {
         let item = ToolItem { at: Some(1000.0), status: "running".into(), ..tool("bash", "command") };
         assert_eq!(call_duration(&item, 2499.0), None, "a running call hides its first 1499ms");
     assert_eq!(call_duration(&item, 5000.0).as_deref(), Some("4s"));
+    }
+    #[test]
+    fn a_background_tasks_end_reads_as_a_call() {
+        // The same cases the web's `jobEndSentence` answers.
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../../tests/fixtures/job-ends.json")).unwrap();
+        for case in cases {
+            let line = case["line"].as_str().unwrap();
+            match job_end(line) {
+                None => assert!(case["sentence"].is_null(), "{line}"),
+                Some((sentence, agent)) => {
+                    assert_eq!(serde_json::to_value(sentence).unwrap(), case["sentence"], "{line}");
+                    assert_eq!(agent, case["agent"], "{line}");
+                }
+            }
+        }
     }
 }

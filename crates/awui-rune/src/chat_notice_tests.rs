@@ -155,7 +155,7 @@ fn errors_stand_under_the_answer_and_ambient_notices_after_the_turn() {
 }
 
 #[test]
-fn a_plain_notice_dismisses_in_this_view_and_a_compaction_marks_its_shut_fold() {
+fn a_compaction_marks_its_shut_fold_and_stands_in_the_open_one() {
     let snapshot = json!({"items":[
         {"id":"u1","kind":"user","text":"go","at":1000u64},
         {"id":"n-auto","kind":"notice","level":"info","text":"Compacted conversation automatically","at":1100u64},
@@ -171,10 +171,18 @@ fn a_plain_notice_dismisses_in_this_view_and_a_compaction_marks_its_shut_fold() 
     settle(&mut rt, 20);
     assert!(rect(&rt, "compaction-n-auto").is_some(), "opening the fold shows the divider in place");
     assert!(has_text(&rt, "the context was capped at 200k"), "the plain notice stands beside it");
+}
+
+/// Under the answer a notice is no record of the work: it can be put away, in this view only.
+#[test]
+fn a_notice_under_the_answer_dismisses_in_this_view() {
+    let mut rt = runtime_with_snapshot(snapshot());
+    settle(&mut rt, 12);
+    assert!(has_text(&rt, "the stream dropped once"));
     rt.click("notice-dismiss");
     settle(&mut rt, 30);
-    assert!(!has_text(&rt, "the context was capped at 200k"), "dismissed in this view");
-    assert!(rect(&rt, "compaction-n-auto").is_some(), "the divider is not dismissible");
+    assert!(!has_text(&rt, "the stream dropped once"), "dismissed in this view");
+    assert!(has_text(&rt, "trust check skipped"), "and only that one");
 }
 
 /// A turn its replies split into stretches draws a fold each: only the stretch the compaction stands in wears the chip.
@@ -257,15 +265,15 @@ fn the_compacted_chip_never_pushes_the_chevron_out_of_the_heads_inset() {
             "at {width}px the chevron's right edge ({}) keeps the 12px inset (head right minus 12 is {})",
             chev[0] + chev[2], head[0] + head[2] - 12.0
         );
-        // The plain notice's dismiss keeps the same inset from the card's right edge at 390.
+        // The plain notice keeps the same inset from the card's right edge at 390.
         rt.click("proc-process-u1-0-head");
         settle(&mut rt, 20);
         let card = rect(&rt, "proc-process-u1-0").expect("the card draws");
-        let dismiss = rect(&rt, "notice-dismiss").expect("the plain notice's dismiss draws");
+        let words = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("the context was capped at 200k")).expect("the plain notice draws").rect;
         assert!(
-            dismiss[0] + dismiss[2] <= card[0] + card[2] - 12.0 + 1.0,
-            "at {width}px the dismiss's right edge ({}) keeps the card's 12px inset (card right {})",
-            dismiss[0] + dismiss[2], card[0] + card[2] - 12.0
+            words[0] + words[2] <= card[0] + card[2] - 12.0 + 1.0,
+            "at {width}px the notice's right edge ({}) keeps the card's 12px inset (card right {})",
+            words[0] + words[2], card[0] + card[2] - 12.0
         );
     }
 }
@@ -320,4 +328,30 @@ fn a_continued_on_notice_offers_bring_back_on_its_row() {
     let bring = rect(&rt, "notice-bring-back").expect("the Bring back link draws");
     let dismiss = rect(&rt, "notice-dismiss").expect("the dismiss draws");
     assert!(bring[0] + bring[2] <= dismiss[0] + 1.0, "Bring back sits left of the dismiss, inside the row");
+}
+
+/// What the work says between its calls is a row like theirs: one height, one word column, and nothing to dismiss.
+#[test]
+fn a_notice_between_calls_is_a_row_of_the_card() {
+    let mut rt = runtime_with_snapshot(json!({"items":[
+        {"id":"u1","kind":"user","text":"build it","at":1000u64},
+        {"id":"t1","kind":"tool","name":"bash","category":"command","status":"done","args":"{\"command\":\"sleep 40\"}","paths":[],"summary":"sleep 40","output":"a\nb","at":1100u64,"endedAt":1200u64},
+        {"id":"n-job","kind":"notice","level":"info","title":"Background task","text":"Background command \"Nix build\" completed (exit code 0)","at":1300u64},
+        {"id":"n-warn","kind":"notice","level":"warning","text":"Retrying the API call","at":1400u64},
+        {"id":"t2","kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["a.ts"],"output":"x","at":1500u64,"endedAt":1600u64},
+        {"id":"a1","kind":"assistant","text":"Built.","thinking":"","streaming":false,"at":1700u64,"endedAt":2000u64}
+    ],"status":"idle","title":"job","workspace":{"path":"/workspace/demo"}}));
+    rt.update(|s, _| { s.open.insert("proc-process-u1-0".into()); });
+    settle(&mut rt, 60);
+    let call = rect(&rt, "call-t1-head").expect("the call's row");
+    let within = |outer: [f32; 4], key: &str| rt.elements().iter().filter(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).find(|r| r[1] >= outer[1] - 0.5 && r[1] + r[3] <= outer[1] + outer[3] + 0.5).unwrap_or_else(|| panic!("{key} in {outer:?}"));
+    for (key, words) in [("job-end-n-job", "sentence"), ("notice-n-warn", "text")] {
+        let row = rect(&rt, key).unwrap_or_else(|| panic!("{key} draws"));
+        assert!((row[3] - call[3]).abs() < 0.5, "{key} is as tall as a call: {} vs {}", row[3], call[3]);
+        assert!((within(row, words)[0] - within(call, "sentence")[0]).abs() < 0.5, "{key}'s words start in the calls' column");
+    }
+    let job = rect(&rt, "job-end-n-job").unwrap();
+    let (job_fact, call_fact) = (within(job, "fact"), within(call, "fact"));
+    assert!((job_fact[0] + job_fact[2] - call_fact[0] - call_fact[2]).abs() < 0.5, "its fact ends in the calls' column");
+    assert!(!rt.elements().iter().any(|e| e.label.as_deref() == Some("Dismiss notice")), "a record of the work has no dismiss");
 }

@@ -53,6 +53,7 @@
 //              shows a file's hunks and commits, and a titled JavaScript one whose browser step fails
 //   "tailthought" a call, then a thought as the run's last word (the card's tail is a collapsed thought row)
 //   "moaref" a MoA turn's reference advice as Markdown notice folds, and its status line
+//   "jobend" background tasks that end between calls (one well, one failed), and a plain warning among them
 //   "noticefold" a reply, an extension's notice, then a second reply (a tool-less stretch between replies)
 //   "delegate" delegate a task through the real orchestration endpoint, then wait for it (a child chat appears);
 //              with "slow" the child runs the slow script, with "askchild" it waits on a question, so a
@@ -1175,6 +1176,14 @@ class FakeLiveChat implements LiveChat {
         this.emit({ type: "notice", level: "info", title: "MoA · opencode-go:glm-5.3-flash (1/2)", text: "MoA reference advice from opencode-go:glm-5.3-flash", detail: "## Advice one\n\nUse `cache` for repeats.", detailFormat: "markdown" });
         this.emit({ type: "notice", level: "info", title: "MoA · opencode-go:deepseek-v4.1-flash (2/2)", text: "MoA reference advice from opencode-go:deepseek-v4.1-flash", detail: "- fast\n- cheap", detailFormat: "markdown" });
         this.emit({ type: "extension_status", key: "fake:status", text: null });
+      }
+      if (/\bjobend\b/i.test(text)) {
+        await this.call({ name: "bash", args: { command: "sleep 40; tail build.log" }, output: "one\ntwo" }, signal);
+        this.emit({ type: "notice", level: "info", title: "Background task", text: 'Background command "Nix build of 30 chained test steps" completed (exit code 0)', ambient: false });
+        await this.call({ name: "bash", args: { command: "grep -n error build.log" }, output: "none" }, signal);
+        this.emit({ type: "notice", level: "info", title: "Background task", text: 'Background command "Lint" failed with exit code 2', ambient: false });
+        this.emit({ type: "notice", level: "warning", text: "Retrying the API call (attempt 1/3)", ambient: false });
+        await this.call({ name: "read", args: { path: "build.log" }, output: "ok" }, signal);
       }
       if (/\bnoticefold\b/i.test(text)) {
         // Work, a reply, an extension's notice (pi's kendex event), then a second reply: the

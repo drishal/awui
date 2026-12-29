@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ScriptCall, ToolCategory, ToolItem } from "../../src/shared/protocol.js";
-import { callDuration, callTime, echoesDiff, errorLine, orchestrationTool, scriptCallKinds, scriptSummary, TOOK_AFTER_MS, toolSentence, toolWords } from "../../src/shared/tool-row.js";
+import { callDuration, callTime, echoesDiff, errorLine, jobEndSentence, orchestrationTool, scriptCallKinds, scriptSummary, TOOK_AFTER_MS, toolSentence, toolWords } from "../../src/shared/tool-row.js";
 
 const WS = "/home/me/proj";
 function tool(over: Partial<ToolItem> & Pick<ToolItem, "name" | "category">): ToolItem {
@@ -404,5 +405,13 @@ describe("a script and the calls it made from inside it", () => {
     expect(toolSentence(item, WS).text).toBe("Running grep -rn listen src");
     const grown = { ...item, script: { calls: [...(item.script?.calls ?? []), bash("2", "cat README.md")] } };
     expect(toolSentence(grown, WS)).toMatchObject({ text: "Running 2 commands: grep, cat", facts: ["2 calls"] });
+  });
+});
+
+describe("jobEndSentence", () => {
+  // awui-view's `job_end` answers the same cases.
+  const cases = JSON.parse(readFileSync(new URL("../fixtures/job-ends.json", import.meta.url), "utf8")) as Array<{ line: string; agent?: boolean; sentence: object | null }>;
+  it.each(cases)("$line", ({ line, agent, sentence }) => {
+    expect(jobEndSentence(line)).toEqual(sentence && { ...sentence, agent });
   });
 });

@@ -230,6 +230,21 @@
   padding-inline: 10px 12px;
 }
 
+/* A plain notice between calls stands as one of them: the rows' height, lead slot and word column. Long words still wrap. */
+.process-card .process-body > .notice-row:not(.notice-detail) {
+  align-items: center;
+  gap: 10px;
+  min-height: calc((var(--drow-h) + 6px) * var(--chat-scale));
+  padding-block: 2px;
+}
+
+.process-card .process-body > .notice-row > .notice-icon {
+  flex: none;
+  justify-content: center;
+  width: 20px;
+  padding-top: 0;
+}
+
 /* A compaction inside the run is a row of the card: the rows' gutter, lead slot and word column, no gap of its own around it. */
 .process-card .process-body > .compaction-marker {
   gap: 10px;
@@ -367,6 +382,16 @@
    reflows. Reduced motion keeps it still (bottom of this file). */
 .tool-row:active {
   transform: scale(0.997);
+}
+
+/* A background task's end is told, not opened: nothing in it answers a hover or a press. */
+.tool-row.is-told .tool-head:hover {
+  background: none;
+  box-shadow: none;
+}
+
+.tool-row.is-told:active {
+  transform: none;
 }
 
 .tool-sentence {
@@ -1385,6 +1410,17 @@
 
 :root[data-tool-style="zen"] .process-card .process-body > :is(.drow, .process-step, .notice-row, .request-row) {
   padding-inline: 0;
+}
+
+/* A plain notice takes the line's own measures, lead slot included. */
+:root[data-tool-style="zen"] .process-card .process-body > .notice-row:not(.notice-detail) {
+  gap: 8px;
+  min-height: 24px;
+  padding-block: 0;
+}
+
+:root[data-tool-style="zen"] .process-card .process-body > .notice-row > .notice-icon {
+  width: 16px;
 }
 
 /* The rail's segment: one per line, drawn on the rail itself. Hidden it waits

@@ -157,27 +157,29 @@ pub(super) fn notice_row(s: &State, notice: &Notice, in_fold: bool) -> El {
     }
     match &notice.detail {
         Some(detail) => detail_row(s, notice, detail, in_fold),
-        None => plain_row(s, notice, in_fold),
+        // A background task's end reads as the call that started it did.
+        None => match awui_view::tool_row::job_end(&notice.text).filter(|_| in_fold) {
+            Some((sentence, agent)) => super::tool::job_end_row(s, &notice.id, &notice.text, &sentence, agent),
+            None => plain_row(s, notice, in_fold),
+        },
     }
 }
 
 /// The plain line (`.notice-row`): icon, wrapping text, the chat and budget links the notice
-/// carries, and its dismiss at the right with a full 28 px hit area inside the row's inset.
+/// carries, and its dismiss at the right with a full 28 px hit area inside the row's inset. Between calls (`in_fold`)
+/// it is a row of the work: the calls' height, lead slot and word column, and no dismiss.
 fn plain_row(s: &State, notice: &Notice, in_fold: bool) -> El {
     let th = &s.theme;
     let ink = level_ink(th, notice);
     let small = appearance_ui::scale_text(theme::small(), s.appearance.text_scale);
-    let (pl, pr) = if in_fold { (10.0, 12.0) } else { (0.0, 0.0) };
-    let mut r = row()
-        .key(format!("notice-{}", notice.id))
-        .w_full()
-        .pl(pl)
-        .pr(pr)
-        .py(3.0)
-        .gap(7.0)
+    let key = format!("notice-{}", notice.id);
+    let framed = if in_fold {
+        super::tool::told_row(s, key, |size| icon("glyph", level_icon(notice), size, ink))
+    } else {
+        row().key(key).w_full().py(3.0).gap(7.0).items_start().child(el().key("icon").size(14.0, 14.0).mt(2.0).child(icon("glyph", level_icon(notice), 14.0, ink)))
+    };
+    let mut r = framed
         .label(notice.text.clone())
-        .items_start()
-        .child(el().key("icon").size(14.0, 14.0).mt(2.0).child(icon("glyph", level_icon(notice), 14.0, ink)))
         .child(text(notice.text.as_str()).key("text").font(small).color(ink).wrap().grow(1.0).min_w(0.0));
     if notice.level == "error" {
         // The web's alert role is the error's alone (`NoticeRow`).
@@ -203,6 +205,9 @@ fn plain_row(s: &State, notice: &Notice, in_fold: bool) -> El {
                 crate::team_ui::open_bot_editor(st, Some(bot));
             }
         }));
+    }
+    if in_fold {
+        return r;
     }
     let off_key = format!("notice-off-{}", notice.id);
     r = r.child(

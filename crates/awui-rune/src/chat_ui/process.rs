@@ -785,6 +785,6 @@ fn step_body(s: &State, t: &Turn, p: &Process, step: &Step, single: bool) -> El 
         Step::Text { id, text } => process_text(s, id, text),
         // A divider alone above the thread keeps the column's edge; in a card it takes the rows' gutter.
         Step::Notice(notice) if awui_view::fold::is_compaction_notice(notice) => super::notice::compaction_divider(s, notice, !is_preamble(t)),
-        Step::Notice(notice) => notice_row(s, notice, true),
+        Step::Notice(notice) => notice_row(s, notice, !is_preamble(t)),
     }
 }

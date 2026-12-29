@@ -1,0 +1,11 @@
+[
+  { "line": "Background command \"Nix build (progress test)\" completed (exit code 0)", "agent": false, "sentence": { "verb": "Finished", "target": "Nix build (progress test)", "code": false, "facts": ["in background"], "text": "Finished Nix build (progress test)" } },
+  { "line": "Background command \"grep \"failed\" log\" failed with exit code 2", "agent": false, "sentence": { "verb": "Failed", "target": "grep \"failed\" log", "code": false, "facts": ["in background", "exit 2"], "failed": true, "text": "Failed grep \"failed\" log" } },
+  { "line": "Background command \"Watch CI\" was stopped after reaching its background time limit", "agent": false, "sentence": { "verb": "Stopped", "target": "Watch CI", "rest": "after reaching its background time limit", "code": false, "facts": ["in background"], "text": "Stopped Watch CI" } },
+  { "line": "Agent \"Audit the repo\" failed: Agent terminated early", "agent": true, "sentence": { "verb": "Failed", "target": "Audit the repo", "code": false, "facts": ["in background"], "error": "Agent terminated early", "failed": true, "text": "Failed Audit the repo" } },
+  { "line": "Background agent \"Audit the repo\" completed", "agent": true, "sentence": { "verb": "Finished", "target": "Audit the repo", "code": false, "facts": ["in background"], "text": "Finished Audit the repo" } },
+  { "line": "Monitor \"CI run\" stream ended", "agent": false, "sentence": { "verb": "Finished", "target": "CI run", "code": false, "facts": ["in background"], "text": "Finished CI run" } },
+  { "line": "Background command \"Build\" is still running", "sentence": null },
+  { "line": "Background agent \"Audit\" didn't finish before the previous session ended", "sentence": null },
+  { "line": "Retrying the API call (attempt 1/3)", "sentence": null }
+]

@@ -38,7 +38,7 @@ import {
 import { CrashGuard } from "./CrashGuard.js";
 import { Dot } from "./Dot.js";
 import { useDismiss, useLeave, useNow, usePane } from "../hooks.js";
-import { callDuration, isScriptCall, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
+import { callDuration, isScriptCall, jobEndSentence, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
 import { testProgress } from "../../shared/output-facts.js";
 import { withoutImageNotes } from "../../shared/image-note.js";
 import { TestMeter } from "./TestMeter.js";
@@ -471,7 +471,37 @@ function FallbackCard({ id, fallback }: { id: string; fallback: NonNullable<Noti
   );
 }
 
-function NoticeRow({ item, workspace }: { item: NoticeItem; workspace: string }) {
+/** A background task's end among the calls: the call row's own markup (so every tool style draws it), with nothing to open. */
+function JobEndRow({ item, sentence }: { item: NoticeItem; sentence: NonNullable<ReturnType<typeof jobEndSentence>> }) {
+  const arrival = useArrival(item.id);
+  const lines = useToolStyle() !== "cards";
+  const category = sentence.agent ? "agent" : "command";
+  return (
+    <div className={`tool-row is-told${arrival}`} data-testid="job-end-row" data-outcome={sentence.failed ? "fail" : undefined} data-category={category} title={item.text}>
+      <div className="drow tool-line">
+        <div className="tool-row-line">
+          <div className="drow-head tool-head process-row-head">
+            {lines ? <span className="tool-plain-lead" aria-hidden="true"><ToolIcon category={category} size={14} /></span> : <KindChip kind={{ key: category, category }} />}
+            <span className="tool-sentence">
+              <span className="tool-verb">{sentence.verb}</span> <span className="tool-target">{sentence.target}</span>
+              {sentence.rest ? ` ${sentence.rest}` : null}
+              {sentence.error ? <span className="tool-error">{sentence.error}</span> : null}
+            </span>
+            <span className="tool-facts">
+              <span className="tool-fact">{sentence.facts.map((fact, i) => <Fragment key={fact}>{i > 0 ? " · " : null}<span className={fact.startsWith("exit") ? "tool-exit" : undefined}>{fact}</span></Fragment>)}</span>
+            </span>
+            {/* The status and chevron slots stay, empty but for a failure's mark, so the facts keep the rows' column. */}
+            <span className="tool-status" aria-hidden="true">{sentence.failed ? <IconAlertCircle size={12} /> : null}</span>
+            <span className="tool-chevron" aria-hidden="true" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** `among`: a row of the work, between calls. It is part of the record there, so it has no dismiss. */
+function NoticeRow({ item, workspace, among = false }: { item: NoticeItem; workspace: string; among?: boolean }) {
   const openChat = useContext(OpenChatContext);
   const raiseBudget = useContext(RaiseBudgetContext);
   const bringBack = useContext(BringBackContext);
@@ -483,6 +513,8 @@ function NoticeRow({ item, workspace }: { item: NoticeItem; workspace: string })
   if (item.fallback) return <FallbackCard id={item.id} fallback={item.fallback} />;
   if (isCompactionNotice(item)) return <CompactionDivider item={item} workspace={workspace} />;
   if (dismissed) return null;
+  const ended = among && !item.detail ? jobEndSentence(item.text) : null;
+  if (ended) return <JobEndRow item={item} sentence={ended} />;
   const icon = item.level === "error" ? <IconWarning size={14} /> : item.level === "warning" ? <IconWarning size={14} /> : <IconInfo size={14} />;
   // An extension's message (a memory recall, say): just its label, opening to the full text.
   if (item.detail) {
@@ -521,7 +553,7 @@ function NoticeRow({ item, workspace }: { item: NoticeItem; workspace: string })
           Raise budget
         </button>
       ) : null}
-      {!dismissed ? (
+      {!among ? (
         <button type="button" className="icon-btn notice-dismiss" aria-label="Dismiss notice" title="Dismiss notice" onClick={() => setDismissed(true)}>
           <IconX size={12} />
         </button>
@@ -591,7 +623,7 @@ export function ProcessItem({ item, workspace, thoughtOnly = false }: { item: Ch
     case "tool":
       return <ToolRow item={item} workspace={workspace} />;
     case "notice":
-      return <NoticeRow item={item} workspace={workspace} />;
+      return <NoticeRow item={item} workspace={workspace} among />;
     case "request":
       return <RequestRow item={item} />;
     default:
@@ -1677,11 +1709,11 @@ const TurnView = memo(function TurnView({
     return (
       <section className="turn turn-preamble">
         {turn.process.map((item) => (
-          <ProcessItem key={item.id} item={item} workspace={workspace} />
+          item.kind === "notice" ? <NoticeRow key={item.id} item={item} workspace={workspace} /> : <ProcessItem key={item.id} item={item} workspace={workspace} />
         ))}
         {turn.answer ? <Answer item={turn.answer} through={turn.through} canFork={false} onFork={onFork} canRestore={false} onRestore={onRestore} /> : null}
         {[...turn.workAfter, ...turn.errors, ...turn.after].map((item) => (
-          <ProcessItem key={item.id} item={item} workspace={workspace} />
+          item.kind === "notice" ? <NoticeRow key={item.id} item={item} workspace={workspace} /> : <ProcessItem key={item.id} item={item} workspace={workspace} />
         ))}
         {timingDialog}
       </section>

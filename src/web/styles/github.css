@@ -136,9 +136,6 @@
 .github-fold[aria-expanded="true"] > .fold-chevron { transform: rotate(90deg); }
 .github-stack-fields { display: grid; gap: 10px; padding: 2px 0 4px; }
 
-/* The PR tour's stale-guide notice. */
-.notice-info { margin: 12px 0; overflow-wrap: anywhere; }
-
 @media (pointer: coarse) {
   .github-head .icon-btn { min-width: 44px; min-height: 44px; }
 }
@@ -158,5 +155,5 @@
 .tour-progress { color: var(--muted-text); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tour-nav { display: flex; flex-wrap: wrap; gap: 8px; }
 .pr-tour-body { min-width: 0; }
-.pr-tour .notice { margin: 0; }
+.pr-tour .notice { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 560px) { .pr-tour-heading { display: grid; gap: 8px; } .pr-tour-heading > button { justify-self: start; } }

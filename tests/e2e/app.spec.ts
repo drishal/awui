@@ -1390,6 +1390,35 @@ test("a prompt rejection can be dismissed without changing the transcript", asyn
 test("a notice between replies draws as its own row, not an empty fold card", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
+test("a background task's end is a row among the calls, with nothing to dismiss", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "jobend please");
+  const card = page.getByTestId("turn").last().locator(".process-card");
+  if ((await card.getByTestId("process-toggle").getAttribute("aria-expanded")) === "false") await card.getByTestId("process-toggle").click();
+  const [done, failed] = [card.getByTestId("job-end-row").first(), card.getByTestId("job-end-row").last()];
+  await expect(done).toContainText("Finished Nix build of 30 chained test steps");
+  await expect(done).toContainText("in background");
+  await expect(failed).toContainText("in background · exit 2");
+  const warning = card.locator(".notice-row", { hasText: "Retrying the API call" });
+  const call = card.getByTestId("tool-row").first();
+  const box = async (l: ReturnType<typeof page.locator>) => (await l.boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 };
+  await expect.poll(async () => (await box(call)).height).toBeGreaterThan(20);
+  const [row, words, facts] = [await box(call), await box(call.locator(".tool-sentence")), await box(call.locator(".tool-facts"))];
+  for (const told of [done, failed]) {
+    expect(Math.abs((await box(told)).height - row.height)).toBeLessThan(1.5);
+    expect(Math.abs((await box(told.locator(".tool-sentence"))).x - words.x)).toBeLessThan(1);
+    const end = await box(told.locator(".tool-facts"));
+    expect(Math.abs(end.x + end.width - facts.x - facts.width)).toBeLessThan(1);
+  }
+  expect(Math.abs((await box(warning)).height - row.height)).toBeLessThan(1.5);
+  expect(Math.abs((await box(warning.locator(".notice-text"))).x - words.x)).toBeLessThan(1);
+  // No gap of its own either: each row starts where the one before it ended.
+  const rows = await Promise.all([call, done].map(box));
+  expect(Math.abs((rows[1]?.y ?? 0) - (rows[0]?.y ?? 0) - (rows[0]?.height ?? 0))).toBeLessThan(1.5);
+  await expect(card.getByRole("button", { name: "Dismiss notice" })).toHaveCount(0);
+});
+
   await sendAndWait(page, "noticefold please");
   const turn = page.getByTestId("turn").last();
   const notice = turn.getByTestId("extension-message");

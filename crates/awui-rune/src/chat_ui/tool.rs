@@ -265,6 +265,55 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     r
 }
 
+/// The box a line told between calls stands in, in each skin: a call's height, insets, gap and lead slot.
+pub(super) fn told_row(s: &State, key: String, lead: impl FnOnce(f32) -> El) -> El {
+    let (zen, flat) = match crate::appearance_ui::tool_style(s) {
+        awui_client::ToolStyle::Cards => (false, false),
+        style => (matches!(style, awui_client::ToolStyle::Zen), true),
+    };
+    let min_h = if zen { 24.0 } else if !flat { appearance_ui::tool_row_height(s) } else if appearance_ui::compact(s) { 28.0 } else { 32.0 };
+    let (pl, pr, py) = if zen { (0.0, 0.0, 0.0) } else if flat { (2.0, 2.0, 3.0) } else { (10.0, 12.0, 5.0) };
+    let slot = if zen { 16.0 } else if flat { 20.0 } else { 14.0 };
+    row().key(key).w_full().min_h(min_h).pl(pl).pr(pr).py(py).gap(if zen { 8.0 } else { 10.0 }).center_y()
+        .child(el().key("lead-slot").w(slot).h(slot).center().child(lead(if zen { 13.0 } else { 14.0 })))
+}
+
+/// A background task's end among the calls (the web's `JobEndRow`): a call's row in every skin, told rather than
+/// opened, so it takes no hover, press or chevron. The empty slots keep its fact in the rows' column.
+pub(super) fn job_end_row(s: &State, id: &str, line: &str, sentence: &awui_view::tool_row::ToolSentence, agent: bool) -> El {
+    let th = &s.theme;
+    let style = crate::appearance_ui::tool_style(s);
+    let zen = matches!(style, awui_client::ToolStyle::Zen);
+    let flat = !matches!(style, awui_client::ToolStyle::Cards);
+    let phone = crate::ui::window_width() <= 640.0;
+    let failed = sentence.failed == Some(true);
+    let mut call = ToolCall::new(id, if agent { Kind::Agent } else { Kind::Command }, &sentence.verb, &sentence.target).fact(&sentence.facts.join(" · "));
+    call.tail = sentence.rest.clone().unwrap_or_default();
+    call.error = sentence.error.clone().unwrap_or_default();
+    let (glyph, ink) = kind_mark(call.kind, th);
+    let ink = if !zen { ink } else if failed { fail_ink(th) } else { th.muted };
+    let mut row = told_row(s, format!("job-end-{id}"), |size| icon("lead", glyph, size, ink))
+        .label(line.to_string())
+        .child(told_text(&call, th, zen, flat, failed))
+        .children((!phone || flat).then(|| fact_text(&call, th, zen, failed)));
+    if zen {
+        return row;
+    }
+    if flat {
+        row = row.child(el().grow(1.0));
+    }
+    let mark = if failed { icon("failed", icons::ALERT_CIRCLE, 12.0, fail_ink(th)) } else { el() };
+    row.child(el().key("status").size(14.0, 14.0).center().child(mark)).child(el().key("chevron-slot").size(14.0, 14.0))
+}
+
+/// The end's words: a call's sentence, but the task's name is prose and not code.
+fn told_text(c: &ToolCall, th: &Theme, zen: bool, flat: bool, failed: bool) -> El {
+    let mut plain = c.clone();
+    plain.verb = format!("{} {}", c.verb, c.target);
+    plain.target.clear();
+    sentence_text(&plain, th, false, zen, flat, false, failed, false)
+}
+
 /// The row's sentence as one rich text: verb in the small sans, target in mono (bolder unless the
 /// call is only looked at), tail and a failure's first reason line muted. One element, so it
 /// truncates as a whole at a phone width instead of each piece shrinking on its own.
