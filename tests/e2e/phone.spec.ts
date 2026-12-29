@@ -92,10 +92,13 @@ test("a swipe from the left edge opens the drawer and a swipe left closes it", a
     { type: "touchEnd", x: 140, y: 426 },
   ]);
   await expect(sidebar).toHaveClass(/is-open/);
+  await expect.poll(() => sidebar.evaluate((el) => el.getBoundingClientRect().left)).toBe(0);
+  // From the drawer's foot: on a session row, wherever the list has one, a swipe left shows the row's own actions.
+  const foot = await center(page, ".sidebar-footer");
   await touch(page, [
-    { type: "touchStart", x: 300, y: 420 },
-    { type: "touchMove", x: 200, y: 422 },
-    { type: "touchEnd", x: 120, y: 422 },
+    { type: "touchStart", x: 300, y: foot.y },
+    { type: "touchMove", x: 200, y: foot.y + 2 },
+    { type: "touchEnd", x: 120, y: foot.y + 2 },
   ]);
   await expect(sidebar).not.toHaveClass(/is-open/);
 });
