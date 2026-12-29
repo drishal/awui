@@ -210,6 +210,9 @@
   "GET /api/limits": {
     "status": 200
   },
+  "GET /api/model-scores": {
+    "status": 200
+  },
   "GET /api/mcp/inventory": {
     "status": 200
   },

@@ -96,6 +96,10 @@ describe("happy paths", () => {
     const usage = await api().get("/api/usage?days=7");
     expect(usage.status).toBe(200);
     expect(usage.json<{ days: number }>().days).toBe(7);
+    // The setting is off here, so nothing is downloaded and nothing is scored.
+    const scores = await api().get("/api/model-scores");
+    cover("GET", "/api/model-scores");
+    expect([scores.status, scores.json()]).toEqual([200, { enabled: false, models: [] }]);
     const limits = await api().get("/api/limits");
     expect(limits.status).toBe(200);
     expect(Array.isArray(limits.json<{ accounts: unknown[] }>().accounts)).toBe(true);
