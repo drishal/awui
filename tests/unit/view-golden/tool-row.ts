@@ -1,6 +1,6 @@
-import { readFileSync, readdirSync } from "node:fs";
 import type { ScriptCall, ToolCategory, ToolItem } from "../../../src/shared/protocol.js";
-import { toolFacts, toolArgs, testProgress } from "../../../src/shared/output-facts.js";
+import { readFileSync, readdirSync } from "node:fs";
+import { toolFacts, toolArgs, testProgress, progressRest } from "../../../src/shared/output-facts.js";
 import { awuiDelegation, callDuration, callTime, changeFact, commandLine, echoesDiff, errorLine, isPlanCall, isScriptCall, orchestrationTool, scriptCallKinds, scriptCallSentence, scriptFacts, scriptPurpose, scriptSource, scriptSummary, TOOK_AFTER_MS, toolSentence, toolWords } from "../../../src/shared/tool-row.js";
 import type { Fn, GoldenModule } from "./types.js";
 
@@ -123,5 +123,21 @@ for (const item of [tool("bash", "command"), tool("bash", "command", { at: 1000,
 for (const ms of [-1, 0, 500, 760, 1000, 1200, 9999, 10_000, 38_000, 64_000]) cases.push(["callTime", [ms]]);
 for (const raw of ["{}", "not json", "null", "1", "[]", "true", '{"code":"// yes"}', '{"x":1}']) cases.push(["toolArgs", [raw]]);
 for (const out of ["Running 27 tests using 4 workers\n[1/27] [chromium] › a.spec.ts › first\n  ✓  2 [chromium] › a.spec.ts › second (1.2s)\n  ✘  3 [chromium] › a.spec.ts › bad (20ms)", "collected 10 items\ntest_a.py .FE.. [50%]\ntest_a.py::test_x PASSED [60%]", "running 2 tests\ntest a ... ok\ntest b ... FAILED\nrunning 1 test\ntest c ... ignored", "[1] Running 5 tests using 2 workers\n[2] Running 7 tests using 2 workers\n[1] [2/5] [a] › a.ts › x\n[2] [3/7] [b] › b.ts › y", "", "collected 1 item\ntest_x.py F [100%]"]) cases.push(["testProgress", [out]]);
+// What the tools really print, piped and on a terminal, half way and whole; and the shapes no recording holds.
+const PROGRESS = new URL("../../fixtures/progress/", import.meta.url);
+const recorded = readdirSync(PROGRESS).sort().map((name) => readFileSync(new URL(name, PROGRESS), "utf8"));
+const written = [
+  "[12/40] Building CXX object src/a.o\n[13/40] Linking b",
+  "[ 45%] Building C object a.o\n[ 46%] Linking",
+  "Test Suites: 1 failed, 2 passed, 3 of 9 total\nTests: 1 failed, 20 passed, 21 total",
+  "PASS src/a.test.ts\nFAIL src/b.test.ts (5.1 s)\nPASS src/c.test.ts",
+  " ❯ tests/a.test.ts (4 tests | 1 failed) 12ms\n ✓ tests/b.test.ts (1 test) 3ms",
+  "1..3\nok 1 first\nnot ok 2 second # in 3 ms",
+  "these 2 derivations will be built:\n  /nix/store/x\nthese 3 paths will be fetched (1 MiB download, 2 MiB unpacked):\ncopying path '/nix/store/" + "a".repeat(32) + "-zlib-1.3' from 'https://cache.nixos.org'...\ncopying path '/nix/store/" + "b".repeat(32) + "-xz-5' from 'https://cache.nixos.org'...",
+  "   Compiling a v0.1.0\n…[900 chars omitted]…\n   Compiling z v0.1.0",
+  "   Compiling a v0.1.0\nrunning 2 tests\ntest a ... ok\n[3/5] printed by a test",
+  "building… [3/5] steps",
+];
+for (const out of [...recorded.flatMap((text) => [text.slice(0, text.length >> 1), text]), ...written]) cases.push(["testProgress", [out]], ["progressRest", [out]]);
 // Keep dependency and row exports under this module's fixture: output-facts is internal to the port's same commit.
-export const golden: GoldenModule = { name: "tool-row", fns: { scriptCallSentence, toolSentence, toolFacts, toolArgs, testProgress, toolWords, orchestrationTool, awuiDelegation, errorLine, commandLine, scriptPurpose, scriptFacts, scriptSource, isScriptCall, scriptCallKinds, scriptSummary, changeFact, echoesDiff, isPlanCall, callTime, callDuration } as unknown as Record<string, Fn>, cases };
+export const golden: GoldenModule = { name: "tool-row", fns: { scriptCallSentence, toolSentence, toolFacts, toolArgs, testProgress, progressRest: (out: string) => { const p = testProgress(out); return p ? progressRest(p) : null; }, toolWords, orchestrationTool, awuiDelegation, errorLine, commandLine, scriptPurpose, scriptFacts, scriptSource, isScriptCall, scriptCallKinds, scriptSummary, changeFact, echoesDiff, isPlanCall, callTime, callDuration } as unknown as Record<string, Fn>, cases };

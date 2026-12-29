@@ -1,0 +1,14 @@
+✔ case 0 (201.075678ms)
+✔ case 1 (201.228031ms)
+✖ case 2 (208.675575ms)
+✔ case 3 (201.689675ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 3
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 881.52835
+
+✖ 

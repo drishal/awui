@@ -377,6 +377,7 @@ version = "0.1.0"
 dependencies = [
  "awui-api",
  "awui-client",
+ "regex",
  "serde",
  "serde_json",
 ]

@@ -13,6 +13,7 @@ fn tool_row_answers_as_the_web_does() {
         "toolFacts" => json!(awui_view::output_facts::tool_facts(&arg::<ToolItem>(args, 0))),
         "toolArgs" => json!(awui_view::output_facts::tool_args(str(args, 0))),
         "testProgress" => json!(awui_view::output_facts::test_progress(str(args, 0))),
+        "progressRest" => json!(awui_view::output_facts::test_progress(str(args, 0)).map(|p| p.rest())),
         "toolWords" => json!(tool_row::tool_words(str(args, 0))),
         "orchestrationTool" => json!(tool_row::orchestration_tool(str(args, 0))),
         "awuiDelegation" => json!(tool_row::awui_delegation(args.get(0).and_then(serde_json::Value::as_object).unwrap_or(&Map::new()))),

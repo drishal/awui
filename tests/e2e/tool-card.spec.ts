@@ -648,6 +648,22 @@ test("a running test command shows how far it has got, and the bar goes when it 
   await expect(meter).toHaveCount(0);
 });
 
+test("a running build shows a bar, and a test run that never says its total shows its count alone", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "buildprogress");
+  const meter = page.getByTestId("test-meter");
+  const bar = meter.getByRole("progressbar", { name: "Crates" });
+  await expect(bar).toHaveAttribute("aria-valuetext", /^\d of 7 crates$/);
+  await expect(meter).toContainText("/7 crates");
+  // Bun's run follows: a count and its failure, and no bar to guess a share from.
+  await expect(meter).toContainText(/\d tests/, { timeout: 15_000 });
+  await expect(meter.getByText("1 failed")).toBeVisible();
+  await expect(meter.getByRole("progressbar")).toHaveCount(0);
+  await expect(page.locator(".answer-actions").last()).toBeVisible({ timeout: 20_000 });
+  await expect(meter).toHaveCount(0);
+});
+
 test("a picture a call returned is drawn in its row, and opens full size in the viewer", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

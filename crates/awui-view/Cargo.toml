@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 awui-api.workspace = true
 awui-client.workspace = true
+# The progress readers (progress.rs); awui-core already brings it.
+regex = "1"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 

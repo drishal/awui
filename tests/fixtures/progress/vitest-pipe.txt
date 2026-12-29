@@ -1,0 +1,27 @@
+  evaluating file '«nix-internal»/derivation-internal.nix'
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.3 [39m[90m/work[39m
+
+ [32m✓[39m tests/unit/usage-view.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 27[2mms[22m[39m
+ [32m✓[39m tests/unit/turns.test.ts [2m([22m[2m46 tests[22m[2m)[22m[32m 22[2mms[22m[39m
+ [32m✓[39m tests/unit/find.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+ [32m✓[39m tests/unit/island.test.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m tests/unit/gestures.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m tests/unit/theme.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 65[2mms[22m[39m
+ [32m✓[39m tests/unit/security.test.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 7239[2mms[22m[39m
+   [32m✓[39m other devices [2m(8)[22m
+     [33m[2m✓[22m[39m sign in with username and password and get a host-bound session[33m 1107[2mms[22m[39m
+     [33m[2m✓[22m[39m are locked out after repeated failures[33m 2411[2mms[22m[39m
+     [33m[2m✓[22m[39m over Tailscale Serve are locked out per tailnet login, not per proxy address[33m 2454[2mms[22m[39m
+   [32m✓[39m credentials and secrets [2m(5)[22m
+     [33m[2m✓[22m[39m set-password writes a 0600 scrypt hash the server verifies[33m 476[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m7 passed[39m[22m[90m (7)[39m
+[2m      Tests [22m [1m[32m115 passed[39m[22m[90m (115)[39m
+[2m   Start at [22m 14:01:13
+[2m   Duration [22m 10.28s[2m (tests 51%, transform 36%, import 13%)[22m
+
+[2m  Transform [22m [33mtransforming modules took 5.13s[39m[2m · 36% of tracked time, re-done on every run[22m
+[2m            [22m [2mpersist transforms across runs with [22m[33mfsModuleCache: true[39m
+[2m            [22m [2mlearn more: https://vitest.dev/guide/improving-performance#caching-between-reruns[22m
+

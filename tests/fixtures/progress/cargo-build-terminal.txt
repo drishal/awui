@@ -1,0 +1,5 @@
+[1m[92m   Compiling[0m a v0.1.0 (/work/crate/a)
+[1m[96m    Building[0m [                             ] 0/3: a                                               [K[1m[92m   Compiling[0m b v0.1.0 (/work/crate/b)
+[1m[96m    Building[0m [                             ] 0/3: a, b                                            [K[1m[92m   Compiling[0m top v0.1.0 (/work/crate)
+[1m[96m    Building[0m [==================>          ] 2/3: top(bin)                                        [K[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 0.21s
+

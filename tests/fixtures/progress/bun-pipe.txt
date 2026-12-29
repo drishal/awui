@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+b.test.ts:
+(pass) case 0 [200.62ms]
+(pass) case 1 [200.36ms]
+1 | import {test,expect} from "bun:test";
+2 | for (let i=0;i<4;i++) test("case "+i, async()=>{ await new Promise(r=>setTimeout(r,200)); expect(i===2).toBe(false)});
+                                                                                                            ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/work/b.test.ts:2:105)
+(fail) case 2 [200.55ms]
+(pass) case 3 [200.41ms]
+
+ 3 pass
+ 1 fail
+ 4 expect() calls
+Ran 4 tests across 1 file. [813.00ms]

@@ -54,6 +54,8 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+/** A cursor move (up, to a line, to a column): how nom, Vitest and nextest redraw their status, so what follows is a new line. */
+const MOVE = /\u001b\[[0-9;]*[ABEFGH]/g;
 
 function cut(text: string, max = 140): string {
   const t = text.trim();
@@ -454,28 +456,221 @@ export function toolFacts(item: FactSource): ToolFacts {
   return NONE;
 }
 
-/** A test run's progress while it runs: how far, out of how many, what failed, and what runs now. */
+/** A command's progress while it runs: how far, out of how many, what failed, and what runs now. */
 export interface TestProgress {
   done: number;
+  /** 0 when the tool never announces one (node:test, Bun, a piped Vitest or cargo): a count, not a bar. */
   total: number;
   failed: number;
-  /** The test running now (or the last one reported), as the runner names it. */
+  /** The test (crate, build) running now, or the last one reported, as the tool names it. */
   current?: string;
+  /** What is counted when it is not tests: "files", "crates", "builds", "paths", "steps", or "%". */
+  unit?: string;
+}
+
+/** What follows the bold count: "/27 tests", " files" with no total, or "%". */
+export function progressRest(p: TestProgress): string {
+  const unit = p.unit ?? "tests";
+  if (unit === "%") return "%";
+  if (p.total > 0) return `/${p.total} ${unit}`;
+  return ` ${p.done === 1 ? unit.replace(/s$/, "") : unit}`;
 }
 
 /** e2e-parallel's tag on each line of a shard ("[1] "): never a Playwright [n/N] counter, which has a slash. */
 const SHARD = /^\[(\d+)\] (.*)$/;
 
+/** Where boundText cut a long output: lines counted one by one would come up short past it. */
+const CUT = /…\[\d+ chars omitted\]…/;
+
+interface Phase extends TestProgress {
+  unit: string;
+  /** Counted a line at a time, so a cut output counts short. */
+  counted?: boolean;
+}
+
 /**
- * How far a test run has got, read from the output it has printed so far: only
- * runners that announce their total up front can say "19 of 27" (Playwright's
+ * The tools whose progress is not Playwright's, pytest's or cargo test's: Vitest, Jest, node:test (and any TAP), Bun, cargo
+ * build and nextest, Nix, ninja and cmake. Every shape here was recorded from the tool, piped and on a terminal; a terminal's
+ * redrawn status line is read as it is redrawn, so the newest one counts. One reader per output, fed line by line.
+ */
+class PhaseReader {
+  private readonly phases = new Map<string, Phase>();
+  private readonly seen = new Set<string>();
+  /** node:test's open suites: their own closing line is not a test. */
+  private readonly suites: string[] = [];
+  /** The indent of the plan a TAP suite just closed with: the next, shallower "ok" is that suite. */
+  private plan = -1;
+  private nodeOver = false;
+  /** cargo-nextest prints each failed test's own captured "running 1 test" output. */
+  nextest = false;
+  latest: Phase | null = null;
+
+  private phase(unit: string): Phase {
+    let p = this.phases.get(unit);
+    if (!p) this.phases.set(unit, (p = { unit, done: 0, total: 0, failed: 0 }));
+    this.latest = p;
+    return p;
+  }
+
+  private count(unit: string, failed: boolean, current: string): true {
+    const p = this.phase(unit);
+    p.counted = true;
+    p.done += 1;
+    if (failed) p.failed += 1;
+    p.current = current;
+    return true;
+  }
+
+  private set(unit: string, done: number, total: number, failed: number, current?: string): true {
+    const p = this.phase(unit);
+    // A new total is a new run; the same one, or the first one after a bare count, keeps the failures seen.
+    Object.assign(p, { done, total, failed: Math.max(failed, p.total === total || p.total === 0 ? p.failed : 0), counted: false });
+    if (current) p.current = current;
+    return true;
+  }
+
+  /** Whether this line was one of these tools'. `tests` says a test run the older parser reads is already on. */
+  feed(raw: string, tests: boolean): boolean {
+    const line = raw.trim();
+    let m: RegExpExecArray | null;
+    // Vitest's live summary, and Jest's: files, because the number of tests grows as files are read.
+    if ((m = /^Test Files\s+(.*?)\s*\((\d+)\)$/.exec(line))) {
+      const parts = [...(m[1] as string).matchAll(/(\d+) (\w+)/g)];
+      return this.set("files", parts.reduce((n, p) => n + Number(p[1]), 0), Number(m[2]), Number(parts.find((p) => p[2] === "failed")?.[1] ?? 0));
+    }
+    if ((m = /^Test Suites: (.*?)(\d+)(?: of (\d+))? total$/.exec(line))) {
+      return this.set("files", Number(m[2]), Number(m[3] ?? m[2]), Number(/(\d+) failed/.exec(m[1] as string)?.[1] ?? 0));
+    }
+    if ((m = /^❯ (\S+\.\w+) \d+\/\d+$/.exec(line))) {
+      this.phase("files").current = m[1];
+      return true;
+    }
+    // One line a file, all a piped Vitest or Jest says until the end.
+    if ((m = /^[✓❯×✗] (\S+\.(?:test|spec)\.\w+) \(\d+ tests?\b(.*)$/.exec(line)) || (m = /^(?:PASS|FAIL) (\S+\.\w+)(?: \([\d.]+ m?s\))?$/.exec(line))) {
+      const file = m[1] as string;
+      if (this.phase("files").total > 0 || this.seen.has(file)) return true;
+      this.seen.add(file);
+      return this.count("files", line.startsWith("FAIL") || / \d+ failed/.test(m[2] ?? ""), file);
+    }
+    // cargo-nextest: the total, a line per test, and the terminal's bar.
+    if ((m = /^Starting (\d+) tests? across \d+ binar/.exec(line))) {
+      this.nextest = true;
+      this.phases.delete("tests");
+      return this.set("tests", 0, Number(m[1]), 0);
+    }
+    if ((m = /^(?:TRY \d+ )?([A-Z]+) \[[^\]]*\] \(\s*(\d+)\/(\d+)\) (.+)$/.exec(line))) {
+      const p = this.phase("tests");
+      p.total = Number(m[3]);
+      p.done = Math.max(p.done, Number(m[2]));
+      if (!/^(PASS|LEAK|FLAKY|SLOW)$/.test(m[1] as string) && !this.seen.has(m[2] as string)) {
+        this.seen.add(m[2] as string);
+        p.failed += 1;
+      }
+      p.current = m[4];
+      return true;
+    }
+    if ((m = /^Running \[[\d: ]+\]\D*?(\d+)\/(\d+): ?(.*)$/.exec(line))) {
+      return this.set("tests", Number(m[1]), Number(m[2]), Number(/(\d+) failed/.exec(m[3] as string)?.[1] ?? 0));
+    }
+    // node:test, on a terminal and as TAP; a plan announced first (bats) is the total.
+    if ((m = /^▶ (.+)$/.exec(line))) {
+      this.suites.push(m[1] as string);
+      return true;
+    }
+    if ((m = /^([✔✖﹣]) (.+?) \([\d.]+ms\)(?: # .*)?$/.exec(line))) {
+      const suite = this.suites.lastIndexOf(m[2] as string);
+      if (suite >= 0) this.suites.splice(suite, 1);
+      else if (!this.nodeOver) this.count("tests", m[1] === "✖", m[2] as string);
+      return true;
+    }
+    if ((m = /^(?:ℹ|#) tests (\d+)$/.exec(line))) {
+      this.nodeOver = true;
+      return this.set("tests", Number(m[1]), Number(m[1]), 0);
+    }
+    if ((m = /^(\s*)1\.\.(\d+)$/.exec(raw.trimEnd()))) {
+      const indent = (m[1] as string).length;
+      if (indent > 0) this.plan = indent;
+      else if (!this.phases.has("tests") && Number(m[2]) > 0) this.phase("tests").total = Number(m[2]);
+      return true;
+    }
+    if ((m = /^(\s*)(not )?ok \d+ (?:- )?(.+?)(?: # .*)?$/.exec(raw.trimEnd()))) {
+      const suite = (m[1] as string).length < this.plan;
+      this.plan = -1;
+      return suite || this.count("tests", m[2] !== undefined, m[3] as string);
+    }
+    // Bun: "(pass) name [1.2ms]" piped, "✓ name [1.2ms]" on a terminal.
+    if ((m = /^\((pass|fail|skip|todo)\) (.+?)(?: \[[\d.]+m?s\])?$/.exec(line)) || (m = /^([✓✗]) (.+) \[[\d.]+m?s\]$/.exec(line))) {
+      return this.count("tests", m[1] === "fail" || m[1] === "✗", m[2] as string);
+    }
+    // cargo build: the terminal's bar, or a line per crate.
+    if ((m = /^Building \[[=> ]*\]\s+(\d+)\/(\d+)(?:: (.*))?$/.exec(line))) return this.set("crates", Number(m[1]), Number(m[2]), 0, m[3]);
+    if (/^Finished `/.test(line)) {
+      const p = this.phases.get("crates");
+      if (p && p.total > 0) p.done = p.total;
+      return true;
+    }
+    if ((m = /^(?:Compiling|Checking) (\S+) v\d/.exec(line))) {
+      if (this.phase("crates").total > 0) return true;
+      return this.count("crates", false, m[1] as string);
+    }
+    // Nix on a terminal: "[1/4/9 built, 2/30 copied (…)] building x" is running/done/expected.
+    if ((m = /^\[([^\]]* (?:built|copied)\b[^\]]*)\] ?(.*)$/.exec(line))) {
+      const read = (word: string) => new RegExp(`(\\d+)\\/(\\d+) ${word}\\b(?: \\((\\d+) failed\\))?`).exec(m?.[1] as string);
+      const built = read("built");
+      const at = built ?? read("copied");
+      return at ? this.set(built ? "builds" : "paths", Number(at[1]), Number(at[2]), Number(at[3] ?? 0), m[2]) : true;
+    }
+    // nom (which nh runs): its totals row, running, done and waiting builds.
+    if ((m = /∑ ⏵ (\d+) │ ✔ (\d+) │ ⏸ (\d+)/.exec(line))) return this.set("builds", Number(m[2]), Number(m[1]) + Number(m[2]) + Number(m[3]), 0);
+    // Nix piped: the plan, then a line as each build or download starts (so the one before it is done).
+    if ((m = /^th(?:is|ese (\d+)) (derivation|path)s? will be (?:built|fetched)\b.*:$/.exec(line))) {
+      const unit = m[2] === "derivation" ? "builds" : "paths";
+      // The builds are announced first: they start a new plan, and so do downloads after a build has run.
+      if (unit === "builds" || this.phases.get("builds")?.current) this.phases.clear();
+      const p = this.phase(unit);
+      p.total = Number(m[1] ?? 1);
+      p.failed = 0;
+      p.done = -1;
+      p.counted = true;
+      return true;
+    }
+    if ((m = /^(building|copying path) '\/nix\/store\/[a-z0-9]{32}-(.+?)(?:\.drv)?'/.exec(line))) {
+      const unit = m[1] === "building" ? "builds" : "paths";
+      const p = this.phases.get(unit);
+      if (!p || p.total === 0) return true;
+      p.done = Math.min(p.done + 1, p.total);
+      p.current = m[2];
+      // Downloads run beside builds: once anything builds, the builds are the bar.
+      if (unit === "builds" || !this.phases.get("builds")?.current) this.latest = p;
+      return true;
+    }
+    // ninja, cmake and yarn: only while no better-known tool is talking, since any program may print a "[3/5]".
+    if (tests || (this.latest && this.latest.unit !== "steps" && this.latest.unit !== "%")) return false;
+    if ((m = /^\[\s*(\d+)\/(\d+)\] (?!.* › )(\S.*)$/.exec(line)) && Number(m[2]) > 1 && Number(m[1]) <= Number(m[2])) return this.set("steps", Number(m[1]), Number(m[2]), 0, m[3]);
+    if ((m = /^\[\s*(\d{1,3})%\] (\S.*)$/.exec(line)) && Number(m[1]) <= 100) return this.set("%", Number(m[1]), 100, 0, m[2]);
+    return false;
+  }
+
+  /** The newest phase as progress; null when it has nothing sure to say. */
+  read(cutShort: boolean): TestProgress | null {
+    const p = this.latest;
+    if (!p || (p.counted && cutShort) || (p.total <= 0 && p.done <= 0)) return null;
+    const done = Math.max(0, p.total > 0 ? Math.min(p.done, p.total) : p.done);
+    return { done, total: p.total, failed: Math.min(p.failed, done), ...(p.current ? { current: cut(p.current, 160) } : {}), ...(p.unit !== "tests" ? { unit: p.unit } : {}) };
+  }
+}
+
+/**
+ * How far a running command has got, read from the output it has printed so
+ * far. Runners that announce their total up front say "19 of 27" (Playwright's
  * "Running 27 tests", pytest's "collected 27 items", cargo's "running 27
- * tests"); Vitest and Jest say theirs only at the end, where toolFacts reads
- * it. Shards tagged by e2e-parallel ("[1] …") are counted apiece and added up.
- * Reads the head (the total) and tail (the newest progress) the item keeps.
+ * tests"), and PhaseReader knows the builds and the other test runners. The tool that
+ * spoke last is the one shown. Shards tagged by e2e-parallel ("[1] …") are counted apiece and
+ * added up. Reads the head (the total) and tail (the newest progress) the item keeps.
  */
 export function testProgress(output: string): TestProgress | null {
-  const lines = output.replace(ANSI, "").split("\n");
+  const lines = output.replace(MOVE, "\n").replace(ANSI, "").split(/\r\n|\r|\n/);
+  const reader = new PhaseReader();
   const shards = new Map<string, { total: number; done: number; failed: number; failedSeen: Set<string> }>();
   const shardOf = (key: string) => {
     let s = shards.get(key);
@@ -488,6 +683,9 @@ export function testProgress(output: string): TestProgress | null {
     const tagged = SHARD.exec(raw);
     const key = tagged ? (tagged[1] as string) : "";
     const line = tagged ? (tagged[2] as string) : raw;
+    if (reader.feed(line, [...shards.values()].some((s) => s.total > 0))) continue;
+    if (reader.nextest) continue;
+    const before = shards.get(key)?.total ?? 0;
     const s = shardOf(key);
     let m: RegExpExecArray | null;
     // Playwright: the total, then the line reporter's [n/N] (test n starting) or the list reporter's "✓  12 [project] › …".
@@ -528,7 +726,11 @@ export function testProgress(output: string): TestProgress | null {
       if (m[2] === "FAILED") s.failed += 1;
       current = m[1];
     }
+    // A test run that announces itself after a build is what runs now.
+    if (s.total !== before) reader.latest = null;
   }
+  const phase = reader.read(CUT.test(output));
+  if (phase) return phase;
   let total = 0;
   let done = 0;
   let failed = 0;

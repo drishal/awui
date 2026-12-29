@@ -34,6 +34,7 @@
 //   "orphantask" a task job spawns (omp's shapes) and nothing ever reports it: the run settles with it running
 //   "orphanshell" a backgrounded shell whose async-result never arrives: its job stays running on the file
 //   "e2eprogress" run a Playwright suite whose line reporter prints its progress a test at a time, one failing
+//   "buildprogress" run a cargo build redrawing its bar as a terminal does, then a Bun test run, which never says its total
 //   "manycalls" twelve quick reads in a row (a run long enough to fold)
 //   "toolfail" a command call that fails (port in use), then the run carries on
 //   "longlog"  a command call that prints forty lines, past the framed call's cap
@@ -1358,6 +1359,14 @@ class FakeLiveChat implements LiveChat {
           updates.push(lines.join("\n"));
         }
         await this.call({ name: "bash", args: { command: "npx playwright test tests/e2e/tabs.spec.ts" }, output: `${lines.join("\n")}\n\n  1 failed\n  7 passed (12.0s)`, updates }, signal);
+      }
+      if (/\bbuildprogress\b/i.test(text)) {
+        const crates = ["libc", "regex", "serde", "tokio", "awui-view", "awui-serve"];
+        const bars = crates.map((crate, i) => `   Compiling ${crate} v1.0.0\n    Building [${"=".repeat(i * 4)}>${" ".repeat(24 - i * 4)}] ${i + 1}/7: ${crate}`);
+        const updates = bars.map((_, i) => bars.slice(0, i + 1).join("\r"));
+        await this.call({ name: "bash", args: { command: "cargo build" }, output: `${bars.join("\r")}\r    Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 4.20s`, updates }, signal);
+        const lines = Array.from({ length: 7 }, (_, i) => `(${i === 3 ? "fail" : "pass"}) case ${i + 1} [1.20ms]`);
+        await this.call({ name: "bash", args: { command: "bun test" }, output: `${lines.join("\n")}\n\n 6 pass\n 1 fail`, updates: lines.map((_, i) => lines.slice(0, i + 1).join("\n")) }, signal);
       }
       if (/\btestrun\b/i.test(text)) {
         // A test run that ends with one failure, as Vitest prints it.

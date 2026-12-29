@@ -852,7 +852,7 @@
 
 .test-meter-top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   font-size: calc(var(--chat-small) - 0.5px);
   color: var(--muted-text);

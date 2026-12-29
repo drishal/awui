@@ -19,7 +19,7 @@ import { OPEN_DEPTH, parseJsonContainer } from "../web/json-tree.js";
 import type { ChatState } from "../web/chat-state.js";
 import { fileUrl, STATUS_LABEL, unifiedDiff } from "../atui/format.js";
 import { commandLine, toolSentence } from "../shared/tool-row.js";
-import { testProgress, type TestProgress } from "../shared/output-facts.js";
+import { progressRest, testProgress, type TestProgress } from "../shared/output-facts.js";
 import { neatRow, shortPath, thoughtTitle } from "../atui/neat.js";
 
 /** The conversation's column in the surface (main > page): a node's id is this, then its keys down the tree, which is how a row is revealed. */
@@ -141,8 +141,12 @@ function toolStatus(item: ToolItem): "running" | "done" | "error" {
   return item.status;
 }
 
-/** How far a test run has got: a bar of the passed and failed shares, "12/80 tests", the failures, and the test running now. */
+/** How far a command has got: a bar of the passed and failed shares, "12/80 tests", the failures, and what runs now. With no total, the count alone. */
 export function progressNode(p: TestProgress): Node {
+  if (p.total <= 0) {
+    const failures = p.failed > 0 ? [span(` · ${p.failed} failed`, "error")] : [];
+    return ui.col({ key: "tests", gap: "xs" }, ui.text({ key: "m" }, span(`${p.done}${progressRest(p)}`), ...failures), p.current ? ui.text({ key: "now", truncate: "end" }, span(p.current, "muted")) : null);
+  }
   const passed = Math.max(0, Math.min(p.done - p.failed, p.total)) / p.total;
   const failed = Math.min(p.failed, p.done) / p.total;
   return ui.col(
@@ -154,7 +158,7 @@ export function progressNode(p: TestProgress): Node {
         { value: passed, token: "success", label: "passed" },
         { value: failed, token: "error", label: "failed" },
       ],
-      label: [span(`${p.done}/${p.total} tests`)],
+      label: [span(`${p.done}${progressRest(p)}`)],
       ...(p.failed > 0 ? { total: [span(`${p.failed} failed`, "error")] } : {}),
     }),
     p.current ? ui.text({ key: "now", truncate: "end" }, span(p.current, "muted")) : null,
@@ -395,9 +399,9 @@ export function toolNode(item: ToolItem, workspace: string, age: ConversationCx[
       }
       if (running && item.category === "command") {
         preview = { tail: 4 };
-        // A test run that announced its total shows how far it has got, its failures as a red stretch at the end.
+        // A test run or a build shows how far it has got, its failures as a red stretch at the end.
         const progress = testProgress(item.output);
-        if (progress && progress.total > 0) parts.unshift(progressNode(progress));
+        if (progress) parts.unshift(progressNode(progress));
       }
     }
     if (parts.length > 0) body = parts;

@@ -257,7 +257,7 @@ fn delegated_view(app: &App) -> WorkView {
         page.push(vec![span(word("title").or_else(|| word("label")).unwrap_or(job.id()), Role::Text)]).right = Some((facts, Role::Muted));
         for block in crate::delegated::job_blocks(&job) { page.push(vec![span(&format!("│ {block}"), Role::Muted)]); }
         if let Some(progress) = word("output").and_then(awui_view::output_facts::test_progress) {
-            page.push(vec![span(&format!("│ {}/{} tests · {} failed  {}", progress.done, progress.total, progress.failed, progress.current.unwrap_or_default()), if progress.failed > 0.0 { Role::Danger } else { Role::Muted })]);
+            page.push(vec![span(&format!("│ {}{} · {} failed  {}", progress.done, progress.rest(), progress.failed, progress.current.as_deref().unwrap_or_default()), if progress.failed > 0.0 { Role::Danger } else { Role::Muted })]);
         }
     }
     let cards = items.iter().filter_map(|item| match item {

@@ -317,8 +317,9 @@ fn sentence_text(c: &ToolCall, th: &Theme, quiet: bool, zen: bool, flat: bool, w
     text
 }
 
-/// A running test command's progress under its row (web `TestMeter.tsx`, `tool-card.css`): the count of
-/// done over announced, the failures as their own red stretch at the end of the fill, and the test running now.
+/// A running command's progress under its row (web `TestMeter.tsx`, `tool-card.css`): the count of done over
+/// announced, the failures as their own red stretch at the end of the fill, and what runs now. A tool that never
+/// says its total gets the count alone.
 pub(crate) fn test_meter(s: &State, progress: &awui_view::output_facts::TestProgress) -> El {
     test_meter_at(s, progress, (40.0, 14.0, 2.0, 9.0), true)
 }
@@ -328,11 +329,11 @@ pub(crate) fn test_meter(s: &State, progress: &awui_view::output_facts::TestProg
 pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestProgress, insets: (f32, f32, f32, f32), running: bool) -> El {
     let th = &s.theme;
     let total = progress.total;
-    let done = progress.done.min(total);
+    let done = if total > 0.0 { progress.done.min(total) } else { progress.done };
     let share = if total > 0.0 { (done / total) as f32 } else { 0.0 };
     let fail_share = if total > 0.0 { (progress.failed.min(done) / total) as f32 } else { 0.0 };
     let number = |n: f64| awui_view::words::js_number_to_string(n);
-    let words = format!("{} of {} tests{}", number(done), number(total), if progress.failed > 0.0 { format!(", {} failed", number(progress.failed)) } else { String::new() });
+    let words = format!("{}{}{}", number(done), if progress.unit.as_deref() == Some("%") { "%".to_string() } else { format!(" of {} {}", number(total), progress.unit.as_deref().unwrap_or("tests")) }, if progress.failed > 0.0 { format!(", {} failed", number(progress.failed)) } else { String::new() });
     let (left, right, top, bottom) = insets;
     let mut meter = col().key("test-meter").w_full().gap(5.0).pl(left).pr(right).pt(top).pb(bottom);
     let top_font = rune::TextStyle::new(12.5, 400.0).lh(18.75);
@@ -340,7 +341,7 @@ pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestP
     let mut top = row().key("test-meter-top").w_full().gap(10.0).center_y()
         .child(row().key("test-meter-count").gap(2.0).center_y()
             .child(text(number(done)).key("test-meter-done").font(done_font).color(th.text))
-            .child(text(format!("/{} tests", number(total))).font(top_font.clone()).color(th.muted)))
+            .child(text(progress.rest()).font(top_font.clone()).color(th.muted)))
         .child(el().grow(1.0));
     if progress.failed > 0.0 {
         top = top.child(row().key("test-meter-failed").gap(4.0).center_y()
@@ -357,14 +358,14 @@ pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestP
         // The running sheen: the fill breathes on the working pulse clock.
         fill = fill.looping(crate::pulse());
     }
-    let mut track = row().key("test-meter-track").role("progressbar").label(format!("Tests: {words}")).w_full().h(6.0).radius(3.0).clip_rounded(3.0).fill(th.hover())
+    let mut track = row().key("test-meter-track").role("progressbar").label(format!("{}: {words}", match progress.unit.as_deref() { None => "Tests".to_string(), Some("%") => "Progress".into(), Some(unit) => format!("{}{}", unit[..1].to_uppercase(), &unit[1..]) })).w_full().h(6.0).radius(3.0).clip_rounded(3.0).fill(th.hover())
         .animate_layout()
         .child(fill);
     if fail_share > 0.0 {
         track = track.child(el().key("test-meter-fail").h(6.0).grow(fail_share).fill(th.danger).frame_motion(ease));
     }
     track = track.child(el().key("test-meter-rest").h(6.0).grow((1.0 - share).max(0.0)).frame_motion(ease));
-    meter = meter.child(track);
+    if total > 0.0 { meter = meter.child(track); }
     if let Some(current) = progress.current.as_deref() {
         meter = meter.child(text(current.to_string()).key("test-meter-now").label(format!("Running now: {current}")).font(rune::TextStyle::new(11.5, 400.0).lh(17.25).mono()).color(th.muted).truncate().grow(1.0).min_w(0.0));
     }

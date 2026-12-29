@@ -2079,6 +2079,43 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
+            if word(&text, "buildprogress") {
+                // Cargo's bar redrawn with carriage returns, as a terminal shows it, then a Bun
+                // run, which never says its total.
+                let crates = ["libc", "regex", "serde", "tokio", "awui-view", "awui-serve"];
+                let bars: Vec<String> = crates
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        format!("   Compiling {name} v1.0.0\n    Building [{}>{}] {}/7: {name}", "=".repeat(i * 4), " ".repeat(24 - i * 4), i + 1)
+                    })
+                    .collect();
+                let lines: Vec<String> =
+                    (0..7).map(|i| format!("({}) case {} [1.20ms]", if i == 3 { "fail" } else { "pass" }, i + 1)).collect();
+                let runs = [
+                    ("fake-build-progress", "cargo build", &bars, "\r", "\r    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.20s"),
+                    ("fake-bun-progress", "bun test", &lines, "\n", "\n\n 6 pass\n 1 fail"),
+                ];
+                for (id, command, parts, join, end) in runs {
+                    send(HarnessEvent::ToolStart {
+                        tool_call_id: id.to_string(),
+                        name: "bash".to_string(),
+                        args: serde_json::json!({ "command": command }),
+                    });
+                    for n in 1..=parts.len() {
+                        tokio::time::sleep(chunk_delay() * 10).await;
+                        send(HarnessEvent::ToolOutput { tool_call_id: id.to_string(), output: parts[..n].join(join), details: None });
+                    }
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: id.to_string(),
+                        output: format!("{}{end}", parts.join(join)),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                }
+            }
             if word(&text, "contended") {
                 // pi's refusal while a run is going, verbatim: the run is not recorded.
                 let message = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";

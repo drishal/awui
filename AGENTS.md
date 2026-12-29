@@ -565,7 +565,7 @@ if every test passes.
   usage limit), `silent` (an empty answer, for a quiet routine run) and `quietrun`
   (an answer that begins QUIET), `wait` (a provider wait on the harness's status line; `wait long` holds it six seconds),
   `interleaved` (a reply, a command, then the answer), `ticking` (a command
-  whose output arrives a line at a time), `toolchain` (three calls in one live card, with the last one at its tail),
+  whose output arrives a line at a time), `buildprogress` (a cargo bar redrawn in place, then a Bun run that never says its total), `toolchain` (three calls in one live card, with the last one at its tail),
   `afterreply` (the answer, then a tool call after it), `unfinished` (a call whose result never comes: the run
   settles with it open), `halfdone` (a command that has streamed some output and waits for a stop), `brieffail` / `briefslow` / `briefask` / `brieflong` (in a chat that is handed off with a model-written briefing: the writer errors, never answers until stopped, stops to ask for an approval, or writes 40 000 characters), `prfail` / `prshape` (in a chat whose pull request the GitHub panel has its agent write: the writer errors, or answers without the TITLE/BODY shape), `stopstuck` (a call left open and a stop the harness
   takes but never settles), `midcompact` (compact inside a run, then carry on), `/compact slow` (a compaction held three seconds, to act while it runs),

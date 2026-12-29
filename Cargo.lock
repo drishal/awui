@@ -380,6 +380,7 @@ dependencies = [
  "awui-api",
  "awui-client",
  "awui-proto",
+ "regex",
  "serde",
  "serde_json",
 ]

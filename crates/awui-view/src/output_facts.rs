@@ -47,14 +47,28 @@ pub struct ToolFacts {
     pub candidates: Option<Vec<ToolCandidate>>,
 }
 
-/// How far an announced test run has got, per runner or e2e shard.
+/// How far a running command has got: tests, or what `unit` names.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TestProgress {
     pub done: f64,
+    /// 0 when the tool never announces one (node:test, Bun, a piped Vitest or cargo): a count, not a bar.
     pub total: f64,
     pub failed: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
+    /// What is counted when it is not tests: "files", "crates", "builds", "paths", "steps", or "%".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+
+impl TestProgress {
+    /// What follows the bold count: "/27 tests", " files" with no total, or "%" (`progressRest`).
+    pub fn rest(&self) -> String {
+        let unit = self.unit.as_deref().unwrap_or("tests");
+        if unit == "%" { return "%".into(); }
+        if self.total > 0.0 { return format!("/{} {unit}", number(self.total)); }
+        format!(" {}", if self.done == 1.0 { unit.strip_suffix('s').unwrap_or(unit) } else { unit })
+    }
 }
 
 type Args = Map<String, Value>;
@@ -67,12 +81,12 @@ pub fn tool_args(raw: &str) -> Args {
 fn none() -> ToolFacts { ToolFacts::default() }
 fn number(n: f64) -> String { crate::words::js_number_to_string(n) }
 fn plural(n: f64, word: &str) -> String { format!("{} {}{}", number(n), word, if n == 1.0 { "" } else { "s" }) }
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     let text = crate::strings::trim_js(text);
     if crate::strings::utf16_len(text) > max { format!("{}…", crate::strings::utf16_slice(text, 0, max - 1)) } else { text.into() }
 }
 
-fn digits_after(text: &str) -> usize {
+pub(crate) fn digits_after(text: &str) -> usize {
     let mut count = 0;
     for byte in text.as_bytes() {
         if !byte.is_ascii_digit() { break; }
@@ -113,7 +127,7 @@ fn candidate(key: &str, value: Value, evidence: Option<&str>) -> ToolCandidate {
 fn num_candidate(key: &str, n: f64, line: Option<&str>) -> ToolCandidate { candidate(key, serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number), line) }
 fn finish(facts: ToolFacts, candidates: Vec<ToolCandidate>) -> ToolFacts { ToolFacts { candidates: (!candidates.is_empty()).then_some(candidates), ..facts } }
 
-pub(crate) fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
+pub fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains('\u{1b}') { return text.into(); }
     let bytes = text.as_bytes();
     let mut out = String::new();
@@ -673,39 +687,9 @@ pub fn test_failure_line(line: &str) -> bool {
     rest.strip_prefix('×').is_some_and(|after| after.chars().next().is_some_and(char::is_whitespace))
 }
 
-/// A test run's progress while it runs: announced total, completed, failed, and the latest named test.
-pub fn test_progress(output: &str) -> Option<TestProgress> {
-    #[derive(Default)]
-    struct Shard { total: f64, done: f64, failed: f64, failures: Vec<String> }
-    let mut shards: Vec<(String, Shard)> = Vec::new();
-    let mut current = None;
-    let mut pytest_percent = None;
-    for raw in strip_ansi(output).split('\n').collect::<Vec<_>>() {
-        let (key, line) = raw.strip_prefix('[').and_then(|rest| {
-            let digits = digits_after(rest);
-            (digits > 0 && rest[digits..].starts_with("] ")).then(|| (rest[..digits].to_string(), rest[digits + 2..].to_string()))
-        }).unwrap_or_else(|| (String::new(), String::from(raw)));
-        if !shards.iter().any(|(k, _)| k == &key) { shards.push((key.clone(), Shard::default())); }
-        let shard = &mut shards.iter_mut().find(|(k, _)| k == &key).unwrap().1;
-        let trimmed = line.trim();
-        if let Some(n) = running_tests(trimmed) && trimmed.contains(" using ") && trimmed[trimmed.len()..].is_empty() { shard.total = n; }
-        else if let Some((n, total, name)) = pw_counter(trimmed) { shard.total = total; shard.done = shard.done.max(n - 1.0); current = Some(name.trim().into()); }
-        else if let Some((symbol, n, name)) = pw_report(&line) { shard.done = shard.done.max(n); if matches!(symbol, '✘' | '×') && !shard.failures.contains(&number(n)) { shard.failures.push(number(n)); shard.failed += 1.0; } current = Some(strip_duration(name).into()); }
-        else if let Some(n) = numbered_failure(&line) { shard.failed = shard.failed.max(n); }
-        else if let Some(n) = after_number(trimmed, "collected ", " item") { shard.total = n; }
-        else if let Some((name, results, percent)) = pytest_letters(trimmed) { shard.done += results.chars().count() as f64; shard.failed += results.chars().filter(|c| matches!(c, 'F' | 'E')).count() as f64; current = Some(name.into()); pytest_percent = Some(percent); }
-        else if let Some((name, outcome, percent)) = pytest_verbose(trimmed) { shard.done += 1.0; if matches!(outcome, "FAILED" | "ERROR") { shard.failed += 1.0; } current = Some(name.into()); pytest_percent = Some(percent); }
-        else if let Some(n) = after_number(trimmed, "running ", " test") { shard.total += n; }
-        else if let Some((name, outcome)) = cargo_test_line(trimmed) { shard.done += 1.0; if outcome == "FAILED" { shard.failed += 1.0; } current = Some(name.into()); }
-    }
-    let total = shards.iter().map(|(_, shard)| shard.total).sum::<f64>();
-    let mut done = shards.iter().map(|(_, shard)| shard.done.min(if shard.total > 0.0 { shard.total } else { shard.done })).sum::<f64>();
-    let failed = shards.iter().map(|(_, shard)| shard.failed).sum::<f64>();
-    if let Some(percent) = pytest_percent && total > 0.0 { done = done.max(crate::words::js_round(percent / 100.0 * total)); }
-    if total <= 0.0 { return None; }
-    Some(TestProgress { done: done.min(total), total, failed, current: current.map(|current: String| cut(&current, 160)) })
-}
-fn running_tests(text: &str) -> Option<f64> {
+/// How far a running command has got (`testProgress`): the reading itself is in `progress.rs`, shared with `awui jobwatch`.
+pub fn test_progress(output: &str) -> Option<TestProgress> { crate::progress::read_output(output) }
+pub(crate) fn running_tests(text: &str) -> Option<f64> {
     let rest = text.strip_prefix("Running ")?;
     let digits = digits_after(rest);
     if digits == 0 { return None; }
@@ -713,7 +697,7 @@ fn running_tests(text: &str) -> Option<f64> {
     if !(tail.starts_with(" test ") || tail.starts_with(" tests ")) { return None; }
     rest[..digits].parse().ok()
 }
-fn after_number(text: &str, prefix: &str, next: &str) -> Option<f64> {
+pub(crate) fn after_number(text: &str, prefix: &str, next: &str) -> Option<f64> {
     let rest = text.strip_prefix(prefix)?;
     let digits = digits_after(rest);
     if digits == 0 || !rest[digits..].starts_with(next) { return None; }
@@ -721,14 +705,14 @@ fn after_number(text: &str, prefix: &str, next: &str) -> Option<f64> {
     if next == " test" && !after.is_empty() && !after.starts_with('s') { return None; }
     Some(rest[..digits].parse().ok()?)
 }
-fn pw_counter(text: &str) -> Option<(f64, f64, &str)> {
+pub(crate) fn pw_counter(text: &str) -> Option<(f64, f64, &str)> {
     let rest = text.strip_prefix('[')?;
     let (n, rest) = rest.split_once('/')?;
     let (total, name) = rest.split_once("] ")?;
     if n.is_empty() || total.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || !total.bytes().all(|b| b.is_ascii_digit()) || !name.contains(" › ") { return None; }
     Some((n.parse().ok()?, total.parse().ok()?, name))
 }
-fn pw_report(line: &str) -> Option<(char, f64, &str)> {
+pub(crate) fn pw_report(line: &str) -> Option<(char, f64, &str)> {
     let trimmed = line.trim_start();
     let symbol = trimmed.chars().next()?;
     if !matches!(symbol, '✓' | '✘' | '×' | '✔' | '-') { return None; }
@@ -737,18 +721,18 @@ fn pw_report(line: &str) -> Option<(char, f64, &str)> {
     let name = rest[digits..].strip_prefix(' ')?;
     if digits > 0 && name.starts_with('[') && name.contains(" › ") { Some((symbol, rest[..digits].parse().ok()?, name)) } else { None }
 }
-fn strip_duration(name: &str) -> &str {
+pub(crate) fn strip_duration(name: &str) -> &str {
     let Some(rest) = name.strip_suffix(')') else { return name.trim(); };
     let Some(at) = rest.rfind(" (") else { return name.trim(); };
     if summary_ms(&rest[at + 1..]).is_some() { name[..at].trim_end() } else { name.trim() }
 }
-fn numbered_failure(line: &str) -> Option<f64> {
+pub(crate) fn numbered_failure(line: &str) -> Option<f64> {
     let rest = line.strip_prefix("  ")?;
     if rest.starts_with(' ') { return None; }
     let digits = digits_after(rest);
     (digits > 0 && rest[digits..].starts_with(") [")).then(|| rest[..digits].parse().ok()).flatten()
 }
-fn pytest_letters(line: &str) -> Option<(&str, &str, f64)> {
+pub(crate) fn pytest_letters(line: &str) -> Option<(&str, &str, f64)> {
     let (name, rest) = line.split_once(char::is_whitespace)?;
     if !name.ends_with(".py") || name.is_empty() { return None; }
     let rest = rest.trim_start();
@@ -756,7 +740,7 @@ fn pytest_letters(line: &str) -> Option<(&str, &str, f64)> {
     if letters.is_empty() || !letters.bytes().all(|b| b".FEsxX".contains(&b)) { return None; }
     Some((name, letters, parse_percent(percent.trim())?))
 }
-fn pytest_verbose(line: &str) -> Option<(&str, &str, f64)> {
+pub(crate) fn pytest_verbose(line: &str) -> Option<(&str, &str, f64)> {
     let (name, rest) = line.split_once(char::is_whitespace)?;
     if !name.contains("::") { return None; }
     let (outcome, percent) = rest.trim_start().split_once(char::is_whitespace)?;
@@ -768,7 +752,7 @@ fn parse_percent(text: &str) -> Option<f64> {
     let digits = digits_after(text);
     (digits > 0 && text[digits..].trim_start() == "%]").then(|| text[..digits].parse().ok()).flatten()
 }
-fn cargo_test_line(line: &str) -> Option<(&str, &str)> {
+pub(crate) fn cargo_test_line(line: &str) -> Option<(&str, &str)> {
     let rest = line.strip_prefix("test ")?;
     let (name, outcome) = rest.split_once(" ... ")?;
     if name.is_empty() || name.chars().next().is_some_and(char::is_whitespace) || !["ok", "FAILED", "ignored"].contains(&outcome) { return None; }

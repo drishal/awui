@@ -1,0 +1,14 @@
+[?25l[?25l[0m[K[K[?25h[?2026h[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 0s[0m[?2026l[?2026h[1G[2K[1m⏱ 1s[0m[?2026l[?2026h[1G[2K[1m⏱ 1s[0m[?2026l[?2026h[1G[2K[1m⏱ 1s[0m[?2026l[?2026h[1G[2Kthese 3 derivations will be built:
+  /nix/store/5pi0npv2r8viqs6jravwjqppvg6l445g-rec-a.drv
+  /nix/store/8w154qip2v3347rhnddsmwmbc4ybnjwk-rec-b.drv
+  /nix/store/hqkgq9s8s9cn9s7qvkcz0lpz9fkwqi4c-rec-c.drv
+[0m┏━ [1mDependency Graph[0m:
+┃ [34m┌─ [0m[34m⏸ rec-b[0m                                                  
+┃ [34m├─ [0m[34m⏸ rec-a[0m                                                  
+┃ [34m⏸ rec-c[0m                                                     [0m
+┣━━━ [1mBuilds         [0m
+┗━ ∑ [33m⏵ 0[0m │ [32m✔ 0[0m │ [34m⏸ [1m3[0m[0m │ [1m⏱ 1s[0m[?2026l[?2026h[2K[1F[2K[1F[2K[1F[2K[1F[2K[1F[2K[0m[34mrec-a> [0mbuilding '/nix/store/5pi0npv2r8viqs6jravwjqppvg6l445g-rec-a.drv'[1E[0m[34mrec-b> [0mbuilding '/nix/store/8w154qip2v3347rhnddsmwmbc4ybnjwk-rec-b.drv'[1E[0m[34mrec-c> [0mbuilding '/nix/store/hqkgq9s8s9cn9s7qvkcz0lpz9fkwqi4c-rec-c.drv'[1E[0m┏━ [1mDependency Graph[0m:[1E┃ [34m┌─ [0m[32m✔ rec-b[0m [90m[0m                                                 [1E┃ [34m├─ [0m[32m✔ rec-a[0m [90m[0m                                                 
+┃ [33m[1m⏵ rec-c[0m[0m                                                     [0m
+┣━━━ [1mBuilds         [0m
+┗━ ∑ [33m⏵ [1m1[0m[0m │ [32m✔ [1m2[0m[0m │ [34m⏸ 0[0m │ [1m⏱ 1s[0m[?2026l[?2026h[2K[1F[2K[1F[2K[1F[2K[1F[2K[1F[2K[0m┏━ [1mDependency Graph[0m:[1E┃    [34m┌─ [0m[32m✔ rec-a[0m [90m[0m                                              [1E┃ [34m┌─ [0m[32m✔ rec-b[0m [90m[0m                                                 [1E┃ [32m✔ rec-c[0m [90m[0m                                                    [0m[1E┣━━━ [1mBuilds         [0m[1E┗━ ∑ [33m⏵ 0[0m │ [32m✔ [1m3[0m[0m │ [34m⏸ 0[0m │ [1m[32mFinished at 14:06:09 after 1s[0m[0m[?2026l[?25h
+

@@ -1,0 +1,4 @@
+   Compiling a v0.1.0 (/work/crate/a)
+   Compiling b v0.1.0 (/work/crate/b)
+   Compiling top v0.1.0 (/work/crate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s
