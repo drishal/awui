@@ -9,6 +9,7 @@ import { missingStarters } from "../../shared/starter-roles.js";
 import { errorText } from "../api.js";
 import { createBot, fetchBots } from "../rooms.js";
 import { IconSettings } from "../icons.js";
+import { AgentShelf } from "./AgentShelf.js";
 import { BotEditor } from "./BotEditor.js";
 import { HarnessMark } from "./HarnessMark.js";
 
@@ -89,6 +90,7 @@ export function AgentsCard({ harnesses, workspaces, workspaceId, editable, onCha
           Add starters
         </button>
       </div>
+      {bots ? <AgentShelf bots={bots} editable={editable} onChanged={changed} /> : null}
       {editing ? (
         <BotEditor
           bot={editing.bot}

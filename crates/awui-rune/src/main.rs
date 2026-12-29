@@ -239,6 +239,7 @@ mod instances_ui;
 mod launch_ui;
 mod lanes;
 mod agents_list_ui;
+mod agent_shelf_ui;
 mod computers_ui;
 mod remote_ui;
 mod pairing_ui;
@@ -4010,6 +4011,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.scale_hint = tx.scale();
     // A pressed fold's bounce moves on to its next phase (`fold_give`).
     changed |= fold_give::tick(s, t, tx);
+    for reply in answers(&mut s.team.shelf.rx, tx) { agent_shelf_ui::apply_reply(s, reply); changed = true; }
     for reply in answers(&mut s.bot_rx, tx) { team_ui::apply_bot_reply(s, reply); changed = true; }
     for reply in answers(&mut s.routine_rx, tx) { routines_ui::apply(s, reply); changed = true; }
     for reply in answers(&mut s.room_rx, tx) { changed |= crate::room_ui::apply(s, reply); }
@@ -8191,6 +8193,17 @@ fn main() {
                 }
                 s.settings.reseed();
                 s.scene_scroll = Some("agent-check-every".into());
+            }),
+            ("settings-agents-shelf", |s| {
+                s.load_fixture("showcase");
+                s.team = crate::team_ui::TeamState::sample();
+                s.team.sidebar = false;
+                s.team.shelf = agent_shelf_ui::sample();
+                s.settings.open = true;
+                s.settings.section = crate::settings_ui::section_at("agents");
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+                s.scene_scroll = Some("recipe-trace-and-fix".into());
             }),
             ("settings-acp", |s| {
                 s.load_fixture("showcase");

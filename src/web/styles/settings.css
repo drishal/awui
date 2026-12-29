@@ -1078,6 +1078,8 @@
   flex-direction: column;
   align-self: stretch;
   gap: 8px;
+  /* A definite width: contained, its own is 0, and a phone's wrapping form row would take its height from that. */
+  width: 100%;
   min-width: 0;
   contain: inline-size;
 }
@@ -1087,6 +1089,56 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* Lineups and Recipes under the agents: each heading sits a card's gap below the list before it. */
+.agent-shelf-head {
+  margin-top: 12px;
+}
+
+.lineup-save {
+  align-items: center;
+}
+
+.lineup-save > .settings-add {
+  align-self: center;
+}
+
+/* A recipe's steps and blanks are its whole point, so its line wraps rather than ends in an ellipsis. */
+.recipe-list .agent-line {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.lineup-save > .input {
+  flex: 1 1 220px;
+  max-width: 320px;
+  min-width: 0;
+}
+
+/* What a lineup would change, one agent a line, on the row's own inset. */
+.lineup-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0 8px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.lineup-preview > ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.lineup-preview b {
+  font-weight: 600;
+  color: var(--text);
 }
 
 .role-row {

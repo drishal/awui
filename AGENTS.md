@@ -84,6 +84,8 @@ src/shared/approval.ts        Which requests are plain approvals, and their Appr
 src/shared/review.ts         Review pins (a line's hash, following it through later edits), the one prompt a batch of open
                               threads becomes, and the attribution rule (which lines a chat's own diffs wrote, and which
                               the file has since changed under).
+src/shared/lineups.ts       Lineups (a name for each agent's model and level) and recipes as Settings → Agents lists them; awui-view's
+                              lineups.rs is the same, held to one golden. Kept by the native server only (awui-http's shelf.rs).
 src/shared/handoff.ts       A handoff's choices, one place for every client and the server: how it continues (`copy` or `summary`, and
                               the default and legality rules), the labels, hints, menu notes and the disabled reason.
 src/shared/unified-diff.ts   Bounded unified-diff parsing shared by server and browser diffs.

@@ -241,6 +241,52 @@ fn the_bot_editor_lists_earlier_versions_and_a_stale_reply_adds_none() {
 }
 
 #[test]
+fn a_lineup_opens_what_it_changes_and_a_server_without_lineups_draws_neither_list() {
+    let mut s = open("agents");
+    s.team = crate::team_ui::TeamState::sample();
+    let mut rt = runtime(s);
+    settle(&mut rt);
+    assert!(!visible_text(&rt, "Lineups") && !visible_text(&rt, "Recipes"));
+    rt.update(|s, _| { s.team.shelf = crate::agent_shelf_ui::sample(); s.team.shelf.open = None; });
+    settle(&mut rt);
+    assert!(visible_text(&rt, "In use · 2 agents") && visible_text(&rt, "Differs on 2 of 2"));
+    assert!(visible_text(&rt, "trace → fix → verify · asks for bug, test command"));
+    // One in use has nothing to switch to.
+    for key in ["lineup-everyday-switch", "lineup-deep-review-switch"] {
+        rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", key.to_string()));
+        settle(&mut rt);
+        rt.click(key);
+        settle(&mut rt);
+    }
+    assert_eq!(rt.state.team.shelf.open.as_deref(), Some("deep-review"));
+    assert!(visible_text(&rt, "deepseek-v4.1-flash → opus-4.6 · high"));
+    rt.update(|s, _| s.team.shelf.name = rune::TextEdit::new("deep  review"));
+    settle(&mut rt);
+    assert!(visible_text(&rt, "Replace lineup"), "the same name says it replaces");
+}
+
+#[test]
+fn a_deleted_recipe_offers_undo_and_a_refused_switch_says_who_stayed() {
+    use crate::agent_shelf_ui::{Reply, apply_reply};
+    let mut s = open("agents");
+    s.team = crate::team_ui::TeamState::sample();
+    s.team.shelf = crate::agent_shelf_ui::sample();
+    s.team.shelf.busy = true;
+    apply_reply(&mut s, Reply::Switched(Err("Switched 1 of 2. Scout: its room is running".into())));
+    assert!(!s.team.shelf.busy && s.team.shelf.open.is_some(), "what is left to switch stays shown");
+    assert_eq!(s.team.shelf.error.as_deref(), Some("Switched 1 of 2. Scout: its room is running"));
+    // Answered as the poll does it: over its own channel, once the window runs.
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Reply::Deleted { kind: "recipes", id: "trace-and-fix".into(), name: "Trace and fix".into(), item: serde_json::json!({}), value: Ok(()) }).unwrap();
+    let mut rt = runtime(s);
+    rt.update(|s, _| s.team.shelf.rx = Some(rx));
+    // Not `settle`: its frames add up to longer than a toast lives.
+    for _ in 0..10 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.toasts.undo_front_id().is_some());
+    assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|key| key.starts_with("toast-action-")) && e.label.as_deref() == Some("Undo Ctrl+Z")));
+}
+
+#[test]
 fn add_starters_is_offered_only_while_a_starter_name_is_free() {
     let mut s = open("agents");
     s.team = crate::team_ui::TeamState::sample();

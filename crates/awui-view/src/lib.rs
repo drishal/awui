@@ -62,6 +62,7 @@ pub mod model;
 pub mod session;
 pub mod settings;
 pub mod agent_status;
+pub mod lineups;
 pub mod recent_view;
 pub mod session_state;
 pub mod sidebar_filter;

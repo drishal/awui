@@ -14,7 +14,6 @@ export function agentSlug(name: string): string {
   return slug.replace(/-+$/, "").slice(0, 64);
 }
 
-/** Whether a delegating chat in this project is offered the agent: one that names no projects is offered in every one. */
 /** How an earlier version's differing fields read in the editor's list, the person's words for each (Rune's team_ui says the same). */
 const FIELD_WORDS: Record<string, string> = {
   name: "name", model: "model", thinkingLevel: "level", instructions: "instructions", role: "role", accent: "accent", permissionMode: "permission mode",
@@ -29,6 +28,7 @@ export function revisionWords(changed: readonly string[]): string {
   return words.length ? words.join(", ") : "same as now";
 }
 
+/** Whether a delegating chat in this project is offered the agent: one that names no projects is offered in every one. */
 export function offeredIn(bot: Pick<BotProfile, "projects">, workspaceId: string): boolean {
   return !bot.projects?.length || bot.projects.includes(workspaceId);
 }

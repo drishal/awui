@@ -1,0 +1,14 @@
+{"module":"lineups","cases":[
+{"fn":"lineupOf","args":["  Deep Review! ",[{"id":"a","name":"a","model":"acme/good","thinkingLevel":"high"},{"id":"b","name":"b","model":null,"thinkingLevel":null}]],"out":{"id":"deep-review","name":"Deep Review!","agents":[{"botId":"a","model":"acme/good","thinkingLevel":"high"},{"botId":"b","model":null,"thinkingLevel":null}]}},
+{"fn":"lineupOf","args":["…",[]],"out":{"id":"","name":"…","agents":[]}},
+{"fn":"lineupLine","args":[{"id":"x","name":"X","agents":[{"botId":"a","model":"acme/good","thinkingLevel":"high"},{"botId":"b","model":null,"thinkingLevel":null}]},[{"id":"a","name":"a","model":"acme/good","thinkingLevel":"high"},{"id":"b","name":"b","model":null,"thinkingLevel":null}]],"out":"In use · 2 agents"},
+{"fn":"lineupLine","args":[{"id":"x","name":"X","agents":[{"botId":"a","model":"acme/good","thinkingLevel":"low"},{"botId":"b","model":"acme/good","thinkingLevel":null},{"botId":"gone","model":"x","thinkingLevel":null}]},[{"id":"a","name":"a","model":"acme/good","thinkingLevel":"high"},{"id":"b","name":"b","model":null,"thinkingLevel":null}]],"out":"Differs on 2 of 2"},
+{"fn":"lineupLine","args":[{"id":"x","name":"X","agents":[{"botId":"b","model":null,"thinkingLevel":"high"}]},[{"id":"a","name":"a","model":"acme/good","thinkingLevel":"high"},{"id":"b","name":"b","model":null,"thinkingLevel":null}]],"out":"Differs on 1 of 1"},
+{"fn":"lineupLine","args":[{"id":"x","name":"X","agents":[{"botId":"gone","model":"x","thinkingLevel":null}]},[{"id":"a","name":"a","model":"acme/good","thinkingLevel":"high"},{"id":"b","name":"b","model":null,"thinkingLevel":null}]],"out":"None of its agents are left"},
+{"fn":"seatWords","args":[{"model":"acme/good","thinkingLevel":"high"}],"out":"acme/good · high"},
+{"fn":"seatWords","args":[{"model":null,"thinkingLevel":null}],"out":"default model"},
+{"fn":"seatWords","args":[{"model":null,"thinkingLevel":"low"}],"out":"default model · low"},
+{"fn":"recipeLine","args":[{"id":"r","title":"R","maxParallel":1,"tasks":[{"id":"s0","prompt":"Trace {{ bug }}","dependsOn":[]},{"id":"s1","prompt":"Fix {{bug}} in {{the file}}","dependsOn":[]}]}],"out":"s0 → s1 · asks for bug, the file"},
+{"fn":"recipeLine","args":[{"id":"r","title":"R","maxParallel":1,"tasks":[{"id":"s0","prompt":"No blanks, {{}} {{ }} { {x} } {{a\nb}}","dependsOn":[]}]}],"out":"s0"},
+{"fn":"recipeLine","args":[{"id":"r","title":"R","maxParallel":1,"tasks":[{"id":"s0","prompt":"{{{a}} {{b {{c}} {{xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx}} {{yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy}} {{open","dependsOn":[]}]}],"out":"s0 · asks for a, c, yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+]}

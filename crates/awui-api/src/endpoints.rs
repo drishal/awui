@@ -372,6 +372,10 @@ pub fn edit_chat_plan(chat_id: &str, action: Option<&str>, body: &Value) -> Resu
     pub fn bot_revisions(bot_id: &str) -> Req { Req::get(format!("/api/bots/{}/revisions", path_segment(bot_id))) }
     /// Put an earlier version back as a new one; the body's `baseRevision` is the one the editor shows.
     pub fn restore_bot_revision(bot_id: &str, revision: u64, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/bots/{}/revisions/{revision}/restore", path_segment(bot_id)), body) }
+    /// The `lineups` or `recipes` a native server keeps, one kept or put back, and one deleted.
+    pub fn shelf(kind: &str) -> Req { Req::get(format!("/api/{kind}")) }
+    pub fn put_shelf(kind: &str, id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, format!("/api/{kind}/{}", path_segment(id)), body) }
+    pub fn delete_shelf(kind: &str, id: &str) -> Req { Req::delete(format!("/api/{kind}/{}", path_segment(id))) }
     /// One bot's memory rows (rules, preferences, work log), as the server holds them.
     pub fn bot_memory(bot_id: &str) -> Req { Req::get(format!("/api/bots/{}/memory", path_segment(bot_id))) }
     /// One row operation in the Memory tab: add, edit, delete, or pin a row.

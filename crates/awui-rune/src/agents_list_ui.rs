@@ -89,6 +89,7 @@ pub fn editor(s: &State, editable: bool) -> El {
     let mut block = col().key("team-agents").w_full().gap(8.0).child(list).child(row().gap(8.0)
         .child(new.build(&s.kit).key("team-agent-new").opacity(if can_add { 1.0 } else { 0.5 }))
         .child(starters.build(&s.kit).key("team-agent-starters").opacity(if can_add && free { 1.0 } else { 0.5 })));
+    if let Some(lists) = crate::agent_shelf_ui::lists(s, editable) { block = block.child(lists); }
     if let Some(error) = &s.team.error { block = block.child(text(error.clone()).font(theme::small()).color(t.danger).wrap()); }
     block.child(el())
 }

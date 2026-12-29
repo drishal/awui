@@ -465,6 +465,10 @@ impl Client {
     pub fn create_bot(&self, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::create_bot(&body)?, None)) }
     pub fn patch_bot(&self, bot_id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_bot(bot_id, &body)?, None)) }
     pub fn delete_bot(&self, bot_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::delete_bot(bot_id), None)) }
+    /// The `lineups` or `recipes` a native server keeps (404 on one without them).
+    pub fn shelf(&self, kind: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::shelf(kind), None)) }
+    pub fn put_shelf(&self, kind: &str, id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::put_shelf(kind, id, &body)?, None)) }
+    pub fn delete_shelf(&self, kind: &str, id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::delete_shelf(kind, id), None)) }
     /// One bot's memory rows, as the server holds them.
     pub fn bot_revisions(&self, bot_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::bot_revisions(bot_id), None)) }
     pub fn restore_bot_revision(&self, bot_id: &str, revision: u64, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::restore_bot_revision(bot_id, revision, &body)?, None)) }

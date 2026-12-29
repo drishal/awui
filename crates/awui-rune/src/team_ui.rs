@@ -277,6 +277,8 @@ pub struct TeamState {
     pub error: Option<String>,
     pub loading: bool,
     pub editor: BotEditorState,
+    /// Settings → Agents' lineups and recipes, read with the roster.
+    pub shelf: crate::agent_shelf_ui::ShelfState,
 }
 
 /// One draft, not a harness session. The server validates and owns the resulting bot profile.
@@ -342,6 +344,9 @@ pub struct TeamRead {
     pub routines: Option<Vec<TeamRoutineInput>>,
     /// Each bot's and room's pinned pages, read beside the roster (`TeamPageList.tsx`).
     pub pages: Vec<crate::pinned_page_ui::PinnedOwnerPages>,
+    /// None where the server keeps none (Node) or the read failed.
+    pub lineups: Option<Vec<awui_view::lineups::Lineup>>,
+    pub recipes: Option<Vec<awui_view::lineups::Recipe>>,
     pub error: Option<String>,
 }
 
@@ -384,6 +389,8 @@ pub fn read(base: &str) -> Result<TeamRead, String> {
         harnesses: harnesses.unwrap_or_default(),
         routines: Some(inputs),
         pages,
+        lineups: client.shelf("lineups").ok().and_then(|value| serde_json::from_value(value).ok()),
+        recipes: client.shelf("recipes").ok().and_then(|value| serde_json::from_value(value).ok()),
         error: (!error.is_empty()).then_some(error),
     })
 }
@@ -405,6 +412,8 @@ impl TeamState {
         if !read.harnesses.is_empty() { self.harnesses = read.harnesses; }
         self.routines = read.routines;
         self.pages = read.pages;
+        if read.lineups.is_some() { self.shelf.lineups = read.lineups; }
+        if read.recipes.is_some() { self.shelf.recipes = read.recipes; }
         self.error = read.error;
         self.loading = false;
         if self.rooms.as_ref().is_some_and(|rooms| !rooms.is_empty()) { self.rooms_open = true; }

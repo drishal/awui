@@ -60,8 +60,8 @@ test("Settings → Agents lists a folded-in role and creates and edits an agent'
   await settings.getByRole("tab", { name: "Agents", exact: true }).click();
   const card = settings.locator('[data-settings-row="agents"]');
   const neighbour = settings.locator('[data-settings-row="instances"]');
-  await expect(card.locator(".form-label")).toHaveCSS("font-size", await neighbour.locator(".form-label").evaluate((el) => getComputedStyle(el).fontSize));
-  await expect(card.locator(".form-desc")).toHaveCSS("font-size", await neighbour.locator(".form-desc").evaluate((el) => getComputedStyle(el).fontSize));
+  await expect(card.locator(".form-label").first()).toHaveCSS("font-size", await neighbour.locator(".form-label").evaluate((el) => getComputedStyle(el).fontSize));
+  await expect(card.locator(".form-desc").first()).toHaveCSS("font-size", await neighbour.locator(".form-desc").evaluate((el) => getComputedStyle(el).fontSize));
   // config.yml's role is an agent now, on the caller's harness, and config.yml was not rewritten.
   const agentList = card.getByRole("list", { name: "Agents" });
   await expect(agentList.getByText("Scout", { exact: true })).toBeVisible();
@@ -120,4 +120,51 @@ test("Add starters creates only the missing specialists and keeps the fixer in i
   expect(list.find((a) => a.name === "Fixer")).toMatchObject({ access: "write", isolation: "worktree", followCaller: true });
   // The person's own Oracle was kept, not overwritten by the starter.
   expect(list.find((a) => a.name === "Oracle")).toMatchObject({ harnessId: "fake-b", instructions: "Mine." });
+});
+
+test("a lineup shows what it changes before it switches, and a deleted recipe comes back with Undo", async ({ page }) => {
+  // Recipes and lineups are the native server's; the web shows neither list on one without them.
+  test.skip(!process.env.AWUI_E2E_SERVER, "needs the Rust server (AWUI_E2E_SERVER)");
+  const made = await page.request.post(`${base}/api/bots`, { data: { name: "Tracer", harnessId: "fake", instructions: "", thinkingLevel: "low" } });
+  const { id } = (await made.json()) as { id: string };
+  const recipe = { id: "trace-and-fix", title: "Trace and fix", maxParallel: 1, tasks: [{ id: "trace", prompt: "Trace {{bug}}", dependsOn: [] }, { id: "fix", prompt: "Fix {{bug}}", dependsOn: ["trace"] }] };
+  expect((await page.request.put(`${base}/api/recipes/trace-and-fix`, { data: recipe })).ok()).toBe(true);
+  await page.goto(base);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Agents", exact: true }).click();
+  const card = settings.locator('[data-settings-row="agents"]');
+  await card.getByRole("textbox", { name: "Lineup name" }).fill("Everyday");
+  await card.getByRole("button", { name: "Save as a lineup" }).click();
+  const lineups = card.getByRole("list", { name: "Lineups" });
+  await expect(lineups.getByText(/^In use · /)).toBeVisible();
+  await expect(lineups.getByRole("button", { name: "Switch to Everyday" })).toBeDisabled();
+
+  expect((await page.request.patch(`${base}/api/bots/${id}`, { data: { thinkingLevel: "high" } })).ok()).toBe(true);
+  await page.reload();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await settings.getByRole("tab", { name: "Agents", exact: true }).click();
+  await lineups.getByRole("button", { name: "Switch to Everyday" }).click();
+  const preview = lineups.getByRole("group", { name: "What Everyday changes" });
+  await expect(preview.getByRole("listitem")).toHaveText(["Tracer default model · high → default model · low"]);
+  const level = async () => ((await (await page.request.get(`${base}/api/bots`)).json()) as { id: string; thinkingLevel: string }[]).find((bot) => bot.id === id)?.thinkingLevel;
+  expect(await level()).toBe("high");
+  await preview.getByRole("button", { name: "Apply" }).click();
+  await expect(lineups.getByText(/^In use · /)).toBeVisible();
+  expect(await level()).toBe("low");
+  // The same name again says it replaces.
+  await card.getByRole("textbox", { name: "Lineup name" }).fill("everyday");
+  await expect(card.getByRole("button", { name: "Replace lineup" })).toBeVisible();
+
+  const recipes = card.getByRole("list", { name: "Recipes" });
+  await expect(recipes.getByText("trace → fix · asks for bug", { exact: true })).toBeVisible();
+  await recipes.getByRole("button", { name: "Delete Trace and fix" }).click();
+  await expect(recipes).toBeHidden();
+  await card.getByRole("button", { name: "Undo" }).click();
+  await expect(recipes.getByText("Trace and fix", { exact: true })).toBeVisible();
+
+  // On a phone the card still ends just under its last list, with no blank stretch in it.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const slack = () => card.evaluate((el) => el.getBoundingClientRect().bottom - el.querySelector('[aria-label="Recipes"]')!.getBoundingClientRect().bottom);
+  await expect.poll(slack).toBeLessThan(40);
 });
