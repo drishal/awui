@@ -20,6 +20,7 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "followupMode" => "followup_mode",
         "autoResume" => "auto_resume",
         "promptSuggestions" => "prompt_suggestions",
+        "modelScores" => "model_scores",
         "font" => "font",
         "tuiIcons" => "tui_icons",
         "autocollapseSidebar" => "autocollapse_sidebar",
@@ -1078,7 +1079,7 @@ pub fn write_patch(
         if name == "followupMode" && value.as_str().is_some_and(|mode| !matches!(mode, "steer" | "queue")) {
             return Err(SettingsError::schema("followupMode: must be steer or queue"));
         }
-        if matches!(name.as_str(), "autoResume" | "promptSuggestions") && !value.is_boolean() {
+        if matches!(name.as_str(), "autoResume" | "promptSuggestions" | "modelScores") && !value.is_boolean() {
             return Err(SettingsError::schema(format!("{name}: must be a boolean")));
         }
         if name.starts_with("normalizer") {

@@ -17,6 +17,8 @@ import { groupModels, compareModels, type ModelGroup } from "../model-search.js"
 import { reveal, useRowFlow, useRowHighlight } from "../model-flow.js";
 import { usePour } from "../model-pour.js";
 import { modelFilters, sameNames } from "../model-rows.js";
+import { modelFrontier, scoreWords, type FrontierPoint } from "../../shared/model-frontier.js";
+import { useModelScores } from "../model-scores.js";
 import { addCustomModel, applyModelPrefs, customModelInfo, isModelKey, removeCustomModel, toggleFavoriteModel, toggleHiddenModel } from "../../shared/model-prefs.js";
 import { saveModelPrefs, useModelPrefs, useModelPrefsEditable } from "../model-prefs.js";
 import { usePopupMorph } from "../model-morph.js";
@@ -24,6 +26,8 @@ import { motionOff } from "../morph.js";
 import { useSideScroll } from "../side-scroll.js";
 import { load, save } from "../storage.js";
 import { EffortSlider } from "./EffortSlider.js";
+import { Collapse } from "./Collapse.js";
+import { FrontierChart } from "./FrontierChart.js";
 import { ModelFoot, ModelRow, type RowActs } from "./ModelRow.js";
 import { SlidingIndicator } from "./SlidingIndicator.js";
 import { harnessColor } from "../harness-colors.js";
@@ -212,6 +216,12 @@ export function ModelPicker({
   );
   const compareFrom = useMemo(() => sameNames(compareFlat), [compareFlat]);
   const rows = comparing ? compareFlat : flat;
+  // Compare's chart (config.yml's `model_scores`): the listed models the catalogue scores. One dot compares nothing.
+  const scores = useModelScores(showPop && comparing);
+  const frontier = useMemo(() => modelFrontier(compareFlat, scores).points, [compareFlat, scores]);
+  // A short pane keeps its room for the list.
+  const charted = comparing && frontier.length > 1 && place.maxHeight >= 380;
+  const scored = useMemo(() => new Map(frontier.flatMap((point) => point.models.map((key) => [key, scoreWords(point)] as const))), [frontier]);
   /** Each model once: a favorite is listed in its own group and in its provider's. */
   const counted = useMemo(() => new Set(rows.map((m) => m.key)).size, [rows]);
 
@@ -271,7 +281,7 @@ export function ModelPicker({
     // Settings section scrolls in, and it sets the panel's own max-height. A second guess here would only fight it,
     // so the stylesheet's plain cap stays until that measurement lands.
     const measured = trigger.current.closest(".dialog-body") !== null;
-    setPlace({ below: useBelow, maxHeight: measured ? 520 : Math.max(120, Math.min(520, room)) });
+    setPlace({ below: useBelow, maxHeight: measured ? 520 : Math.max(120, room) });
     // On the harness's own default, that model is the one in use.
     const start = rows.findIndex((m) => m.key === effectiveKey);
     // Typed ahead, the first match is the one Enter takes; opened plain, the current model is.
@@ -308,6 +318,17 @@ export function ModelPicker({
     if (row && list.current && follow.current) reveal(list.current, row, middle.current);
     if (row) middle.current = false;
   }, [open, active, listId]);
+  // The chart takes its room from the list as it unfolds: a highlight that was brought into view stays there.
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!charted || !box) return;
+    const watch = new ResizeObserver(() => {
+      const row = document.getElementById(`${listId}-opt-${active}`);
+      if (row && follow.current) reveal(box, row, false);
+    });
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, [charted, active, listId]);
   /** Change what is listed: the rows slide, the panel keeps its size, and the first row is the one Enter takes. */
   const relist = (change: () => void) => {
     mark();
@@ -394,6 +415,13 @@ export function ModelPicker({
     return chip !== null && chip !== undefined;
   };
 
+  /** A dot's row: the first the list holds of that model. */
+  const rowOf = (point: FrontierPoint) => compareFlat.findIndex((model) => point.models.includes(model.key));
+  const pointTo = (point: FrontierPoint) => {
+    follow.current = true;
+    setActive(rowOf(point));
+  };
+
   let index = -1;
   // On a phone the sheet is portaled out of the pane/dialog so position:fixed is not trapped by Settings' transform/mask.
   const viewportSheet = showPop && typeof window !== "undefined" && window.matchMedia("(max-width: 819px)").matches;
@@ -431,7 +459,7 @@ export function ModelPicker({
               className={`model-pop model-panel${place.below ? " is-below" : ""}${leaving ? " is-leaving" : ""}`}
               role="dialog"
               aria-label="Choose a model"
-              style={{ ["--pop-max-h" as string]: `${place.maxHeight}px` }}
+              style={{ ["--pop-max-h" as string]: `${Math.min(charted ? 660 : 520, place.maxHeight)}px` }}
             >
             <div ref={shell} className="model-shell" aria-hidden="true" />
             <div ref={body} className="model-body">
@@ -466,7 +494,15 @@ export function ModelPicker({
                 aria-pressed={comparing}
                 aria-label="Compare models"
                 title="Compare models"
-                onClick={() => relist(() => setComparing((c) => !c))}
+                onClick={() => {
+                  relist(() => setComparing(!comparing));
+                  // The other list starts on the model in use too, as opening the picker does.
+                  const start = query ? -1 : (comparing ? flat : compareModels(within, query, favorites)).findIndex((m) => m.key === effectiveKey);
+                  if (start >= 0) {
+                    middle.current = true;
+                    setActive(start);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
                     e.preventDefault();
@@ -593,6 +629,20 @@ export function ModelPicker({
                 </div>
               </div>
             ) : null}
+            <Collapse open={charted} unfurl>
+              <FrontierChart
+                points={frontier}
+                short={place.maxHeight < 480}
+                active={rows[active]?.key ?? null}
+                current={effectiveKey}
+                onPoint={pointTo}
+                onPick={(point) => {
+                  const i = rowOf(point);
+                  const model = compareFlat[i];
+                  if (model) choose(model, document.getElementById(`${listId}-opt-${i}`));
+                }}
+              />
+            </Collapse>
             <div className="model-list" id={listId} ref={list} role="listbox" aria-label="Models" style={held === null ? undefined : { ["--model-list-h" as string]: `${held}px` }}>
               <div ref={face} className="model-face" aria-hidden="true" hidden />
               {comparing
@@ -604,6 +654,7 @@ export function ModelPicker({
                       model={model}
                       kind="compare"
                       from={compareFrom[model.key]}
+                      score={scored.get(model.key)}
                       query={query}
                       active={i === active}
                       current={model.key === current}

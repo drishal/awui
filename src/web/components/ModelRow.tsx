@@ -36,6 +36,7 @@ export const ModelRow = memo(function ModelRow({
   model,
   kind,
   from,
+  score,
   query,
   active,
   current,
@@ -49,6 +50,8 @@ export const ModelRow = memo(function ModelRow({
   kind?: "hidden" | "add" | "compare";
   /** What tells it from another of the same name: its provider, or its id. */
   from?: string;
+  /** A compare row's score and list price, when the catalogue has them. */
+  score?: string;
   query: string;
   active: boolean;
   current: boolean;
@@ -83,6 +86,7 @@ export const ModelRow = memo(function ModelRow({
                 {line}
               </span>
             ))}
+            {score ? <span className="model-cap">{score}</span> : null}
           </span>
         ) : null}
       </span>

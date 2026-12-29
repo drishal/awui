@@ -255,6 +255,25 @@ pub struct ModelInfo {
     pub custom: Option<bool>,
 }
 
+/// One model of the public catalogue the Compare chart reads (`ModelScore`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelScore {
+    /// The model under one name whoever sells it (awui-view's `model_score_key`).
+    pub key: String,
+    pub name: String,
+    /// The catalogue's own 0–100 score.
+    pub score: f64,
+    /// List price in dollars per million tokens, three input to one output.
+    pub price: f64,
+}
+
+/// `GET /api/model-scores`: `enabled` is config.yml's `model_scores`; off, nothing is fetched and the list is empty.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelScoresResponse {
+    pub enabled: bool,
+    pub models: Vec<ModelScore>,
+}
+
 /// A harness permission mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -173,6 +173,8 @@ pub struct PickerState {
     pub query: TextEdit,
     pub active: usize,
     pub comparing: bool,
+    /// The pointer is on one of the Compare chart's dots (frontier_ui.rs).
+    pub(crate) near: bool,
     pub show_hidden: bool,
     pub refreshing: bool,
     pub prefs_error: Option<String>,
@@ -210,7 +212,7 @@ pub struct RefreshReply {
 
 impl PickerState {
     pub fn new(kind: PickKind, host: PickerHost) -> PickerState {
-        PickerState { kind, query: TextEdit::new(""), active: 0, comparing: false, show_hidden: false, refreshing: false, prefs_error: None, host, refresh_seq: 0, fav_drag: None, fav_cursor: None, query_seen: String::new(), filter: "all".into(), jump: 0, pour: Pour::Rest, middle: true, keyed: false, laid: std::cell::Cell::new(false) }
+        PickerState { kind, query: TextEdit::new(""), active: 0, comparing: false, near: false, show_hidden: false, refreshing: false, prefs_error: None, host, refresh_seq: 0, fav_drag: None, fav_cursor: None, query_seen: String::new(), filter: "all".into(), jump: 0, pour: Pour::Rest, middle: true, keyed: false, laid: std::cell::Cell::new(false) }
     }
 
     /// Arrow/Page keys inside the model search; Up/Down never move the one-line caret. Whether the key was used.
@@ -265,8 +267,11 @@ const COMPARE_ROW: f32 = 54.0;
 const HEAD: f32 = 28.0;
 /// The list's own foot under its last row.
 const LIST_PB: f32 = 6.0;
-/// The tallest a panel gets (`--pop-max-h`).
+/// The tallest a panel gets (`--pop-max-h`), and with Compare's chart over its list.
 const PANEL_MAX: f32 = 520.0;
+const CHARTED_MAX: f32 = 660.0;
+/// The least room beside the chip that a chart leaves a list in.
+const CHART_ROOM: f32 = 380.0;
 const RADIUS: f32 = 12.0;
 /// Too faint for any screen to show, and still there.
 const UNSEEN: f32 = 0.001;
@@ -295,11 +300,16 @@ pub(crate) fn tick(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
 
 /// How tall the list stands: what the whole catalogue needs, within the room beside the chip. A search or a filter keeps
 /// it, so the panel does not jump as rows come and go.
-fn list_height(s: &State, natural: f32, chrome: f32) -> f32 {
+fn list_height(s: &State, natural: f32, chrome: f32, charted: bool) -> f32 {
+    let (most, chart) = if charted { (CHARTED_MAX, crate::frontier_ui::height(room(s))) } else { (PANEL_MAX, 0.0) };
+    natural.min(most.min(room(s)) - chrome - chart).max(120.0)
+}
+
+/// The room beside the chip.
+fn room(s: &State) -> f32 {
     let host = s.picker.as_ref().map_or(PickerHost::Chat, |p| p.host);
     let window_h = crate::ui::window_height();
-    let beside = rune::memo::layout_with(chip_key(host), move |r| r[1].max(window_h - r[1] - r[3])).unwrap_or(window_h);
-    natural.min(PANEL_MAX.min(beside - 20.0) - chrome).max(120.0)
+    rune::memo::layout_with(chip_key(host), move |r| r[1].max(window_h - r[1] - r[3])).unwrap_or(window_h) - 20.0
 }
 
 /// The model popover: the search row (count, compare, refresh), the current line with the hidden toggle, the filter strip,
@@ -339,14 +349,19 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     let whole = |groups: &[Section], rows: usize| groups.len() as f32 * HEAD + rows as f32 * ROW + LIST_PB;
     let natural = if filter == "all" && picker.query.text.trim().is_empty() { whole(&sections, flat.len()) }
         else { let (groups, rows, _) = self::sections(source, "", picker.show_hidden); whole(&groups, rows.len()) };
-    let mut list = col().key("model-list").role("listbox").label("Models").w_full().h(list_height(s, natural, chrome))
+    // Compare's chart, over the list that is its table.
+    let points = if comparing && room(s) >= CHART_ROOM { crate::frontier_ui::points(s, rows) } else { vec![] };
+    let charted = !points.is_empty();
+    let scored = points.iter().flat_map(|p| p.models.iter().map(|key| (key.clone(), awui_view::model_frontier::score_words(&p.score)))).collect();
+    let chart = crate::frontier_ui::fold(s, points, rows.get(active).map(|m| m.key.as_str()), current_key.as_deref(), picker.near, crate::frontier_ui::height(room(s)));
+    let mut list = col().key("model-list").role("listbox").label("Models").w_full().h(list_height(s, natural, chrome, charted))
         // The headings' fill must stop at the panel's own border, and their hairline stands over the list, not under them.
         .px(1.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     let mut body = col().key("model-rows").w_full().pb(LIST_PB);
     // Where each row stands is known without asking the layout: rows and headings have one height each.
     let row_height = if comparing { COMPARE_ROW } else { ROW };
-    let lines = Lines::new(sections, comparing.then(|| compare.clone()));
+    let lines = Lines::new(sections, comparing.then(|| compare.clone()), scored);
     if let Some(&top) = lines.tops.get(active) { body = body.child(highlight(t, picker.jump, top, row_height)); }
     if rows.is_empty() {
         let place = if filter == "all" { String::new() } else { format!(" in {}", filters[chosen].label) };
@@ -361,7 +376,7 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
         body = body.child(lines.draw(active, row_height));
     }
     list = list.child(body);
-    sheet = sheet.child(el().w_full().h(1.0).fill(t.hairline())).child(list);
+    sheet = sheet.child(el().w_full().h(1.0).fill(t.hairline())).child(chart).child(list);
 
     if let Some(model) = rows.get(active) { sheet = sheet.child(foot(t, model)); }
     if let Some(error) = &picker.prefs_error {
@@ -388,10 +403,12 @@ struct Lines {
     counts: std::collections::HashMap<String, usize>,
     /// The favorites' keys and boxes, when there are enough to reorder (start_extras_ui.rs).
     favorites: Option<(std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>)>,
+    /// What a compare row says of its model's score and list price, by key.
+    scored: std::collections::HashMap<String, String>,
 }
 
 impl Lines {
-    fn new(sections: Vec<Section>, compare: Option<Vec<ModelInfo>>) -> Lines {
+    fn new(sections: Vec<Section>, compare: Option<Vec<ModelInfo>>, scored: std::collections::HashMap<String, String>) -> Lines {
         let comparing = compare.is_some();
         let sections = compare.map_or(sections, |models| vec![Section { provider: String::new(), label: String::new(), models, hidden: false, recent: false }]);
         let (mut lines, mut tops, mut y) = (Vec::new(), Vec::new(), 0.0);
@@ -408,7 +425,7 @@ impl Lines {
         let from = sections.iter().map(|s| if s.recent || s.hidden { by_provider(&s.models) } else { model_rows::same_names(&s.models) }).collect();
         let favorites = sections.first().filter(|s| s.provider == "Favorites" && s.models.len() > 1)
             .map(|s| (s.models.iter().map(|m| m.key.clone()).collect(), tops[..s.models.len()].iter().map(|top| (*top, ROW)).collect()));
-        Lines { sections, comparing, lines, tops, from, counts, favorites }
+        Lines { sections, comparing, lines, tops, from, counts, favorites, scored }
     }
 
     fn draw(self, active: usize, height: f32) -> El {
@@ -425,7 +442,7 @@ impl Lines {
                         let section = &all.sections[n];
                         let model = &section.models[at];
                         let drag = all.favorites.as_ref().filter(|_| n == 0).map(|(keys, rects)| (at, keys.clone(), rects.clone()));
-                        el().w_full().px(5.0).child(model_row(s, model, index, active, (!all.comparing).then_some(section), all.from[n].get(&model.key).map(String::as_str), all.counts.get(&model.key) == Some(&1), drag).position_in_set(index + 1, all.tops.len()))
+                        el().w_full().px(5.0).child(model_row(s, model, index, active, (!all.comparing).then_some(section), all.from[n].get(&model.key).map(String::as_str), all.counts.get(&model.key) == Some(&1), drag, all.scored.get(&model.key).map(String::as_str)).position_in_set(index + 1, all.tops.len()))
                     }
                 })
             .virtual_row_heights(move |_: &State, i| match heights.lines[i] { Line::Head(_) => HEAD, Line::Row { .. } => height })
@@ -516,7 +533,7 @@ fn search_row(s: &State, rows: &[ModelInfo]) -> El {
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(|s: &mut State| {
-            if let Some(picker) = &mut s.picker { picker.comparing = !picker.comparing; picker.relist(); picker.middle = true; }
+            compare(s);
             refocus_search(s);
         })
         .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
@@ -832,7 +849,7 @@ type FavDragRow = (usize, std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>
 /// One model row, as columns so the same fact is at the same place all the way down: the family's mark, the name, the
 /// strongest level, whether it reads images, and the check. Hide and the star take the last two places while the row is
 /// the active one. The id and the full level range are said once, in the strip at the foot.
-fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, from: Option<&str>, unique: bool, fav: Option<FavDragRow>) -> El {
+fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, from: Option<&str>, unique: bool, fav: Option<FavDragRow>, score: Option<&str>) -> El {
     let t = &s.theme;
     let key = model.key.clone();
     let name = model.name.clone();
@@ -891,6 +908,7 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
             let line = text(line).font(quiet).color(t.muted).truncate();
             caps = caps.child(if i == 0 { line.min_w(0.0).shrink() } else { line.shrink_by(0.0) });
         }
+        if let Some(score) = score { caps = caps.child(text(score.to_string()).font(quiet).color(t.muted).shrink_by(0.0)); }
         r = r.child(col().grow(1.0).min_w(0.0).gap(1.0).child(title.w_full()).child(caps));
         r = r.child(slot().child(if current && !is_active { check() } else { star(favorite || is_active) }));
     } else if add {
@@ -1117,6 +1135,35 @@ fn current_source(s: &State) -> Option<ModelSource> {
         PickerHost::Chat => Some(chat_source(s)),
         PickerHost::Start => Some(start_source(s)),
     }
+}
+
+/// Switch between the list and Compare, each starting on the model in use as the panel itself does.
+fn compare(s: &mut State) {
+    let Some(picker) = &mut s.picker else { return };
+    picker.comparing = !picker.comparing;
+    picker.near = false;
+    picker.relist();
+    picker.middle = true;
+    let (on, searching) = (picker.comparing, !picker.query.text.is_empty());
+    if on { crate::frontier_ui::load(s); }
+    let current = s.picker_current_model();
+    let at = open_rows(s).iter().position(|m| Some(m.key.as_str()) == current.as_deref()).filter(|_| !searching);
+    if let (Some(picker), Some(at)) = (&mut s.picker, at) { picker.active = at; }
+}
+
+/// The pointer is on a chart's dot, which stands for `models` (or on none): the first row that is one of them takes the
+/// highlight and comes into view. Whether anything changed.
+pub(crate) fn point_at(s: &mut State, models: Option<&[String]>, tx: &mut rune::Tx) -> bool {
+    let row = models.and_then(|models| open_rows(s).iter().position(|m| models.contains(&m.key)));
+    let Some(picker) = &mut s.picker else { return false };
+    let mut changed = std::mem::replace(&mut picker.near, row.is_some()) != row.is_some();
+    if let Some(row) = row.filter(|row| *row != picker.active) {
+        picker.point(row);
+        picker.keyed = false;
+        follow(s, tx);
+        changed = true;
+    }
+    changed
 }
 
 /// The flat rows the open picker navigates: the compare list when comparing, else the sections.
@@ -1449,6 +1496,21 @@ pub fn scene_model_picker(s: &mut State) {
     s.prefs = crate::prefs::Prefs::memory();
     s.prefs.set_strings("recentModels.pi", vec!["opencode-go/gpt-5.5".into()]);
     s.open_model_picker("");
+}
+
+/// `model-picker-chart`: Compare with the catalogue's scores on.
+pub fn scene_model_chart(s: &mut State) {
+    scene_model_picker(s);
+    let score = |key: &str, name: &str, score: f64, price: f64| awui_client::ModelScore { key: key.into(), name: name.into(), score, price };
+    s.scores.models = vec![
+        score("claude-opus-4-6", "Claude Opus 4.6", 59.0, 10.0),
+        score("gpt-5-5", "GPT-5.5", 60.0, 11.25),
+        score("claude-sonnet-4-6", "Claude Sonnet 4.6", 47.0, 6.0),
+        score("deepseek-v4-1-pro", "DeepSeek V4.1 Pro", 50.0, 1.2),
+        score("glm-5-3-flash", "GLM-5.3-Flash", 38.0, 0.2),
+        score("deepseek-v4-1-flash", "DeepSeek V4.1 Flash", 42.0, 0.18),
+    ];
+    if let Some(picker) = &mut s.picker { picker.active = 0; picker.comparing = true; }
 }
 
 /// `model-picker-many`: more providers than the strip of filters holds.
@@ -1889,6 +1951,36 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(find(&rt, "model-opt-0").rect[3], COMPARE_ROW);
         assert_eq!((column(&rt, "model-fav-").len(), column(&rt, "model-hide-").len()), (1, 0));
+    }
+
+    #[test]
+    fn a_pointer_on_a_chart_dot_moves_the_list_and_a_press_picks_it() {
+        let mut s = State::new();
+        scene_model_chart(&mut s);
+        s.picker.as_mut().unwrap().comparing = false;
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+        for _ in 0..4 { rt.frame(1.0 / 60.0); }
+        let find = |rt: &rune::Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        assert!(find(&rt, "model-frontier").is_none(), "the chart is Compare's");
+        rt.click("model-compare");
+        rt.settle_all();
+        rt.frame(0.0);
+        // Compare starts on the model in use, as the list does.
+        assert_eq!(open_rows(&rt.state).get(rt.state.picker.as_ref().unwrap().active).map(|m| m.key.as_str()), Some("pi/deepseek-v4.1-flash"));
+        let chart = find(&rt, "model-frontier").expect("two scored models are a chart");
+        assert_eq!(chart.rect[3], crate::frontier_ui::HEIGHT);
+        let dot = find(&rt, "model-dot-gpt-5-5").unwrap().rect;
+        let (x, y) = (dot[0] + dot[2] / 2.0 + 5.0, dot[1] + dot[3] / 2.0 - 4.0);
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        let picker = rt.state.picker.as_ref().unwrap();
+        assert!(picker.near);
+        assert_eq!(open_rows(&rt.state)[picker.active].key, "opencode-go/gpt-5.5");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.start.model.as_deref(), Some("opencode-go/gpt-5.5"));
+        assert!(rt.state.picker.is_none());
     }
 
     #[test]

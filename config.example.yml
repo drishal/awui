@@ -72,6 +72,10 @@ theme: system
 # After a run, show a likely next prompt as grey text in the empty prompt box (Tab takes it). One more
 # request to the chat's own harness per run; Claude Code and Codex only. Off by default.
 # prompt_suggestions: true
+
+# In a model menu's Compare view, draw the harness's models by score and price. The server downloads Stencil's public
+# model catalogue (catalog.stencil.so) at most once a day while this is on; nothing about you is sent. Off by default.
+# model_scores: true
 #
 # Settings → Fallbacks. An empty chain leaves usage-limit recovery manual.
 # fallbacks:

@@ -186,6 +186,46 @@ test("compare view keeps the current model and says only real capabilities", asy
   await expect(page.getByTestId("model-picker")).toContainText("GPT-5.5");
 });
 
+test("compare draws the scored models by price, and its dots and its rows are one list", async ({ page }) => {
+  // The setting is off here, so the server answers no scores: these stand in for the catalogue's.
+  await page.route("**/api/model-scores", (route) => route.fulfill({ json: { enabled: true, models: [
+    { key: "gpt-5-5", name: "GPT-5.5", score: 60, price: 11.25 },
+    { key: "gpt-5-5-mini", name: "GPT-5.5 Mini", score: 40, price: 2 },
+    { key: "glm-5-3-flash", name: "GLM-5.3-Flash", score: 45, price: 0.2 },
+  ] } }));
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByTestId("model-picker").click();
+  await page.getByRole("button", { name: "Compare models", exact: true }).click();
+  const chart = page.getByRole("img", { name: "3 models by score and price. Best at their price: GLM-5.3-Flash, GPT-5.5" });
+  await expect(chart).toBeVisible();
+  const row = (name: string) => page.getByRole("option", { name });
+  await expect(row("GLM-5.3-Flash")).toContainText("Score 45 · $0.2 per 1M");
+  await expect(row("Fake Slow")).not.toContainText("Score");
+  const box = page.getByTestId("model-frontier");
+  // Dearest is rightmost: the pointer beside its dot puts the highlight on its row, and a press picks it.
+  // The panel opens on its list's own spring, so the dot is looked for until it has come to rest.
+  const dearest = page.locator(".frontier-dot.is-best .frontier-mark").last();
+  await expect(async () => {
+    const dot = (await dearest.boundingBox())!;
+    await page.mouse.move(dot.x + dot.width / 2 - 6, dot.y + dot.height / 2 + 4);
+    await expect(page.getByRole("combobox", { name: "Search models" })).toHaveAttribute("aria-activedescendant", (await row("GPT-5.5").first().getAttribute("id"))!, { timeout: 300 });
+    expect(await dearest.boundingBox()).toEqual(dot);
+  }).toPass({ timeout: 8_000 });
+  expect((await box.boundingBox())?.height).toBe(156);
+  await expect(box.locator(".frontier-tip")).toHaveText("GPT-5.560 · $11");
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.getByTestId("model-picker")).toContainText("GPT-5.5");
+  // A search leaves one scored model, which compares with nothing: the chart goes and the list stays.
+  await page.getByTestId("model-picker").click();
+  if (await page.getByRole("button", { name: "Compare models", exact: true }).getAttribute("aria-pressed") !== "true") await page.getByRole("button", { name: "Compare models", exact: true }).click();
+  await expect(chart).toBeVisible();
+  await page.getByRole("combobox", { name: "Search models" }).fill("glm");
+  await expect(page.getByTestId("model-frontier")).toHaveCount(0);
+  await expect(row("GLM-5.3-Flash")).toBeVisible();
+});
+
 test.describe("phone chapters", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test("the chapters card in the Active work sheet jumps and returns to the latest answer", async ({ page }) => {

@@ -323,6 +323,8 @@ const schema = z
     auto_resume: z.boolean().optional(),
     /** One extra model call after each run, to suggest the next prompt in the empty composer. */
     prompt_suggestions: z.boolean().optional(),
+    /** Read scores and prices from Stencil's public model catalogue, for the Compare chart (model-scores.ts). */
+    model_scores: z.boolean().optional(),
     /** The web UI's type: the bundled font (the same on every machine), or each device's system font. */
     font: uiFontSchema.optional(),
     /** Work with herdr (herdr.ts, atui/herdr.ts); on unless false. */

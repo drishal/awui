@@ -29,6 +29,7 @@ mod sliding_indicator;
 mod composer_ui;
 mod rotation_ui;
 mod picker_pour;
+mod frontier_ui;
 mod picker_ui;
 mod start_extras_ui;
 mod queue_ui;
@@ -885,6 +886,8 @@ struct State {
     /// Settings → ACP agents: the Add form's registry read, and each saved agent's Test.
     acp_rx: Option<std::sync::mpsc::Receiver<acp_ui::Reply>>,
     role_models_rx: Option<std::sync::mpsc::Receiver<(String, Result<awui_api::ModelCatalog, String>)>>,
+    /// Compare's chart: the catalogue's scores (frontier_ui.rs).
+    scores: frontier_ui::Scores,
     /// The tool-card Test's answer, while one is out.
     probe_rx: Option<std::sync::mpsc::Receiver<Result<awui_api::NormalizerProbe, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>, Result<serde_json::Value, String>)>>,
@@ -1234,6 +1237,7 @@ impl State {
             awui_rx: None,
             acp_rx: None,
             role_models_rx: None,
+            scores: Default::default(),
             probe_rx: None,
             github: github_ui::GithubState::default(),
             github_rx: None,
@@ -4832,6 +4836,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= crate::voice_ui::poll(s, tx);
     changed |= sliding_indicator::tick(tx);
     changed |= picker_ui::tick(s, t, tx);
+    changed |= frontier_ui::receive(s, tx);
     // The composer's context ring sweeps to the figure this frame brought.
     // The shell releases its modal first. The end-of-poll ask then targets the ring that owns the current composer.
     if s.context_details_close_focus && !s.context_details_open {
@@ -6873,6 +6878,8 @@ fn main() {
             ("model-picker-dark", |s| { picker_ui::scene_model_picker(s); s.set_scheme(false); }),
             ("model-picker-compare", |s| { picker_ui::scene_model_picker(s); s.set_scheme(false); if let Some(p) = &mut s.picker { p.comparing = true; } }),
             ("model-picker-compare-light", |s| { picker_ui::scene_model_picker(s); s.set_scheme(true); if let Some(p) = &mut s.picker { p.comparing = true; } }),
+            ("model-picker-chart", |s| { picker_ui::scene_model_chart(s); s.set_scheme(false); }),
+            ("model-picker-chart-light", |s| { picker_ui::scene_model_chart(s); s.set_scheme(true); }),
             ("model-picker-hidden", |s| { picker_ui::scene_model_picker(s); s.set_scheme(false); if let Some(p) = s.start.model_prefs.get_mut("pi") { p.hidden = vec!["opencode-go/glm-5.3-flash".into()]; } if let Some(p) = &mut s.picker { p.show_hidden = true; } }),
             ("agent-picker-dark", |s| { picker_ui::scene_agent_picker(s); s.set_scheme(false); }),
             ("project-icon-picker", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); if let Some(workspace) = s.start.workspace.clone() { s.sessions.workspaces = vec![workspace.clone()]; s.sessions.icons.insert(workspace.id.clone(), serde_json::json!({ "kind": "nix", "pick": { "glyph": "flask", "hue": 3 } })); project_icon_ui::open_for(s, workspace); } }),

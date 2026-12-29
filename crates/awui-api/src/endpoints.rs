@@ -99,6 +99,8 @@ pub fn harness_check(harness_id: &str) -> Result<Req, ApiError> { Req::json(Meth
 pub fn awui_settings_get() -> Req { Req::get("/api/awui/settings") }
 /// Replace the Awui providers and, when present, apply the share-login toggle.
 pub fn awui_settings_save(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, "/api/awui/settings", body) }
+/// Scores and prices for the Compare chart; empty while config.yml's `model_scores` is off.
+pub fn model_scores() -> Req { Req::get("/api/model-scores") }
 /// The Add an ACP agent dialog's registry feed.
 pub fn acp_registry() -> Req { Req::get("/api/settings/acp/registry") }
 /// Which static command names this machine can run, for the known-agent picker.

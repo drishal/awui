@@ -518,6 +518,23 @@ export interface ModelInfo {
   custom?: true;
 }
 
+/** One model of the public catalogue the Compare chart reads (shared/model-frontier.ts). */
+export interface ModelScore {
+  /** The model under one name whoever sells it (`modelScoreKey`). */
+  key: string;
+  name: string;
+  /** The catalogue's own 0–100 score. */
+  score: number;
+  /** List price in dollars per million tokens, three input to one output. */
+  price: number;
+}
+
+/** `GET /api/model-scores`: `enabled` is config.yml's `model_scores`; off, nothing is fetched and the list is empty. */
+export interface ModelScoresResponse {
+  enabled: boolean;
+  models: ModelScore[];
+}
+
 /** A model the person added to a harness's list by its key (one the harness takes but does not list). */
 export interface CustomModel {
   /** `provider/id`, sent to the harness as it is. */
@@ -2790,6 +2807,8 @@ export interface ServerSettingsValues {
   autoResume: boolean;
   /** Suggest the next prompt in the empty composer after a run (config.yml's `prompt_suggestions`). */
   promptSuggestions: boolean;
+  /** Compare draws models by score and price, from Stencil's public catalogue (config.yml's `model_scores`). */
+  modelScores: boolean;
   /** null is the bundled font. */
   font: UiFont | null;
   autocollapseSidebar: boolean;
@@ -3250,6 +3269,7 @@ export const settingsPatchSchema = z
     followupMode: followupModeSchema.nullable().optional(),
     autoResume: z.boolean().optional(),
     promptSuggestions: z.boolean().optional(),
+    modelScores: z.boolean().optional(),
     font: uiFontSchema.nullable().optional(),
     autocollapseSidebar: z.boolean().optional(),
     showStatusBar: z.boolean().optional(),

@@ -265,6 +265,9 @@ pub struct SettingsValues {
     /// Suggest the next prompt in the empty composer after a run; each costs one more model request.
     #[serde(default)]
     pub prompt_suggestions: bool,
+    /// Compare draws models by score and price, from Stencil's public catalogue.
+    #[serde(default)]
+    pub model_scores: bool,
     pub font: Option<UiFont>,
     #[serde(default = "default_tui_icons")]
     pub tui_icons: String,

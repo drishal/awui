@@ -288,6 +288,7 @@ dependencies = [
  "tokio-stream",
  "ureq",
  "url",
+ "zstd",
 ]
 
 [[package]]

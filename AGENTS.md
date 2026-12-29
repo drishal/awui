@@ -99,6 +99,8 @@ src/shared/eval-output.ts    What an omp eval cell printed, in the pieces its ca
                               and hunks, and the failure apart; a line that fits none of omp's shapes stays text.
 src/shared/model-prefs.ts    A harness's model prefs (config.yml's `models:`: favorite, hidden, custom models) laid over its list; every model
                               menu (web, Tern, the native clients) draws with it, so the server never reshapes a harness's own list. web/model-prefs.ts is the page's store.
+src/shared/model-frontier.ts   Compare's score chart: one key per model under any provider's id, a catalogue's scored models, and where the
+                              dots, the frontier, ticks and names go (awui-view's model_frontier.rs is the same, held to one golden).
 src/shared/time-words.ts, relative-path.ts   A duration or an age ("2m 5s", "3m ago") and a project-relative path, so the
                               server and every client word them alike (web/turns.ts re-exports both).
 src/server/
@@ -195,6 +197,8 @@ src/server/
   acp-registry.ts             The Add dialog's ACP Registry list: fetched only when asked (8 s, 1 MiB), one entry per
                               agent for this platform, kept a day in the state folder, and its CDN icons proxied
                               through a sanitiser (`/api/settings/acp/registry`, `…/icons/:id.svg`; this machine only).
+  model-scores.ts             The Compare chart's scores (`model_scores`, off by default): Stencil's public catalogue, one plain download a
+                              day at most, the scored models kept in the state folder. Rust's twin is awui-http's model_scores.rs.
   orchestration/decisions.ts  The decision gate behind a delegated worker's `request_decision` tool: a recorded
                               question and answer per task (caller-stable `decisionId`, a denial's corrective reason),
                               pending across a restart, never auto-answered; the parked call and the ledger are the
@@ -262,6 +266,7 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
                               Recent list and its sections; the Team mode (bots, their threads, rooms).
   model-rows.ts, model-pour.ts, model-flow.ts   The model picker: its filters and what a row says (pure; awui-view's model_rows.rs is Rune's twin, held to one
                               golden fixture), the panel pouring out of its chip, and the gliding highlight and sliding rows; components/ModelRow.tsx draws a row.
+  model-scores.ts, components/FrontierChart.tsx   Compare's score chart: the server's scores as one store, and the drawing over the list.
   chapters.ts, turn-spy.ts    Conversation chapters from the genuine prompt turns, and which turn the viewport shows (one scroll listener, shared by the
                               tick rail and the Active work panel's chapters card).
   measure.ts, focus-trap.ts   Placement boxes read through a control's press scale (`boxOf`); what is focusable in one surface and how Tab wraps at its ends

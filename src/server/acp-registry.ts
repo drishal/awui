@@ -202,7 +202,7 @@ export function safeRegistryIcon(bytes: Buffer | string): boolean {
 }
 
 /** A response body read up to a cap; null when the body is larger or the stream fails. */
-async function readCapped(res: Response, cap: number): Promise<Buffer | null> {
+export async function readCapped(res: Response, cap: number): Promise<Buffer | null> {
   const reader = res.body?.getReader();
   if (!reader) return null;
   const chunks: Uint8Array[] = [];

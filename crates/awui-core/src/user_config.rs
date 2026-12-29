@@ -532,6 +532,8 @@ pub struct UserConfig {
     pub auto_resume: Option<bool>,
     /// One extra model call after each run, to suggest the next prompt in the empty composer.
     pub prompt_suggestions: Option<bool>,
+    /// Read scores and prices from Stencil's public model catalogue, for the Compare chart.
+    pub model_scores: Option<bool>,
     pub font: Option<String>,
     pub herdr: Option<bool>,
     pub settle_after_days: Option<i64>,
@@ -704,6 +706,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.followup_mode = optional_string(file, doc, "followup_mode")?;
     config.auto_resume = optional_bool(file, doc, "auto_resume")?;
     config.prompt_suggestions = optional_bool(file, doc, "prompt_suggestions")?;
+    config.model_scores = optional_bool(file, doc, "model_scores")?;
     if let Some(value) = doc.get("fallbacks") {
         config.fallbacks = serde_norway::from_value::<FallbackSettings>(value.clone())
             .map_err(|error| type_error(file, "fallbacks", &error.to_string()))?

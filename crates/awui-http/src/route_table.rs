@@ -773,6 +773,12 @@ pub static ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/model-scores",
+        body: false,
+        local_only: false,
+    },
+    Route {
+        method: "GET",
         path: "/api/mesh",
         body: false,
         local_only: false,

@@ -215,6 +215,7 @@ interface Draft {
   followupMode: FollowupMode;
   autoResume: boolean;
   promptSuggestions: boolean;
+  modelScores: boolean;
   font: UiFont;
   autocollapseSidebar: boolean;
   showStatusBar: boolean;
@@ -300,6 +301,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     followupMode: v.followupMode ?? "steer",
     autoResume: v.autoResume ?? true,
     promptSuggestions: v.promptSuggestions ?? false,
+    modelScores: v.modelScores ?? false,
     font: v.font ?? "bundled",
     autocollapseSidebar: v.autocollapseSidebar,
     showStatusBar: v.showStatusBar,
@@ -386,6 +388,7 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (d.followupMode !== (v.followupMode ?? "steer")) p.followupMode = d.followupMode;
   if (d.autoResume !== (v.autoResume ?? true)) p.autoResume = d.autoResume;
   if (d.promptSuggestions !== (v.promptSuggestions ?? false)) p.promptSuggestions = d.promptSuggestions;
+  if (d.modelScores !== (v.modelScores ?? false)) p.modelScores = d.modelScores;
   // The bundled font is the default: saved as no setting at all.
   const font = d.font === "bundled" ? null : d.font;
   if (font !== v.font) p.font = font;
@@ -1658,6 +1661,9 @@ export function SettingsDialog({
                 </FormRow>
                 <FormRow row="suggest" hidden={!shows("agents", "suggest")} label="Suggest the next prompt" desc="After a run, the empty composer offers what you might ask next: Tab takes it, Escape puts it away. Each one is an extra request on your plan. Works with Claude Code and Codex; a Claude Code chat that is already open picks a change up when it is reopened." toggle>
                   <Switch label="Suggest the next prompt" checked={draft.promptSuggestions} disabled={!editable} onChange={(promptSuggestions) => update({ promptSuggestions })} />
+                </FormRow>
+                <FormRow row="model-scores" hidden={!shows("agents", "model-scores")} label="Score chart in Compare" desc="In a model menu, Compare also draws the harness's models by score and price. awui downloads Stencil's public model catalogue (catalog.stencil.so) at most once a day for it; nothing about you is sent." toggle>
+                  <Switch label="Score chart in Compare" checked={draft.modelScores} disabled={!editable} onChange={(modelScores) => update({ modelScores })} />
                 </FormRow>
                 <FormRow row="delegate" hidden={!shows("agents", "delegate")} label="Agents delegate to other agents" desc="A chat's agent can hand a task to another agent chat, watch it, stop it, and read the result back. Off: no chat is given the tools." toggle>
                   <Switch label="Agents delegate to other agents" checked={draft.orchestrationEnabled} disabled={!editable} onChange={(orchestrationEnabled) => update({ orchestrationEnabled })} />

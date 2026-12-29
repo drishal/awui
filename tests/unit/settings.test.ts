@@ -55,6 +55,7 @@ describe("settings", () => {
       followupMode: null,
       autoResume: true,
       promptSuggestions: false,
+      modelScores: false,
       font: null,
       autocollapseSidebar: true,
       showStatusBar: false,
@@ -165,6 +166,10 @@ describe("settings", () => {
     expect(readFileSync(file, "utf8")).toContain("prompt_suggestions: true");
     expect(writeSettings(ctx, { promptSuggestions: false }).values.promptSuggestions).toBe(false);
     expect(readFileSync(file, "utf8")).not.toContain("prompt_suggestions");
+    expect(writeSettings(ctx, { modelScores: true }).values.modelScores).toBe(true);
+    expect(readFileSync(file, "utf8")).toContain("model_scores: true");
+    expect(writeSettings(ctx, { modelScores: false }).values.modelScores).toBe(false);
+    expect(readFileSync(file, "utf8")).not.toContain("model_scores");
     expect(writeSettings(ctx, { statusPlace: "panel" }).values.statusPlace).toBe("panel");
     expect(readFileSync(file, "utf8")).toContain("status_place: panel");
     expect(writeSettings(ctx, { statusPlace: null }).values.statusPlace).toBeNull();

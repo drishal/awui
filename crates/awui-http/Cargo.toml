@@ -18,6 +18,8 @@ tokio-stream = { workspace = true }
 portable-pty = { workspace = true }
 awui-harness = { workspace = true }
 awui-view = { workspace = true }
+# The model catalogue comes packed (model_scores.rs); awui-harness already brings it.
+zstd = "0.13"
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_norway = { workspace = true }

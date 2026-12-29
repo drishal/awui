@@ -253,6 +253,7 @@ import { shellLine } from "./shell-line.js";
 import type { Workspaces } from "./workspaces.js";
 import { allowEnvrc, direnvState, direnvStateAsync, prepareSpawnEnv } from "./direnv.js";
 import { ModelCatalog } from "./model-catalog.js";
+import { ModelScores, modelScoresEnabled } from "./model-scores.js";
 import { notePressure, overviewEvents } from "./overview-events.js";
 import { PressureMonitor } from "./pressure.js";
 import type { TerminalManager } from "./terminal.js";
@@ -727,6 +728,7 @@ export async function createApp(deps: AppDeps) {
       }, 15_000);
   pressureTimer?.unref();
   const modelCatalog = deps.modelCatalog ?? new ModelCatalog(deps.stateDir ? path.join(deps.stateDir, "model-catalog.json") : null);
+  const modelScores = new ModelScores(deps.stateDir);
   // The tool-card normalizer: off unless config.yml turns it on, and inert without a settings folder
   // (a test's app). Its config is read at each decision, so a saved change needs no restart.
   const normalizer =
@@ -2624,6 +2626,11 @@ export async function createApp(deps: AppDeps) {
       });
     }
     res.json({ sessions });
+  });
+
+  // Scores and prices for the Compare chart (model-scores.ts): off, nothing is fetched and the answer says so.
+  app.get("/api/model-scores", requireGrant("chat.read"), async (_req, res) => {
+    res.json(modelScoresEnabled(deps.settings?.configDir ?? deps.configDir ?? null) ? await modelScores.list() : { enabled: false, models: [] });
   });
 
   // The models a chat in this workspace could start on, so the start screen can

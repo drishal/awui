@@ -583,6 +583,121 @@
   grid-column: 3;
 }
 
+/* ---- Compare's chart: score by price, over the list that is its table (FrontierChart.tsx) ---- */
+
+.frontier {
+  position: relative;
+  flex: none;
+  margin: 0 8px;
+  touch-action: pan-y;
+}
+
+.frontier.is-near {
+  cursor: pointer;
+}
+
+.frontier > svg {
+  display: block;
+}
+
+.frontier-grid {
+  stroke: var(--hairline);
+}
+
+.frontier-tick,
+.frontier-name {
+  fill: var(--muted-text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.frontier-name {
+  fill: var(--text-2);
+}
+
+.frontier-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  opacity: 0.55;
+  animation: frontier-in var(--dur-enter) var(--ease-out);
+}
+
+@keyframes frontier-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A filter or a search moves a dot to its new place on the new scale instead of redrawing it there. */
+.frontier-dot {
+  transition: transform var(--dur-enter) var(--ease-out);
+}
+
+/* Each mark is cut out of what it overlaps by a ring of the panel's own face. */
+.frontier-mark {
+  fill: var(--muted-text);
+  stroke: var(--dock-face);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+
+.frontier-dot.is-best > .frontier-mark {
+  fill: var(--accent);
+}
+
+.frontier-ring {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2;
+  opacity: 0;
+  transition: opacity var(--dur-hover) var(--ease-out);
+}
+
+.frontier-dot.is-current > .frontier-ring {
+  opacity: 0.4;
+}
+
+.frontier-dot.is-active > .frontier-ring {
+  opacity: 1;
+}
+
+.frontier-tip {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--r-control);
+  background: var(--dock-face);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transform: translate(-12px, calc(-100% - 12px));
+}
+
+.frontier-tip.is-left {
+  transform: translate(calc(-100% + 12px), calc(-100% - 12px));
+}
+
+.frontier-tip.is-under {
+  transform: translate(-12px, 12px);
+}
+
+.frontier-tip.is-under.is-left {
+  transform: translate(calc(-100% + 12px), 12px);
+}
+
+.frontier-tip > strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
 /* ---- the foot: the highlighted model, in full ---- */
 
 .model-foot {

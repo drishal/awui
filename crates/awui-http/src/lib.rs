@@ -6,6 +6,7 @@ pub mod app;
 pub mod agent_status;
 pub mod awui_settings;
 pub mod acp_registry;
+pub mod model_scores;
 pub mod assets;
 pub mod attribution;
 pub mod boards;

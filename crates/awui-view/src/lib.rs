@@ -126,6 +126,7 @@ pub mod prompt_link;
 pub mod link_text;
 pub mod chat_link;
 pub mod commands;
+pub mod model_frontier;
 pub mod model_rows;
 pub mod model_search;
 pub mod model_label;

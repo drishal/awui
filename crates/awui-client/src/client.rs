@@ -258,6 +258,11 @@ impl Client {
         self.decode(self.execute(api::endpoints::awui_settings_save(body)?, None))
     }
 
+    /// Scores and prices for the Compare chart; the server fetched them, not this client.
+    pub fn model_scores(&self) -> Result<api::ModelScoresResponse, ClientError> {
+        self.decode(self.execute(api::endpoints::model_scores(), None))
+    }
+
     /// The Add an ACP agent dialog's registry feed; the server fetched it, not this client.
     pub fn acp_registry(&self) -> Result<api::AcpRegistryResponse, ClientError> {
         self.decode(self.execute(api::endpoints::acp_registry(), None))

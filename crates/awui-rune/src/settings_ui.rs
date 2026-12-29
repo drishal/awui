@@ -895,6 +895,14 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 )))
                 .chain(std::iter::once(toggle_row(
                     t,
+                    "model-scores".into(),
+                    "Score chart in Compare",
+                    "In a model menu, Compare also draws the harness's models by score and price. awui downloads Stencil's public model catalogue (catalog.stencil.so) at most once a day for it; nothing about you is sent.",
+                    draft_switch(s, values.model_scores, "Score chart in Compare", |d, on| d.values.model_scores = on),
+                    false,
+                )))
+                .chain(std::iter::once(toggle_row(
+                    t,
                     "delegate".into(),
                     "Agents delegate to other agents",
                     "A chat's agent can hand a task to another agent chat, watch it, stop it, and read the result back. Off: no chat is given the tools.",

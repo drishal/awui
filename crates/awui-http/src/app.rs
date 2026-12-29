@@ -140,6 +140,8 @@ struct Inner {
     project_icons: crate::project_icons::ProjectIcons,
     /// The start screen's models per harness and project, kept across restarts (model_catalog.rs).
     model_catalog: crate::model_catalog::ModelCatalog,
+    /// The Compare chart's scores (model_scores.rs).
+    model_scores: crate::model_scores::ModelScores,
     /// Side chats' durable records (side_chats.rs).
     side_chats: crate::side_chats::SideChats,
     /// herdr's panes, when the integration is on: its socket, read quietly.
@@ -396,6 +398,7 @@ impl AppState {
                 handoff_sources,
                 session_orders: crate::session_order::SessionOrders::open(&state_dir),
                 model_catalog: crate::model_catalog::ModelCatalog::open(Some(state_dir.join("start-catalog.json"))),
+                model_scores: crate::model_scores::ModelScores::open(&state_dir),
                 handovers,
                 project_icons,
                 side_chats,
@@ -1208,6 +1211,7 @@ pub fn build_app(
         .route("/api/chats/link/{key}", get(chat_link))
         .route("/api/harnesses/{id}/status", get(harness_status))
         .route("/api/harnesses/{id}/models", get(harness_models))
+        .route("/api/model-scores", get(model_scores))
         .route("/api/harnesses/{id}/sessions", get(crate::session_discovery::harness_sessions))
         .route("/api/harnesses/{id}/check", post(harness_check))
         .merge(crate::harness_marks::routes())
@@ -2300,6 +2304,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "followupMode": c.followup_mode,
         "autoResume": c.auto_resume.unwrap_or(true),
         "promptSuggestions": c.prompt_suggestions.unwrap_or(false),
+        "modelScores": c.model_scores.unwrap_or(false),
         "font": c.font,
         "autocollapseSidebar": c.autocollapse_sidebar.unwrap_or(true),
         "showStatusBar": c.show_status_bar.unwrap_or(false),
@@ -4362,6 +4367,15 @@ fn command_on_path(command: &str) -> bool {
             executable(&candidate)
         })
     })
+}
+
+/// `GET /api/model-scores`: the Compare chart's scores; off, nothing is fetched and the answer says so.
+async fn model_scores(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let on = awui_core::user_config::read_user_config(state.config().config_dir.as_deref()).is_ok_and(|read| read.and_then(|read| read.config.model_scores) == Some(true));
+    Json(if on { state.inner.model_scores.list().await } else { Default::default() }).into_response()
 }
 
 /// `GET /api/settings/acp/registry`: the Add dialog's feed (not ported yet).
