@@ -281,8 +281,10 @@ fn file_row(t: &Theme, i: usize, f: &FileChange, workspace: &str) -> El {
         .focusable(true)
         .on_press(|s: &mut State| s.open_review())
         .child(icon("lead", icons::FILE, 14.0, t.muted))
-        .child(text(dir).font(theme::mono_small_plain()).color(t.muted))
-        .child(text(name).font(theme::mono_target()).color(t.text).truncate())
+        // One path in two inks: the row's gap must not open between its folder and its name.
+        .child(row().key("path").center_y().shrink().min_w(0.0)
+            .child(text(dir).font(theme::mono_small_plain()).color(t.muted))
+            .child(text(name).key("name").font(theme::mono_target()).color(t.text).truncate()))
         .child(el().grow(1.0))
         .child(counts(f.added, f.removed, t))
 }

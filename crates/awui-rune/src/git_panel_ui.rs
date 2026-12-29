@@ -651,8 +651,10 @@ fn file_row(s: &State, path: &str, entry: &awui_view::git_words::GroupedFile) ->
         .hover(t.hover())
         .child(el().size(12.0, 12.0).rotate(if open_row { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)))
         .child(text(state_letter(entry.state).to_string()).key("git-file-state").font(theme::mono_small()).color(tone_ink).w(14.0).shrink())
-        .child(text(dir.to_string()).font(theme::mono_small_plain()).color(t.muted).truncate().shrink())
-        .child(text(name.to_string()).key("git-file-name").font(theme::mono_small_plain()).color(t.text).truncate().grow(1.0).min_w(0.0));
+        // One path in two inks: the row's gap must not open between its folder and its name.
+        .child(row().key("git-file-path").center_y().grow(1.0).min_w(0.0)
+            .child(text(dir.to_string()).font(theme::mono_small_plain()).color(t.muted).truncate().shrink())
+            .child(text(name.to_string()).key("git-file-name").font(theme::mono_small_plain()).color(t.text).truncate().grow(1.0).min_w(0.0)));
     let badge = entry.lines.as_ref().filter(|lines| lines.added.is_some() && lines.removed.is_some()).map(|lines| diff_badge(s, lines.added.unwrap_or(0.0), lines.removed.unwrap_or(0.0)));
     head = match badge {
         Some(badge) => head.child(badge),
