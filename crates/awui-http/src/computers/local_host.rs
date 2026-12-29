@@ -415,7 +415,8 @@ impl LocalComputerHost {
         if history.is_empty() && !record.adapter.replays_on_open() {
             return Err(refusal(ErrorCode::NotFound, "Session not found in this harness's own store"));
         }
-        Ok(self.state.chats().create_with(record.adapter.as_ref(), record.workspace.clone(), Some(&record.native_id), history))
+        // Another open may have taken this session while its transcript was being read: attach to it.
+        Ok(self.state.chats().attach_or_create(record.adapter.as_ref(), record.workspace.clone(), &record.native_id, history, None).0)
     }
 
     /// The replay stream and initial snapshot for L1/L4. Attaching never creates a command writer

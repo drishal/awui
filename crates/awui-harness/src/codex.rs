@@ -1177,6 +1177,8 @@ impl CodexAdapter {
                     format!("Codex did not start: {error}")
                 };
                 let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text });
+                // Nothing is starting any more, and the session is free to be opened again.
+                if options_owned.deferred { let _ = events.send(HarnessEvent::Settled); }
             }
         });
         chatter

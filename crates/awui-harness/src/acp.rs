@@ -289,7 +289,7 @@ impl Adapter for AcpAdapter{
                 let resume=resume.map(str::to_string);let cwd=cwd.to_path_buf();fold_updates(&shared);watch_exit(&shared);start_handshake(Arc::clone(&shared),resume,cwd,options.permission_mode);
                 (Box::new(AcpChat{shared}),rx)
             }
-            Err(error)=>{let(tx,rx)=tokio::sync::mpsc::unbounded_channel();let message=format!("{} could not start: {error}",self.display_name);let _=tx.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:message.clone()});(Box::new(crate::types::DeadChat{message,events:tx}),rx)}
+            Err(error)=>{let(tx,rx)=tokio::sync::mpsc::unbounded_channel();let message=format!("{} could not start: {error}",self.display_name);let _=tx.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:message.clone()});let _=tx.send(HarnessEvent::Settled);(Box::new(crate::types::DeadChat{message,events:tx}),rx)}
         }
     }
 }

@@ -234,6 +234,8 @@ struct State {
     status: Status,
     items: Vec<Value>,
     session_id: Option<String>,
+    /// `session_id` is the one asked for, and the harness has not answered with it yet.
+    reopening: bool,
     title: String,
     run_started_at: Option<i64>,
     /// When someone last talked in this chat here (a prompt sent, a reply finished), in
@@ -727,6 +729,42 @@ impl Chat {
     pub fn has_session(&self, native_id: &str) -> bool {
         self.session_id()
             .is_some_and(|id| id == format!("{}:{native_id}", self.harness_id))
+    }
+
+    /// Take the native session the harness names. Another live chat may hold it already (a resume can answer
+    /// with a different id than it was asked for): this one closes then, so a session never has two writers.
+    fn claim_session(&self, native_id: &str, session_id: &str) -> bool {
+        let take = || if let Ok(mut state) = self.state.lock() {
+            state.session_id = Some(session_id.to_string());
+            state.reopening = false;
+        };
+        let Some(chats) = self.registry.as_ref().and_then(std::sync::Weak::upgrade) else { take(); return true };
+        {
+            // Looked at and taken under the registry's lock: of two chats named at once, one wins.
+            let held = chats.by_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !held.iter().any(|chat| chat.chat_id != self.chat_id && chat.harness_id == self.harness_id && chat.has_session(native_id) && !chat.is_closing()) {
+                take();
+                return true;
+            }
+        }
+        if let (Some(chat), Some(runtime)) = (self.self_ref.get().and_then(std::sync::Weak::upgrade), &self.runtime) {
+            // Off the event pump, which the close itself ends.
+            runtime.spawn_blocking(move || {
+                chat.dispose("Session already open in another chat");
+                chats.remove(&chat.chat_id);
+            });
+        }
+        false
+    }
+
+    /// A reopen that ended before the harness took the session never owned it: opening it again must try again.
+    fn forget_unopened(&self) {
+        let forgot = self.state.lock().is_ok_and(|mut state| {
+            let unopened = std::mem::take(&mut state.reopening);
+            if unopened { state.session_id = None; }
+            unopened
+        });
+        if forgot { self.changed(); }
     }
 
     /// A routine's QUIET answer still settles; its own run reports the verdict.
@@ -3254,6 +3292,7 @@ impl Chat {
                 }
             }
             HarnessEvent::Fatal { message } => {
+                self.forget_unopened();
                 // One that fails holds the chain until the person says to go on; a chat that never opened ran nothing.
                 if self.status() != Status::Starting { self.pause_chain("The run failed"); }
                 if let Ok(mut state) = self.state.lock() {
@@ -3329,9 +3368,7 @@ impl Chat {
             }
             HarnessEvent::Session { native_id } => {
                 let session_id = format!("{}:{native_id}", self.harness_id);
-                if let Ok(mut state) = self.state.lock() {
-                    state.session_id = Some(session_id.clone());
-                }
+                if !self.claim_session(&native_id, &session_id) { return; }
                 if let Some(checkpoints) = &self.checkpoints {
                     checkpoints.set_native_id(&native_id);
                 }
@@ -3415,11 +3452,13 @@ impl Chat {
                 }
             }
             HarnessEvent::Ready => {
+                if let Ok(mut state) = self.state.lock() { state.reopening = false; }
                 if self.status() == Status::Starting { return self.apply_event(HarnessEvent::Settled); }
                 self.refresh_context();
                 self.refresh_usage();
             }
             HarnessEvent::Settled => {
+                self.forget_unopened();
                 let mut cut = None;
                 if let Ok(mut state) = self.state.lock()
                     && !matches!(state.status, Status::Disposed | Status::Error)
@@ -4427,6 +4466,7 @@ impl Chats {
                 status: if options.deferred { Status::Starting } else { Status::Idle },
                 items: Vec::new(),
                 session_id: resume.map(|native| format!("{}:{native}",adapter.id())),
+                reopening: false,
                 title: String::new(),
                 run_started_at: None,
                 talked_at: None,
@@ -4489,7 +4529,10 @@ impl Chats {
         if let Ok(mut state) = chat.state.lock() {
             // A lazy adapter has no id until the first prompt. Never present a bare
             // "harness:" prefix as a session; the real Session event supplies it.
-            state.session_id = (!native.is_empty()).then(|| format!("{}:{native}", adapter.id()));
+            // A saved session still starting keeps the id it was asked for: without it a second
+            // open in that moment finds no live chat and starts a second writer.
+            state.reopening = native.is_empty() && options.deferred;
+            if !state.reopening { state.session_id = (!native.is_empty()).then(|| format!("{}:{native}", adapter.id())); }
         }
         if !native.is_empty() { *checkpoint_native.lock().unwrap() = Some(native); }
         // An adapter that already read its own context during startup belongs in the initial
@@ -5030,6 +5073,59 @@ mod tests {
         assert_eq!(chat.title(), "the first question");
         adapter.say(HarnessEvent::Settled);
         soon(|| chat.status() == Status::Idle).await;
+    }
+
+    /// A harness that names its session only in its events, as Hermes does once its handshake answers.
+    #[derive(Default)]
+    struct Unnamed { opened: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<HarnessEvent>>> }
+    impl Unnamed {
+        fn say(&self, at: usize, event: HarnessEvent) { self.opened.lock().unwrap()[at].send(event).unwrap(); }
+    }
+    impl Adapter for Unnamed {
+        fn id(&self) -> &str { "fake" }
+        fn display_name(&self) -> &str { "Fake" }
+        fn capabilities(&self) -> Capabilities { Capabilities::default() }
+        fn open(&self, _resume: Option<&str>, _cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            self.opened.lock().unwrap().push(sender.clone());
+            (Box::new(crate::types::DeadChat { message: String::new(), events: sender }), receiver)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_opened_twice_while_its_harness_starts_is_one_chat() {
+        let (chats, adapter) = (Arc::new(Chats::new()), Unnamed::default());
+        chats.set_self();
+        let open = |native: &str| chats.attach_or_create(&adapter, workspace(), native, past(), Some(crate::types::OpenChat::default()));
+        let (first, created) = open("saved");
+        assert!(created);
+        assert_eq!((first.status(), first.session_id().as_deref()), (Status::Starting, Some("fake:saved")));
+        let (again, created) = open("saved");
+        assert!(!created && Arc::ptr_eq(&first, &again), "the second open joins the first");
+        // A start that failed never owned the session, so the next open tries again.
+        adapter.say(0, HarnessEvent::Settled);
+        soon(|| first.session_id().is_none()).await;
+        let (retried, created) = open("saved");
+        assert!(created && !Arc::ptr_eq(&first, &retried));
+        adapter.say(1, HarnessEvent::Session { native_id: "saved".into() });
+        adapter.say(1, HarnessEvent::Ready);
+        soon(|| retried.status() == Status::Idle).await;
+        assert_eq!(retried.session_id().as_deref(), Some("fake:saved"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_named_as_a_session_open_elsewhere_closes() {
+        let (chats, adapter) = (Arc::new(Chats::new()), Unnamed::default());
+        chats.set_self();
+        let open = |native: &str| chats.attach_or_create(&adapter, workspace(), native, past(), Some(crate::types::OpenChat::default())).0;
+        let owner = open("tip");
+        adapter.say(0, HarnessEvent::Session { native_id: "tip".into() });
+        // An older id of the same session: the harness answers with the one it became.
+        let late = open("root");
+        adapter.say(1, HarnessEvent::Session { native_id: "tip".into() });
+        soon(|| late.status() == Status::Disposed && chats.list().len() == 1).await;
+        assert!(Arc::ptr_eq(&chats.live_for("fake", "tip").unwrap(), &owner));
+        assert_ne!(owner.status(), Status::Disposed);
     }
 
     #[tokio::test]
