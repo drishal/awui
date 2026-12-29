@@ -40,7 +40,9 @@ fn object<'a>(raw:&'a Map<String,Value>,key:&str,room:&'static str)->Result<&'a 
 fn unknown(raw:&Map<String,Value>,allowed:&[&str],room:&str)->Result<(),BoardError>{if let Some(key)=raw.keys().find(|key|!allowed.contains(&key.as_str())){Err(corrupt(format!("{room} has an unknown field {key}")))}else{Ok(())}}
 
 fn validate_bot(raw:&Map<String,Value>)->Result<(),BoardError>{
-    unknown(raw,&["id","name","harnessId","model","thinkingLevel","instructions","role","accent","permissionMode","dispatcher","preferredBotIds","maxCost","maxInvocations","memoryEnabled","autoAcceptWorklog","tone","revision","createdAt","updatedAt"],"a bot")?;
+    unknown(raw,&["id","name","harnessId","model","thinkingLevel","instructions","role","accent","permissionMode","dispatcher","preferredBotIds","maxCost","maxInvocations","memoryEnabled","autoAcceptWorklog","tone","revision","createdAt","updatedAt",
+        // An agent's delegation half (`AgentDelegation`), flattened into the bot; its types are checked when it parses.
+        "route","access","isolation","followCaller","fallbackHarness","maxPerTask","maxConcurrent","maxPerSession","maxDepth"],"a bot")?;
     nonempty(raw,"id",64,false,"a bot")?;nonempty(raw,"name",64,false,"a bot")?;nonempty(raw,"harnessId",64,false,"a bot")?;
     for key in ["model","accent","permissionMode"]{text(raw,key,512,true,"a bot")?;}text(raw,"thinkingLevel",32,true,"a bot")?;
     text(raw,"instructions",8000,true,"a bot")?;text(raw,"role",64,true,"a bot")?;

@@ -1355,6 +1355,20 @@ mod tests {
     use super::*;
 
 #[test]
+fn an_agent_with_delegation_fields_loads_again_after_a_restart(){
+    let root=std::env::temp_dir().join(format!("awui-board-agent-{}",rand::random::<u64>()));
+    let board=Board::open(Some(root.join("boards.json")));
+    let patch=json!({"route":"Look around first.","access":"write","isolation":"worktree","followCaller":true,"maxDepth":1});
+    board.create_bot("Scout","fake",patch.as_object().unwrap()).unwrap();
+    drop(board);
+    let restarted=Board::open(Some(root.join("boards.json")));
+    assert!(restarted.require_healthy().is_ok(),"restart load error {:?}",restarted.load_problem);
+    let scout=restarted.bots().into_iter().find(|bot|bot.name=="Scout").expect("the agent is still there");
+    assert_eq!((scout.agent.route.as_deref(),scout.agent.isolation.as_deref(),scout.agent.max_depth),(Some("Look around first."),Some("worktree"),Some(1)));
+    let _=std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn restarting_persists_an_interruption_without_resuming_the_turn(){
     let root=std::env::temp_dir().join(format!("awui-board-restart-{}",rand::random::<u64>()));
     let board=Board::open(Some(root.join("boards.json")));
