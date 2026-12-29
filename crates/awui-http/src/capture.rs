@@ -73,27 +73,32 @@ pub fn complete_capture(config: &CaptureConfig, system: &str, prompt: &str, time
     if let Some(problem) = awui_core::book::capture::base_url_problem(&config.base_url) {
         return Err(CaptureModelError { message: problem, timed_out: false, aborted: false });
     }
-    complete_chat(config, system, prompt, timeout_ms, retry_delay_ms)
+    complete_chat(config, system, prompt, None, timeout_ms, retry_delay_ms)
 }
 
-/// The POST alone, for a caller that has checked the address by its own rule.
-pub fn complete_chat(config: &CaptureConfig, system: &str, prompt: &str, timeout_ms: Option<u64>, retry_delay_ms: Option<u64>) -> Result<(String, String), CaptureModelError> {
+/// The POST alone, for a caller that has checked the address by its own rule. `extra` is more fields for the body; a server
+/// that refuses them (400, 422) is asked once more with the model and the words alone.
+pub fn complete_chat(config: &CaptureConfig, system: &str, prompt: &str, extra: Option<Value>, timeout_ms: Option<u64>, retry_delay_ms: Option<u64>) -> Result<(String, String), CaptureModelError> {
     let base = config.base_url.trim_end_matches('/').to_string();
     let timeout_ms = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, CAPTURE_TIMEOUT_MAX_MS);
     let retry_delay = Duration::from_millis(retry_delay_ms.unwrap_or(DEFAULT_RETRY_DELAY_MS));
     let model = if config.model.is_empty() { "default".to_string() } else { config.model.clone() };
-    let body = serde_json::to_string(&json!({
+    let messages = json!([
+        {"role": "system", "content": system},
+        {"role": "user", "content": prompt},
+    ]);
+    let mut asked = json!({
         "model": model,
         "temperature": 0,
         // A runaway generation must end: capture output is a few hundred tokens.
         "max_tokens": CAPTURE_MAX_TOKENS,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": prompt},
-        ],
-    })).unwrap_or_default();
+        "messages": messages,
+    });
+    let extended = extra.is_some();
+    if let (Some(asked), Some(Value::Object(extra))) = (asked.as_object_mut(), extra) { asked.extend(extra); }
+    let mut body = asked.to_string();
     let endpoint = format!("{base}/chat/completions");
-    let attempt = || -> Result<Option<(String, u16)>, CaptureModelError> {
+    let attempt = |body: &str| -> Result<Option<(String, u16)>, CaptureModelError> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -134,13 +139,18 @@ pub fn complete_chat(config: &CaptureConfig, system: &str, prompt: &str, timeout
         Ok(Some((text, status)))
     };
     for attempt_index in 0..2 {
-        let (text, status) = attempt()?.unwrap_or(("".into(), 0));
+        let (text, status) = attempt(&body)?.unwrap_or(("".into(), 0));
         if status == 429 || status >= 500 {
             if attempt_index == 0 {
                 std::thread::sleep(retry_delay);
                 continue;
             }
             return Err(CaptureModelError { message: format!("The capture model answered HTTP {status}."), timed_out: false, aborted: false });
+        }
+        if attempt_index == 0 && extended && (status == 400 || status == 422) {
+            // A hosted model may refuse the extra fields, a temperature or `max_tokens`; this body is the one they all take.
+            body = json!({ "model": model, "messages": messages }).to_string();
+            continue;
         }
         // A refused key or an unknown model is a failure to report, not an answer with nothing in it.
         if status >= 400 {
@@ -462,5 +472,37 @@ impl CaptureQueue {
     /// Stop starting new work and writing answers (server shutdown). A POST already under way ends with its own timeout.
     pub fn dispose(&self) {
         self.disposed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+
+    use super::*;
+
+    #[test]
+    fn a_server_that_refuses_the_extra_fields_is_asked_again_with_the_words_alone() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || ["400 Bad Request", "200 OK"].map(|status| {
+            let (mut socket, _) = listener.accept().unwrap();
+            let (mut seen, mut part) = (Vec::new(), [0; 4096]);
+            let body = loop {
+                let count = socket.read(&mut part).unwrap();
+                seen.extend_from_slice(&part[..count]);
+                let text = String::from_utf8_lossy(&seen).into_owned();
+                if let Some((_, body)) = text.split_once("\r\n\r\n") && let Ok(body) = serde_json::from_str::<Value>(body) { break body; }
+            };
+            let answer = r#"{"choices":[{"message":{"content":"yes"}}]}"#;
+            write!(socket, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{answer}", answer.len()).unwrap();
+            body
+        }));
+        let config = CaptureConfig { enabled: true, model: "tiny".into(), base_url, api_key: None, max_per_hour: 0, ttl_days: 0 };
+        let said = complete_chat(&config, "s", "p", Some(json!({ "reasoning_effort": "none" })), Some(5_000), Some(1)).unwrap();
+        assert_eq!(said.0, "yes");
+        let [first, second] = server.join().unwrap();
+        assert_eq!((&first["reasoning_effort"], &first["temperature"]), (&json!("none"), &json!(0)));
+        assert_eq!(second, json!({ "model": "tiny", "messages": [{ "role": "system", "content": "s" }, { "role": "user", "content": "p" }] }));
     }
 }

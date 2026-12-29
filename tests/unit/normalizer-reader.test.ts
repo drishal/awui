@@ -21,6 +21,11 @@ describe("a chat model's reading of an output", () => {
     expect(readAnswer('{"kind":"command","facts":[]}', output)).toBeNull();
     expect(readAnswer(`{"kind":"command","facts":["${"x".repeat(80)}"]}`, output)).toBeNull();
     expect(readAnswer("I could not tell.", output)).toBeNull();
+    // What a very small model writes: a heading and a paragraph beside the figure, and a failure nothing reports.
+    expect(readAnswer(`{"kind":"test","facts":["suite smoke","1 broken","3 ${"x".repeat(80)}"]}`, output)).toEqual({ test: true, facts: ["1 broken"] });
+    expect(readAnswer('{"kind":"test","facts":["suite smoke"]}', output)).toBeNull();
+    expect(readAnswer('{"kind":"test","facts":["18023 failed","41 passed","kept 18,023","removed 211 duplicates"]}', "removed 211 duplicates\nkept 18023\nnow at r41, 3 passed")).toEqual({ test: true, facts: ["removed 211 duplicates"] });
+    expect(readAnswer('{"kind":"test","facts":["SEO: 91"],"failing":"SEO: 91","failed":true}', "Performance: 87\nSEO: 91")).toEqual({ test: true, facts: ["SEO: 91"] });
   });
 });
 

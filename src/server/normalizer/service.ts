@@ -35,7 +35,7 @@ import { isModelBackend, type NormalizerBackend, type NormalizerProbe, type Norm
 import { baseUrlProblem, CaptureModelError, completeCapture, type CaptureFetch } from "../book/model.js";
 import { DecisionCache, decisionKey } from "./cache.js";
 import { NORMALIZER_DEFAULTS, type NormalizerConfig } from "./config.js";
-import { looksLikeResult, PROGRESS_SYSTEM, READ_SYSTEM, readAnswer, readRules, type ProgressRules } from "./reader.js";
+import { looksLikeResult, PROGRESS_EXTRA, PROGRESS_SYSTEM, READ_EXTRA, READ_SYSTEM, readAnswer, readRules, type ProgressRules } from "./reader.js";
 import { buildEgressState, candidatePairs, redactForEgress, relativizeForEgress, scrubbedItem } from "./redact.js";
 import { buildSystemOneRequest, readSystemOneReply, replyErrorOf, type BackendCall, type ChoiceQuestion, type NoulQuestion, type SystemOneQuestion, type SystemOneReply } from "./systemone.js";
 
@@ -390,6 +390,7 @@ export class NormalizerService {
         prompt,
         timeoutMs: API_TIMEOUT_MS,
         checkAddress: apiAddressProblem,
+        extra: system === READ_SYSTEM ? READ_EXTRA : PROGRESS_EXTRA,
         ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl as CaptureFetch } : {}),
       });
       this.lastError = null;

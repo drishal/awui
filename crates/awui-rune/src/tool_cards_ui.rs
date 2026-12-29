@@ -9,7 +9,7 @@ use crate::State;
 use crate::fallback_settings_ui::select_menu;
 use crate::settings_ui::{SettingRow, draft_switch_enabled, edit, input, phone_rows, probe_control, setting_row, stack_row, toggle_row};
 
-pub const NOTE: &str = "awui reads the results of common tests, builds, linters and git by itself. For any other command, a model can read the output and write its result on the row: “41 passed”, “2 errors”. The row is drawn at once and the result follows, and every number shown must stand in the output.";
+pub const NOTE: &str = "awui reads the results of common tests, builds, linters and git by itself. For any other command, a model can read the output and write its result on the row: “41 passed”, “2 errors”. The row is drawn at once and the result follows, always in the words the command printed.";
 
 /// Each source: its name, the few words beside it in the menu, and who sees a tool's output with it.
 const SOURCES: [(Source, &str, &str, &str); 7] = [

@@ -7255,7 +7255,7 @@ async fn ask_card_model(state: &AppState, question: awui_harness::normalizer::se
     let config = question.config;
     if config.backend == NormalizerBackend::OpenaiApi {
         let api = awui_core::book::capture::CaptureConfig { enabled: true, model: config.api_model, base_url: config.api_base_url, api_key: config.keys.api, max_per_hour: 0, ttl_days: 0 };
-        return tokio::task::spawn_blocking(move || crate::capture::complete_chat(&api, question.system, &question.prompt, Some(30_000), None))
+        return tokio::task::spawn_blocking(move || crate::capture::complete_chat(&api, question.system, &question.prompt, Some(awui_harness::normalizer::reader::extra_for(question.system)), Some(30_000), None))
             .await.map_err(|_| "The model could not be asked".to_string())?
             .map_err(|error| error.message.replace("capture model", "model"));
     }

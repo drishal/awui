@@ -344,6 +344,18 @@ describe("a chat model as the source", () => {
     expect(unusableReason(config({ backend: "openai-api", apiBaseUrl: "http://api.example.com/v1", apiModel: "glm" }))).toContain("https");
   });
 
+  it("asks a server that refuses the answer's shape again with the words alone", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      return bodies.length === 1 ? Response.json({ error: "unknown field" }, { status: 400 }) : Response.json({ choices: [{ message: { content: said } }] });
+    }));
+    const api = service({ backend: "openai-api", apiBaseUrl: "https://api.example.com/v1", apiModel: "glm" });
+    expect((await api.decide(unread, WHERE))?.decided.facts).toEqual(["3 scenarios ok", "1 broken"]);
+    expect(bodies[0]).toMatchObject({ chat_template_kwargs: { enable_thinking: false }, response_format: { type: "json_schema" } });
+    expect(Object.keys(bodies[1] ?? {})).toEqual(["model", "messages"]);
+  });
+
   it("learns a command's progress lines once, only when that is on", async () => {
     const rules = '{"unit":"files","rules":["Linked {done} of {total} files"]}';
     const off = asking({ backend: "chat" }, rules);

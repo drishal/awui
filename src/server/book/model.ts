@@ -107,6 +107,8 @@ export interface CaptureModelRequest {
   fetchImpl?: CaptureFetch;
   /** What makes an address unusable, for a caller whose own rule is wider than the capture's. */
   checkAddress?: (baseUrl: string) => string | null;
+  /** More fields for the body. A server that refuses them (400, 422) is asked once more with the model and the words alone. */
+  extra?: Record<string, unknown>;
 }
 
 /** The model's error: one plain sentence with no key, URL query or body. */
@@ -175,15 +177,17 @@ export async function completeCapture(request: CaptureModelRequest): Promise<{ t
   const fetchImpl: CaptureFetch = request.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
   const timeoutMs = Math.min(Math.max(request.timeoutMs ?? CAPTURE_TIMEOUT_MS, 1), CAPTURE_TIMEOUT_MAX_MS);
   const retryDelayMs = request.retryDelayMs ?? CAPTURE_RETRY_DELAY_MS;
-  const body = JSON.stringify({
+  const messages = [
+    { role: "system", content: request.system },
+    { role: "user", content: request.prompt },
+  ];
+  let body = JSON.stringify({
     model: config.model || "default",
     temperature: 0,
     // A runaway generation must end: capture output is a few hundred tokens.
     max_tokens: CAPTURE_MAX_TOKENS,
-    messages: [
-      { role: "system", content: request.system },
-      { role: "user", content: request.prompt },
-    ],
+    messages,
+    ...request.extra,
   });
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -261,6 +265,11 @@ export async function completeCapture(request: CaptureModelRequest): Promise<{ t
         continue;
       }
       throw new CaptureModelError(`The capture model answered HTTP ${got.status}.`);
+    }
+    if (i === 0 && request.extra && (got.status === 400 || got.status === 422)) {
+      // A hosted model may refuse the extra fields, a temperature or `max_tokens`; this body is the one they all take.
+      body = JSON.stringify({ model: config.model || "default", messages });
+      continue;
     }
     // A refused key or an unknown model is a failure to report, not an answer with nothing in it.
     if (got.status >= 400) throw new CaptureModelError(`The capture model answered HTTP ${got.status}.`);

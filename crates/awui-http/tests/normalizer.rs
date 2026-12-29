@@ -142,7 +142,7 @@ async fn test_route_answers_disabled_unusable_and_success_without_a_real_network
     std::fs::write(server.root.join("settings/config.yml"), "normalizer:\n  enabled: true\n  backend: local-clef-flash\n").unwrap();
     let (_, unusable) = request(&server.base, "POST", "/api/settings/normalizer/test", None).await;
     assert_eq!(unusable["ok"], false);
-    assert!(unusable["error"].as_str().unwrap().contains("endpoint"));
+    assert!(unusable["error"].as_str().unwrap().contains("has no address yet"));
     assert_eq!(unusable["status"]["backend"], "unusable");
 
     std::fs::write(server.root.join("settings/config.yml"), "normalizer:\n  enabled: true\n  backend: local-clef-flash\n  endpoint: http://127.0.0.1:8000/v1/systemone\n").unwrap();

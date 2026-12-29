@@ -1439,7 +1439,7 @@ export function SettingsDialog({
               <h3 id="settings-normalizer">Tool cards</h3>
               <p className="form-note">
                 awui reads the results of common tests, builds, linters and git by itself. For any other command, a model can read the output and write its result on the row: “41 passed”, “2 errors”. The row is drawn at once and the
-                result follows, and every number shown must stand in the output.
+                result follows, always in the words the command printed.
               </p>
               <div className="form-card">
                 <FormRow
