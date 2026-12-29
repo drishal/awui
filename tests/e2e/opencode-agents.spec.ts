@@ -179,6 +179,7 @@ test("a phone puts the real primary agent in Chat settings without narrowing the
   await expect(sheet.getByTestId("agent-picker")).toHaveAccessibleName("Agent: Harness default");
   await expect(sheet.getByTestId("model-picker")).toBeVisible();
   await expect(sheet.getByTestId("thinking-picker")).toBeVisible();
+  await holdMotion(page, "morph:pane");
   await sheet.getByTestId("agent-picker").click();
   const pane = page.getByRole("dialog", { name: "Primary agent", exact: true });
   await expect(pane).toBeVisible();
@@ -195,9 +196,9 @@ test("a phone puts the real primary agent in Chat settings without narrowing the
     run.pause(); run.currentTime = 40;
     const root = el.querySelector<HTMLElement>(".config-agent-pane")!;
     const frame = { clip: getComputedStyle(root).clipPath, opacity: Number(getComputedStyle(root).opacity), roleCount: root.querySelectorAll("[role=option]").length, time: run.currentTime };
-    if (run.playState === "paused") run.play();
     return { present: true, ...frame };
   });
+  await releaseMotion(page, "morph:pane");
   expect(paneMotion.present, "the role pane uses its own composed transition").toBe(true);
   expect(paneMotion.clip).toBe("none");
   expect(paneMotion.opacity).toBeGreaterThanOrEqual(0.72);

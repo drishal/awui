@@ -834,7 +834,8 @@ test("a folded live turn keeps its latest thought in view", async ({ page }) => 
   await send(page, "slow stream please");
   await expect(page.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByTestId("live-thought")).toHaveCount(0);
-  await page.getByTestId("process-toggle").click();
+  // Not a mouse click: the header moves with every streamed line, and waiting for it to hold still can outlast the run.
+  await page.getByTestId("process-toggle").press("Enter");
   await expect(page.getByTestId("live-thought")).toContainText("Considering: Echo: slow stream please");
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
   await expect(page.getByTestId("live-thought")).toHaveCount(0);
@@ -1475,7 +1476,7 @@ test("the last Todos row keeps its padding inside the card's foot", async ({ pag
 test("a long Working says why: the harness's own status line shows above the composer until it clears", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  await send(page, "please wait for the provider");
+  await send(page, "please wait long for the provider");
   await expect(page.getByTestId("island-pill")).toContainText("Provider temporarily unavailable");
   await openIsland(page, "Activity");
   const line = page.getByTestId("harness-status");

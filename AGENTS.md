@@ -562,7 +562,7 @@ if every test passes.
   transcripts; with `long`, each agent runs four times as long, to look while it runs), `evalagents` (an omp eval cell spawning two agents, live rows and `yield` answers), `evalcells` (three omp eval cells: a titled commit draft, an untitled one showing hunks and committing, a failed browser one), `recall`, `todo`, `bloat`, `slow` (many small chunks, to act
   mid-run; `slow and long` runs twice as long), `fail`, `planned` (an ExitPlanMode plan), `ratelimit` (a stop on a
   usage limit), `silent` (an empty answer, for a quiet routine run) and `quietrun`
-  (an answer that begins QUIET), `wait` (a provider wait on the harness's status line),
+  (an answer that begins QUIET), `wait` (a provider wait on the harness's status line; `wait long` holds it six seconds),
   `interleaved` (a reply, a command, then the answer), `ticking` (a command
   whose output arrives a line at a time), `toolchain` (three calls in one live card, with the last one at its tail),
   `afterreply` (the answer, then a tool call after it), `unfinished` (a call whose result never comes: the run

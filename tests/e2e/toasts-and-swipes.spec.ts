@@ -250,7 +250,8 @@ test.describe("on a phone", () => {
     await newChat(page);
     await send(page, "ask please, phone dock");
     await expect(page.getByTestId("approval-card")).toBeVisible({ timeout: 25_000 });
-    const notice = page.getByTestId("notice").filter({ hasText: "phone dock" }).first();
+    // The long run's own card: this chat's "needs you" can flash up too, and goes as soon as its chat is shown.
+    const notice = page.getByTestId("notice").filter({ hasText: "slow phone dock" }).first();
     await expect(notice).toBeVisible({ timeout: 30_000 });
     const card = (await notice.boundingBox())!;
     const approval = (await page.getByTestId("approval-card").boundingBox())!;

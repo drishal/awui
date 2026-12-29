@@ -382,27 +382,30 @@ test("the composer travels once between tabs: it takes off where it stood and ne
   const travel = async (press: () => Promise<void>) => {
     await page.waitForTimeout(700);
     await page.evaluate(() => {
-      const w = window as unknown as { tops: number[]; watching: boolean };
+      const w = window as unknown as { tops: number[]; watching: boolean; glided: boolean };
       w.tops = [];
       w.watching = true;
+      w.glided = false;
       const look = () => {
         const card = document.querySelector(".composer-card");
         if (card) w.tops.push(card.getBoundingClientRect().top);
+        if (card?.getAnimations().some((run) => run.id === "morph:start-card")) w.glided = true;
         if (w.watching) requestAnimationFrame(look);
       };
       look();
     });
     await press();
     await page.waitForTimeout(1200);
-    const tops = await page.evaluate(() => {
-      const w = window as unknown as { tops: number[]; watching: boolean };
+    const { tops, glided } = await page.evaluate(() => {
+      const w = window as unknown as { tops: number[]; watching: boolean; glided: boolean };
       w.watching = false;
-      return w.tops;
+      return { tops: w.tops, glided: w.glided };
     });
     const [from, to] = [tops[0]!, tops.at(-1)!];
     const way = Math.sign(to - from);
     expect(Math.abs(to - from), "the card changes places").toBeGreaterThan(60);
-    expect(tops.some((top) => Math.abs(top - from) > 3 && Math.abs(top - to) > 40), "it is seen on the way").toBe(true);
+    // A busy machine may draw only the first and last frames of the spring, so the move itself counts too.
+    expect(glided || tops.some((top) => Math.abs(top - from) > 3 && Math.abs(top - to) > 40), "it is seen on the way").toBe(true);
     const passed = tops.findIndex((top) => (top - to) * way >= 0);
     for (const top of tops.slice(0, passed)) expect((top - from) * way, "it leaves from where it stood").toBeGreaterThan(-3);
     // The spring's one overshoot is a few pixels; the bug threw the card more than a hundred back out.

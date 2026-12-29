@@ -131,7 +131,7 @@ test("a collapsed last thought sits flush with the card's foot, and opening it b
   await expect(liveTail.locator(".drow-head")).toHaveAttribute("aria-expanded", "false");
   await expect(liveBody).toHaveCSS("padding-bottom", "0px");
   await expect(liveBody).toHaveCSS("mask-image", "none");
-  expect(await liveBody.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(0.1);
+  await expect.poll(() => liveBody.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(0.1);
 
   // Settled, the answer's own thought is the tail — a direct row now, folded as well.
   await sendAndWait(page, "next turn");
@@ -142,7 +142,7 @@ test("a collapsed last thought sits flush with the card's foot, and opening it b
   await expect(tail).not.toHaveClass(/is-open/);
   await expect(body).toHaveCSS("padding-bottom", "0px");
   await expect(body).toHaveCSS("mask-image", "none");
-  expect(await body.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(0.1);
+  await expect.poll(() => body.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(0.1);
 
   // Opening it restores the room: the fade sits in the padding, never on the row's glyphs.
   await tail.locator(".drow-head").click();

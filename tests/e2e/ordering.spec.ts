@@ -25,7 +25,7 @@ const SIDE = '[data-pane="side"]';
 const STAND_IN = "tool slow standby check";
 const CODING = "tool slow coding check";
 const DELEGATED = "delegate a short task to another agent";
-const CHAINED = "slow work for the chain";
+const CHAINED = "slow and long work for the chain";
 const QUEUED = "the queued step";
 const QUESTION = "Why this approach?";
 

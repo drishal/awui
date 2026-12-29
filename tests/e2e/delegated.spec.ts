@@ -10,7 +10,7 @@ test("a delegated task shows, opens beside its parent, and cancels", async ({ pa
   await page.setViewportSize({ width: 1280, height: 900 });
   await signInAndOpen(page, "beta");
   await newChat(page);
-  await send(page, "delegate a slow task to another agent");
+  await send(page, "delegate a slow and long task to another agent");
   await openIsland(page, "Activity");
 
   const rows = page.getByRole("list", { name: "Delegated tasks" }).getByTestId("task-row");

@@ -12,7 +12,7 @@
 //   "quiz"  ask a multiple-choice question (omp's style; "quiz described": Claude Code's)
 //   "formquestion"  ask one whole HTML form, as omp 19.1's ask tool does, and reply with its data
 //   "sudo"  ask for a masked one-string password, as Hermes's sudo prompt does
-//   "wait"  report a provider wait on the harness's status line for 1.5 s
+//   "wait"  report a provider wait on the harness's status line for 1.5 s ("wait long" for 6 s, to look at it)
 //   "planned" hand a ten-step plan over for review (an ExitPlanMode call)
 //   "ratelimit" stop on a usage limit that resets in an hour
 //   "interleaved" reply, run a command, then answer (a reply between tool calls)
@@ -1015,7 +1015,7 @@ class FakeLiveChat implements LiveChat {
         // A stop ends the wait at once, as a real harness's retry timer does: a plain sleep held every close of a
         // chat whose prompt merely contained the word (a handoff's briefing does) for the full second and a half.
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, 1500);
+          const timer = setTimeout(done, /\bwait long\b/i.test(text) ? 6000 : 1500);
           function done() {
             clearTimeout(timer);
             signal.removeEventListener("abort", done);
@@ -2082,13 +2082,13 @@ class FakeLiveChat implements LiveChat {
       }
     };
     // The parent's own words pick the child's script: `worktree` gives it a managed checkout and an
-    // edit to review, `slow` a stream long enough to act on, and `askchild` an approval it waits on
+    // edit to review, `slow` a stream long enough to act on ("slow and long" twice that), and `askchild` an approval it waits on
     // (a live row with nothing to finish it but a cancel).
     const slow = /\bslow\b/i.test(text);
     const worktree = /\bworktree\b/i.test(text);
     const ask = /\baskchild\b/i.test(text);
     // A question, not an approval: an approval goes to the person already and leaves the task working.
-    const brief = ask ? "quiz about the plan" : slow ? "slow work on the parser" : worktree ? "edit the parser in your own checkout" : "Reply with the word child.";
+    const brief = ask ? "quiz about the plan" : /\bslow and long\b/i.test(text) ? "slow and long work on the parser" : slow ? "slow work on the parser" : worktree ? "edit the parser in your own checkout" : "Reply with the word child.";
     const started = await orch("delegate_task", { brief, role: "test", title: "Fake delegated task", ...(worktree ? { isolation: "worktree" } : {}) });
     await this.call(
       { name: "delegate_task", args: { brief, role: "test", title: "Fake delegated task" }, output: started.text, ...(started.isError ? { isError: true } : {}) },

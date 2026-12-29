@@ -191,16 +191,23 @@ test("send and stop morph in place without resizing the button", async ({ page }
   expect(running!.width).toBe(settled!.width);
   expect(running!.height).toBe(settled!.height);
   await page.getByRole("textbox", { name: "Message", exact: true }).fill("halfdone");
+  const outgoing = page.locator(".composer-actions .send-state-outgoing");
+  // Read in the page as the glyph is put there: it is gone 60 ms or so later, before a busy machine's next call.
+  const midway = page.evaluate(() => new Promise<number>((resolve) => {
+    const seen = new MutationObserver(() => {
+      const node = document.querySelector(".composer-actions .send-state-outgoing");
+      if (!node) return;
+      seen.disconnect();
+      for (const run of node.getAnimations()) { run.pause(); run.currentTime = 60; }
+      resolve(Number(getComputedStyle(node).opacity));
+    });
+    seen.observe(document.body, { childList: true, subtree: true });
+  }));
   await stop.click();
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 15_000 });
-  const outgoing = page.locator(".composer-actions .send-state-outgoing");
-  await expect(outgoing).toBeVisible();
-  await outgoing.evaluate((node) => { for (const run of node.getAnimations()) { run.pause(); run.currentTime = 60; } });
-  const opacity = await outgoing.evaluate((node) => Number(getComputedStyle(node).opacity));
+  const opacity = await midway;
   expect(opacity).toBeGreaterThan(0);
   expect(opacity).toBeLessThan(1);
-  // On a busy machine it may have finished and left by now, so this never waits for it.
-  await outgoing.evaluateAll((nodes) => { for (const node of nodes) for (const run of node.getAnimations()) run.finish(); });
   await expect(outgoing).toHaveCount(0);
   expect((await sendButton.boundingBox())!.width).toBe(running!.width);
   expect((await sendButton.boundingBox())!.height).toBe(running!.height);

@@ -96,11 +96,11 @@ async fn orchestrate(endpoint:&(String,String),tool:&str,args:&serde_json::Value
 }
 
 /// Delegate a task and wait for it, as an agent would. The parent's own words pick the child's script: `askchild` a
-/// question it waits on, `slow` a stream long enough to act on, `worktree` its own checkout and an edit to review.
+/// question it waits on, `slow` a stream long enough to act on ("slow and long" twice that), `worktree` its own checkout and an edit to review.
 /// False, with nothing said, when no server answers at the endpoint (an app a test drives without a socket).
 async fn delegate(send:&(impl Fn(HarnessEvent)+Sync),endpoint:&(String,String),text:&str)->bool{
     let worktree=word(text,"worktree");
-    let brief=if word(text,"askchild") {"quiz about the plan"} else if word(text,"slow") {"slow work on the parser"} else if worktree {"edit the parser in your own checkout"} else {"Reply with the word child."};
+    let brief=if word(text,"askchild") {"quiz about the plan"} else if text.to_ascii_lowercase().contains("slow and long") {"slow and long work on the parser"} else if word(text,"slow") {"slow work on the parser"} else if worktree {"edit the parser in your own checkout"} else {"Reply with the word child."};
     let shown=serde_json::json!({"brief":brief,"role":"test","title":"Fake delegated task"});
     let mut args=shown.clone();
     if worktree {args["isolation"]=serde_json::json!("worktree");}
@@ -1449,7 +1449,8 @@ impl FakeChat {
                     key: "fake:status".to_string(),
                     text: Some("Provider temporarily unavailable — retrying in 2s (cycle 1/5)".to_string()),
                 });
-                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let held = if text.to_lowercase().contains("wait long") { 6000 } else { 1500 };
+                tokio::time::sleep(Duration::from_millis(held)).await;
                 send(HarnessEvent::ExtensionStatus {
                     key: "fake:status".to_string(),
                     text: None,

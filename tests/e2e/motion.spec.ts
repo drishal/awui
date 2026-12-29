@@ -158,12 +158,14 @@ const surfaceFrames = (page: Page, button: string, surface: string) =>
     },
     { button, surface },
   );
-/** Click `button`: whether `surface` is still there and fading right after. Its exit runs on a real timer, so a busy page may paint no frame of it. */
-const leavesFading = (page: Page, button: string, surface: string) =>
+/** Click `button`: whether `surface` is there and fading right after, in or out. Both run on real timers, so a busy page may paint no frame between. */
+const fadesOn = (page: Page, button: string, surface: string) =>
   page.evaluate(
     async ({ button, surface }) => {
       document.querySelector<HTMLElement>(button)?.click();
       await Promise.resolve();
+      // One loaded on demand comes a moment after the click.
+      for (let i = 0; i < 300 && !document.querySelector(surface); i++) await new Promise((r) => requestAnimationFrame(r));
       const fades = document.querySelector(surface)?.getAnimations() ?? [];
       return fades.some((a) => Number(a.effect?.getComputedTiming().endTime) > 0 && (a.effect as KeyframeEffect).getKeyframes().some((k) => "opacity" in k));
     },
@@ -190,20 +192,18 @@ test("every surface the chat header opens arrives and leaves with motion, and cu
   const context = { name: "context panel", button: `${head} .head-context`, surface: ".context-panel" };
 
   for (const s of surfaces) {
-    const opened = await surfaceFrames(page, s.open, s.surface);
-    expect(opened[0], `${s.name} starts shut`).toBeNull();
-    expect(moving(opened), `${s.name} arrives through the frames between`).toBeGreaterThan(1);
-    expect(opened.at(-1), `${s.name} lands whole`).toBe(1);
+    await expect(page.locator(s.surface), `${s.name} starts shut`).toHaveCount(0);
+    expect(await fadesOn(page, s.open, s.surface), `${s.name} arrives with motion`).toBe(true);
+    await expect(page.locator(s.surface), `${s.name} lands whole`).toHaveCSS("opacity", "1");
     await page.waitForTimeout(200);
-    expect(await leavesFading(page, s.close, s.surface), `${s.name} leaves with motion`).toBe(true);
+    expect(await fadesOn(page, s.close, s.surface), `${s.name} leaves with motion`).toBe(true);
     await expect(page.locator(s.surface), `${s.name} is gone once it has left`).toHaveCount(0);
   }
   await openContext(page);
-  expect(await leavesFading(page, context.button, context.surface), "the context panel leaves with motion").toBe(true);
+  expect(await fadesOn(page, context.button, context.surface), "the context panel leaves with motion").toBe(true);
   await expect(page.locator(context.surface)).toHaveCount(0);
-  const back = await surfaceFrames(page, context.button, context.surface);
-  expect(moving(back), "the context panel arrives with motion").toBeGreaterThan(1);
-  expect(back.at(-1)).toBe(1);
+  expect(await fadesOn(page, context.button, context.surface), "the context panel arrives with motion").toBe(true);
+  await expect(page.locator(context.surface)).toHaveCSS("opacity", "1");
 
   // Reduced motion: each surface is there or gone, never between.
   await page.emulateMedia({ reducedMotion: "reduce" });
