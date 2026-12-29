@@ -375,6 +375,8 @@ struct GrokState {
     native_id: Mutex<String>, accepting: AtomicBool, ready: Notify, ready_done: AtomicBool, ready_signal: Mutex<Option<std::sync::mpsc::SyncSender<bool>>>, failed: Mutex<Option<String>>, disposed: AtomicBool, images: AtomicBool,
     /// The turn Stop was last pressed on, and the turn each of Grok's own prompt ids was first heard in.
     stopped_turn: std::sync::atomic::AtomicU64, prompts: Mutex<HashMap<String, u64>>,
+    /// Background commands that ended while idle: shown when the turn they start does.
+    ended_jobs: Mutex<Vec<crate::jobs::BackgroundJob>>,
     turn_open: AtomicBool, turn_id: Mutex<u64>, assistant_open: AtomicBool, step: Mutex<Option<StepUsage>>, replay: Mutex<Vec<GrokFold>>, early_requests: Mutex<Vec<In>>,
     tools: Mutex<HashMap<String, (String, Value)>>, kinds: Mutex<HashMap<String, String>>, open_tools: Mutex<BTreeSet<String>>,
     subagents: Mutex<GrokSubagentBook>, permissions: Mutex<HashMap<String, Permission>>, seen_wire: Mutex<BTreeSet<String>>,
@@ -429,6 +431,13 @@ impl GrokState {
             let mut replay = self.replay.lock().unwrap();
             if replay.len() < 5_000 { replay.push(fold); }
             return;
+        }
+        // A turn Grok starts itself, to tell its agent something: counted before its prompt id is, so its words are its own.
+        if matches!(fold, GrokFold::SelfPrompt) && !self.turn_open.swap(true, Ordering::SeqCst) {
+            *self.turn_id.lock().unwrap() += 1;
+            self.assistant_open.store(false, Ordering::SeqCst);
+            *self.step.lock().unwrap() = None;
+            self.send(HarnessEvent::Busy);
         }
         let turn = *self.turn_id.lock().unwrap();
         let first_heard = prompt.map(|prompt| {
@@ -485,6 +494,17 @@ impl GrokState {
                     self.send(HarnessEvent::ToolUpdate { tool_call_id: linked.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string(), output: String::new(), details: linked.get("details").cloned() });
                 }
             }
+            GrokFold::JobEnd { job, .. } => {
+                if self.turn_open.load(Ordering::SeqCst) { for event in crate::jobs::job_end_events(&job, false) { self.send(event); } }
+                else {
+                    self.send(HarnessEvent::JobReports { jobs: vec![job.to_json()] });
+                    self.ended_jobs.lock().unwrap().push(job);
+                }
+            }
+            // Only the first of several opened the turn they are told in.
+            GrokFold::SelfPrompt => for (n, job) in std::mem::take(&mut *self.ended_jobs.lock().unwrap()).iter().enumerate() {
+                for event in crate::jobs::job_end_events(job, n == 0) { self.send(event); }
+            },
             GrokFold::Usage { usage, turn_ended } => {
                 // Any unpriced call makes the session total unpriced from then on, seeded or not.
                 self.unpriced.store(self.unpriced.load(Ordering::SeqCst) || usage.cost.is_none(), Ordering::SeqCst);
@@ -809,7 +829,7 @@ impl Adapter for GrokAdapter {
         let state = Arc::new(GrokState {
             client, events, cwd:cwd.to_path_buf(), store:self.store.clone(), native_id:Mutex::new(resume.unwrap_or_default().into()),
             accepting:AtomicBool::new(false), ready:Notify::new(), ready_done:AtomicBool::new(false), ready_signal:Mutex::new(None), failed:Mutex::new(None), disposed:AtomicBool::new(false), images:AtomicBool::new(false),
-            stopped_turn:Default::default(), prompts:Default::default(), turn_open:AtomicBool::new(false), turn_id:Mutex::new(0), assistant_open:AtomicBool::new(false), step:Mutex::new(None), replay:Mutex::new(Vec::new()), early_requests:Mutex::new(Vec::new()), tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(BTreeSet::new()),
+            stopped_turn:Default::default(), prompts:Default::default(), ended_jobs:Default::default(), turn_open:AtomicBool::new(false), turn_id:Mutex::new(0), assistant_open:AtomicBool::new(false), step:Mutex::new(None), replay:Mutex::new(Vec::new()), early_requests:Mutex::new(Vec::new()), tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(BTreeSet::new()),
             subagents:Mutex::new(GrokSubagentBook::default()), permissions:Mutex::new(HashMap::new()), seen_wire:Mutex::new(BTreeSet::new()),
             options:Mutex::new(HashMap::new()), models:Mutex::new(ModelTable::default()), model:Mutex::new(None), level:Mutex::new(None),
             config:Mutex::new(json!({"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]})), todos:Mutex::new(Vec::new()),
@@ -1154,6 +1174,15 @@ mod live {
     }
     async fn collect(adapter: &GrokAdapter, scene: &Scene, resume: Option<&str>, text: &str) -> Vec<HarnessEvent> {
         collect_with(adapter, scene, resume, text, OpenChat::default()).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_background_command_is_a_job_and_its_end_one_line_that_starts_the_next_turn() {
+        let scene = Scene::new();
+        let chat = scene.open();
+        crate::testing::run_background_job(&chat, true).await;
+        let id = chat.session_id().unwrap();
+        crate::testing::expect_ended_job(&scene.adapter.history(scene.path(), id.trim_start_matches("grok:")), true);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

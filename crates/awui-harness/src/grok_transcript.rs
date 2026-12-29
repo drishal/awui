@@ -1,5 +1,6 @@
 //! Grok's ACP session updates as one fold for `updates.jsonl` and a later live adapter.
 //! This module never spawns a process or opens a credential. Native sessions stay unchanged.
+use crate::jobs::BackgroundJob;
 use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -108,6 +109,10 @@ pub enum GrokFold {
     Notice { text: String, at: i64 },
     Todos { todos: Vec<TodoItem>, at: i64 },
     Subagent(Child),
+    /// A background command ended; Grok then tells the agent in a prompt of its own (`SelfPrompt`).
+    JobEnd { job: BackgroundJob, at: i64 },
+    /// A prompt Grok wrote for the agent and hides from its own transcript.
+    SelfPrompt,
     Ignore,
 }
 
@@ -173,6 +178,7 @@ fn plan_text(update: &Value) -> String {
 pub fn fold_session_update(update: &Value, at: i64) -> GrokFold {
     if !update.is_object() { return GrokFold::Ignore }
     match text(update.get("sessionUpdate")) {
+        "user_message_chunk" if update.pointer("/_meta/hideFromScrollback") == Some(&Value::Bool(true)) => GrokFold::SelfPrompt,
         "user_message_chunk" => { let text = content_text(update.get("content").unwrap_or(&Value::Null)); if text.is_empty() { GrokFold::Ignore } else { GrokFold::User { text, at } } }
         kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
             let delta = content_text(update.get("content").unwrap_or(&Value::Null));
@@ -203,6 +209,10 @@ pub fn fold_session_update(update: &Value, at: i64) -> GrokFold {
             let (output, page) = crate::render_token::split_render_marker(&output);
             let mut details = page.map(|page| json!({"htmlRender":page})).unwrap_or_else(||json!({}));
             if let Some((path,old,new)) = diff { details["diff"] = json!(crate::tool_diff::render_unified_diff(&path,&old,&new)); }
+            let raw = update.get("rawOutput").unwrap_or(&Value::Null);
+            if text(raw.get("type")) == "BackgroundTaskStarted" && !text(raw.get("task_id")).is_empty() {
+                details["backgroundJob"] = crate::jobs::ended_job(text(raw.get("task_id")), "running", text(raw.get("command")), text(update.pointer("/rawInput/description")), None, "").to_json();
+            }
             let detail_opt = details.as_object().filter(|fields| !fields.is_empty()).cloned().map(Value::Object);
             let facts = crate::tool_diff::result_diff_opt(detail_opt.as_ref(),&output).map(|diff|json!({"diff":diff.to_json()}));
             GrokFold::ToolEnd { id, output, is_error:status == "failed", details:detail_opt, facts, at }
@@ -219,6 +229,13 @@ pub fn fold_session_update(update: &Value, at: i64) -> GrokFold {
         "plan" => {
             let todos = plan_todos(update);
             if !todos.is_empty() && todos.iter().all(|todo|!todo.status.is_empty()) { GrokFold::Todos { todos, at } } else { GrokFold::Notice { text:plan_text(update), at } }
+        }
+        "task_completed" => {
+            let task = update.get("task_snapshot").unwrap_or(&Value::Null);
+            let id = text(task.get("task_id"));
+            if id.is_empty() { return GrokFold::Ignore }
+            let killed = task.get("explicitly_killed") == Some(&Value::Bool(true)) || task.get("signal").is_some_and(Value::is_string);
+            GrokFold::JobEnd { job: crate::jobs::ended_job(id, if killed { "killed" } else { "completed" }, text(task.get("command")), text(task.get("description")), task.get("exit_code").and_then(Value::as_i64), text(task.get("output"))), at }
         }
         "subagent_spawned" => subagent(update,ChildPhase::Spawned),
         "subagent_finished" => subagent(update,ChildPhase::Finished),
@@ -349,9 +366,17 @@ pub fn items_from_folds(folds:&[GrokFold]) -> Vec<Value> {
     let mut book = GrokSubagentBook::default();
     let mut render = HashSet::<String>::new();
     let mut n = 0;
+    // The turn before is over, so what a background command's end starts is a turn of its own.
+    let mut turn_over = false;
     let close = |assistant:&mut Option<usize>,items:&mut [Value]| { if let Some(index)=assistant.take() { items[index]["streaming"]=json!(false);} };
     for fold in folds {
         match fold {
+            GrokFold::Usage { turn_ended, .. } => turn_over = *turn_ended,
+            GrokFold::User { .. } | GrokFold::Delta { .. } | GrokFold::ToolStart { .. } => turn_over = false,
+            _ => {}
+        }
+        match fold {
+            GrokFold::JobEnd { job, at } => { close(&mut assistant,&mut items); n+=1; crate::jobs::apply_job_end(&mut items, job, &format!("n{n}"), turn_over, Some(*at)); }
             GrokFold::User {text,at} => { close(&mut assistant,&mut items); n+=1;items.push(json!({"kind":"user","id":format!("u{n}"),"text":text,"at":at})); }
             GrokFold::Delta { thinking,delta,at } => {
                 // A stored answer keeps the times it was written at, not the time it is read.
@@ -388,6 +413,11 @@ pub fn items_from_folds(folds:&[GrokFold]) -> Vec<Value> {
                     if !is_error && matches!(text(items[index].get("category")),"edit" | "write") && let Some(diff)=crate::tool_diff::result_diff_opt(details.as_ref(),&output) {
                         items[index]["diff"]=diff.to_json();items[index]["diffStat"]=json!({"added":diff.added,"removed":diff.removed});
                     }
+                    if let Some(job)=details.as_ref().and_then(|details|details.get("backgroundJob")) {
+                        let mut job=job.clone();
+                        job["startedAt"]=items[index]["at"].clone();
+                        items[index]["jobs"]=json!([job]);
+                    }
                     if render.remove(id) && let Some(page)=crate::render_token::html_render_ref(details.as_ref().unwrap_or(&Value::Null)) { items[index]["htmlRender"]=page; }
                     items[index]["status"]=json!(if is_error{"error"}else{"done"});items[index]["endedAt"]=json!(*at);
                     book.ingest(fold);
@@ -396,7 +426,7 @@ pub fn items_from_folds(folds:&[GrokFold]) -> Vec<Value> {
                 }
             }
             GrokFold::Notice{text,at} => {n+=1;items.push(json!({"kind":"notice","id":format!("n{n}"),"level":"info","text":text,"at":at})); }
-            GrokFold::Usage{..} | GrokFold::Context{..} | GrokFold::Todos{..} | GrokFold::Ignore => {}
+            GrokFold::Usage{..} | GrokFold::Context{..} | GrokFold::Todos{..} | GrokFold::SelfPrompt | GrokFold::Ignore => {}
         }
     }
     for index in open.values().copied().collect::<Vec<_>>() {

@@ -2,8 +2,9 @@
 // updates.jsonl. The two paths share this so a resumed chat and a running one
 // cannot drift. Nothing here spawns a process or touches credentials.
 import path from "node:path";
-import type { ChatItem, TodoItem, ToolItem, ToolResultFacts } from "../../shared/protocol.js";
+import type { BackgroundJob, ChatItem, TodoItem, ToolItem, ToolResultFacts } from "../../shared/protocol.js";
 import { boundText, editShape, isObj, stringifyArgs, toolCategory, toolPaths, toolSummary, type Obj } from "./agent-events.js";
+import { applyJobEnd, endedJob } from "./jobs.js";
 import { ORCH_MCP_SERVER } from "./render-extension.js";
 import { HTML_RENDER_MCP_SERVER, htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
 import { runsFromArgs, runsFromDetails, settleRuns } from "./subagents.js";
@@ -168,6 +169,10 @@ export type GrokFold =
   /** ACP `usage_update`: the harness's own context occupancy, when it sends one. */
   | { type: "context"; used: number; size: number }
   | { type: "notice"; text: string; at: number }
+  /** A background command ended; Grok then tells the agent in a prompt of its own (`self_prompt`). */
+  | { type: "job_end"; job: BackgroundJob; at: number }
+  /** A prompt Grok wrote for the agent and hides from its own transcript. */
+  | { type: "self_prompt"; at: number }
   /** A plan update whose entries carry statuses: the whole list, as the status stack draws it. */
   | { type: "todos"; todos: TodoItem[]; at: number }
   /**
@@ -220,6 +225,7 @@ export function foldSessionUpdate(update: unknown, at: number): GrokFold {
   if (!isObj(update) || typeof update.sessionUpdate !== "string") return { type: "ignore" };
   const kind = update.sessionUpdate;
   if (kind === "user_message_chunk") {
+    if (isObj(update._meta) && update._meta.hideFromScrollback === true) return { type: "self_prompt", at };
     const text = contentText(update.content);
     return text ? { type: "user", text, at } : { type: "ignore" };
   }
@@ -248,6 +254,9 @@ export function foldSessionUpdate(update: unknown, at: number): GrokFold {
       // The diff a content block carried, as the facts the fold reads; `details` stays for the rest.
       const diff = Object.keys(details).length > 0 ? resultDiff(details, marked.text) : null;
       const facts: ToolResultFacts = diff ? { diff } : {};
+      const raw = isObj(update.rawOutput) ? update.rawOutput : {};
+      const input = isObj(update.rawInput) ? update.rawInput : {};
+      if (raw.type === "BackgroundTaskStarted" && typeof raw.task_id === "string" && raw.task_id) facts.jobs = [endedJob(raw.task_id, "running", { label: String(raw.command ?? ""), title: String(input.description ?? "") })];
       return { type: "tool_end", toolCallId, output: marked.text, isError: status === "failed", ...(Object.keys(details).length > 0 ? { details } : {}), ...(Object.keys(facts).length > 0 ? { facts } : {}), at };
     }
     // Progress frames add locations and args and often no text; skip the empty ones.
@@ -285,13 +294,19 @@ export function foldSessionUpdate(update: unknown, at: number): GrokFold {
     // A build that does send it is the occupancy to trust, size included.
     return size > 0 ? { type: "context", used, size } : { type: "ignore" };
   }
+  if (kind === "task_completed") {
+    const task = isObj(update.task_snapshot) ? update.task_snapshot : {};
+    if (typeof task.task_id !== "string" || !task.task_id) return { type: "ignore" };
+    const state = task.explicitly_killed === true || typeof task.signal === "string" ? "killed" : "completed";
+    return { type: "job_end", job: endedJob(task.task_id, state, { label: String(task.command ?? ""), title: String(task.description ?? ""), exitCode: task.exit_code, output: String(task.output ?? "") }), at };
+  }
   if (kind === "subagent_spawned" || kind === "subagent_finished") return subagentFold(update, kind);
   if (kind === "plan") {
     // An entry with a status makes the whole list a todo card; without them the plan is a line of words.
     const todos = planTodos(update);
     return todos.length > 0 && todos.every((t) => t.status) ? { type: "todos", todos, at } : { type: "notice", text: planText(update), at };
   }
-  // hook_execution, background shell tasks, recaps, setup: noise, not conversation.
+  // hook_execution, a background task's start (its call says it), recaps, setup: noise, not conversation.
   return { type: "ignore" };
 }
 
@@ -616,6 +631,8 @@ export function itemsFromFolds(folds: GrokFold[]): ChatItem[] {
   let n = 0;
   /** When the open answer last grew: a stored answer keeps the times it was written at, not the time it is read. */
   let answeredAt = 0;
+  /** The turn before is over, so what a background command's end starts is a turn of its own. */
+  let turnOver = false;
   const closeAssistant = () => {
     if (assistant?.streaming) {
       assistant.streaming = false;
@@ -624,7 +641,12 @@ export function itemsFromFolds(folds: GrokFold[]): ChatItem[] {
     assistant = null;
   };
   for (const fold of folds) {
-    if (fold.type === "user") {
+    if (fold.type === "usage") turnOver = fold.turnEnded === true;
+    else if (fold.type === "user" || fold.type === "delta" || fold.type === "tool_start") turnOver = false;
+    if (fold.type === "job_end") {
+      closeAssistant();
+      applyJobEnd(items, fold.job, `n${++n}`, turnOver, fold.at);
+    } else if (fold.type === "user") {
       closeAssistant();
       items.push({ kind: "user", id: `u${++n}`, text: fold.text, at: fold.at });
     } else if (fold.type === "delta") {
@@ -679,6 +701,7 @@ export function itemsFromFolds(folds: GrokFold[]): ChatItem[] {
       item.truncated = bounded.truncated;
       item.status = fold.isError ? "error" : "done";
       item.endedAt = fold.at;
+      if (fold.facts?.jobs) item.jobs = fold.facts.jobs.map((job) => ({ ...job, ...(item.at !== undefined ? { startedAt: item.at } : {}) }));
       // A background child keeps running after this result. An inline one that
       // is still open failed with the call (its own finish never arrived).
       subagents.ingest(fold);

@@ -9,6 +9,7 @@ import { toSeed } from "../../src/server/harness/handoff.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
+import { expectEndedJob, jobNotice } from "../helpers/background-job.js";
 
 const script = path.join(import.meta.dirname, "..", "fixtures", "fake-codex.mjs");
 chmodSync(script, 0o755);
@@ -599,6 +600,14 @@ describe("the codex adapter (scripted app-server)", () => {
     const sent = calls("turn/start")[0]?.params as { input: Array<{ type: string; url?: string }> };
     expect(sent.input).toEqual([{ type: "image", url: "data:image/png;base64,aGk=" }, { type: "text", text: "look at this", text_elements: [] }]);
     expect(chat.snapshot().items[0]).toMatchObject({ kind: "user", text: "look at this", imageCount: 1 });
+  });
+
+  it("shows a command left running after its turn as a job, and one line when it ends", async () => {
+    const { chat } = await openChat();
+    await chat.send("background please", "normal");
+    await until(() => chat.snapshot().items.some((i) => i.kind === "tool" && i.jobs?.[0]?.status === "running" && i.jobs[0].startedAt !== undefined));
+    await until(() => chat.status === "idle" && jobNotice(chat.snapshot().items) !== undefined);
+    expectEndedJob(chat.snapshot().items, false);
   });
 });
 

@@ -18,6 +18,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   asHarnessId,
+  type BackgroundJob,
   type ChatConfig,
   type ChatItem,
   type ContextUsage,
@@ -34,9 +35,11 @@ import {
   type ToolResultFacts,
 } from "../../shared/protocol.js";
 import { historyToItems, isObj, toolSummary, type Obj } from "./agent-events.js";
+import { jobEndEvents } from "./jobs.js";
 import { isAgentTool } from "./subagents.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import {
+  backgroundEnd,
   primaryAgents,
   childSession,
   contextWindow,
@@ -164,6 +167,8 @@ class OpenCodeChat implements LiveChat {
   private readonly withdrawn = new Set<string>();
   /** Prompts OpenCode holds for later, by inbox id. */
   private readonly inbox = new Map<string, { text: string; delivery: string; images: number }>();
+  /** Messages OpenCode queued for the agent itself, by inbox id: a background job's end, or null for its other notes. */
+  private readonly ownNotes = new Map<string, BackgroundJob | null>();
   private readonly tools = new Map<string, string>();
   private readonly delegations = new Map<string, Delegation>();
   private readonly children = new Map<string, Child>();
@@ -344,13 +349,24 @@ class OpenCodeChat implements LiveChat {
     // Agent choice alone is never translated to permissionMode or a model-policy rewrite.
       case "session.inbox.enqueued": {
         const item = isObj(d.item) ? d.item : {};
-        if (item.type !== "user") return;
         const payload = isObj(item.payload) ? item.payload : {};
+        if (item.type === "synthetic") this.ownNotes.set(str(d.inboxID), backgroundEnd(payload));
+        if (item.type !== "user") return;
         this.inbox.set(str(d.inboxID), { text: str(payload.text), delivery: str(item.delivery), images: Array.isArray(payload.files) ? payload.files.length : 0 });
         if (this.running) this.emitQueue();
         return;
       }
       case "session.inbox.delivered": {
+        const note = this.ownNotes.get(str(d.inboxID));
+        if (note !== undefined) {
+          // OpenCode told the agent something itself; with no run going, that started one.
+          this.ownNotes.delete(str(d.inboxID));
+          const wakes = !this.running;
+          this.running = true;
+          if (wakes) this.emit({ type: "busy" });
+          if (note) for (const event of jobEndEvents(note, wakes)) this.emit(event);
+          return;
+        }
         const item = this.inbox.get(str(d.inboxID));
         if (!item) return;
         this.inbox.delete(str(d.inboxID));

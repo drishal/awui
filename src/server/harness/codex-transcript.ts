@@ -8,6 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { boundText, editShape, handoffRecordParts, isObj, toolCategory, toolPaths, toolSummary, type Obj } from "./agent-events.js";
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
+import { endedJob, jobEndLine } from "./jobs.js";
 import { codexExecShape, codexExecSource } from "./codex-exec.js";
 import { argsDiff, resultDiff } from "./tool-diff.js";
 import type { ChatItem, ToolItem } from "../../shared/protocol.js";
@@ -152,6 +153,7 @@ export function rolloutItems(lines: Obj[]): Obj[] {
   const items: Obj[] = [];
   const byCall = new Map<string, Obj>();
   let model = "";
+  const over = new Set<string>();
   for (const line of lines) {
     const payload = isObj(line.payload) ? line.payload : null;
     if (!payload) continue;
@@ -171,6 +173,18 @@ export function rolloutItems(lines: Obj[]): Obj[] {
         case "turn_aborted": {
           const reason = str(payload.reason);
           items.push({ type: "notice", level: "warning", text: reason ? `Run stopped (${reason})` : "Run stopped" });
+          break;
+        }
+        case "task_complete":
+          over.add(str(payload.turn_id));
+          break;
+        case "item_completed": {
+          // A command its turn left running ends in a record of its own, after that turn's.
+          const item = isObj(payload.item) ? payload.item : {};
+          if (item.type !== "CommandExecution" || !over.has(str(payload.turn_id))) break;
+          const command = Array.isArray(item.command) ? str(item.command.at(-1)) : str(item.command);
+          const job = endedJob(str(item.id), str(item.status), { label: command, exitCode: item.exit_code });
+          items.push({ type: "notice", level: "info", title: "Background task", text: jobEndLine(job), at: num(payload.completed_at_ms) });
           break;
         }
         case "mcp_tool_call_end": {
@@ -429,7 +443,7 @@ export function itemsToChatItems(items: Obj[]): ChatItem[] {
         out.push({ kind: "notice", id: `hn${n++}`, level: "info", text: "Earlier conversation was compacted", ...stamp });
         break;
       case "notice":
-        out.push({ kind: "notice", id: `hn${n++}`, level: item.level === "error" ? "error" : "warning", text: str(item.text) });
+        out.push({ kind: "notice", id: `hn${n++}`, level: item.level === "error" || item.level === "info" ? item.level : "warning", text: str(item.text), ...(item.title ? { title: str(item.title) } : {}), ...(num(item.at) ? { at: num(item.at) } : {}) });
         break;
       case "toolCall": {
         // Rollout-only: a function or custom tool the app-server names differently

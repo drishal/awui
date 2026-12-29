@@ -1174,6 +1174,8 @@ fn start_events(shared:Arc<ChatState>) {
     }
     std::thread::spawn(move || {
         let mut seen: Option<(String,u16)> = None;
+        // Messages OpenCode queued for the agent itself, by inbox id: a background job's end, or None for its other notes.
+        let mut own_notes = std::collections::HashMap::<String, Option<crate::jobs::BackgroundJob>>::new();
         loop {
             if shared.disposed.load(std::sync::atomic::Ordering::Relaxed) { return }
             let Some(conn)=shared.server.watched(std::path::Path::new(&shared.cwd)) else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
@@ -1204,11 +1206,19 @@ fn start_events(shared:Arc<ChatState>) {
                 let now=chrono_now();
                 if kind=="session.inbox.enqueued" || kind=="session.inbox.delivered" {
                     let Some(id) = data.get("inboxID").and_then(Value::as_str) else { continue };
+                    if kind == "session.inbox.delivered" && let Some(note) = own_notes.remove(id) {
+                        // OpenCode told the agent something itself; with no run going, that started one.
+                        let wakes = !shared.turn_open.swap(true, std::sync::atomic::Ordering::SeqCst);
+                        if wakes { let _ = shared.events.send(HarnessEvent::Busy); }
+                        for event in note.iter().flat_map(|job| crate::jobs::job_end_events(job, wakes)) { let _ = shared.events.send(event); }
+                        continue;
+                    }
                     let mut inbox = shared.inbox.lock().unwrap_or_else(|error|error.into_inner());
                     let delivered = if kind == "session.inbox.delivered" {
                         inbox.iter().position(|(known, ..)| known == id).map(|at| inbox.remove(at))
                     } else {
                         let item = &data["item"];
+                        if item["type"] == "synthetic" { own_notes.insert(id.to_string(), messages::background_end(&item["payload"])); }
                         if item["type"] != "user" { continue }
                         if !inbox.iter().any(|(known, ..)| known == id) {
                             let text = item["payload"]["text"].as_str().unwrap_or_default();
@@ -1582,6 +1592,15 @@ mod tests {
     }
     fn answered(chat:&crate::chats::Chat,text:&str)->bool { chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some(text)) }
     fn done_with(chat:&crate::chats::Chat,text:&str)->bool { chat.status()==crate::chats::Status::Idle && answered(chat,text) }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_background_command_is_a_job_and_its_end_one_line_that_starts_the_next_turn() {
+        let scene = Scene::new("opencode-background");
+        let chat = scene.chat(None);
+        crate::testing::run_background_job(&chat, true).await;
+        let id = chat.session_id().unwrap();
+        crate::testing::expect_ended_job(&scene.adapter.history(scene.path(), id.trim_start_matches("opencode:")), true);
+    }
 
     #[tokio::test]
     async fn last_lease_stops_owned_server_and_sibling_keeps_it() {

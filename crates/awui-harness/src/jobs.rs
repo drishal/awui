@@ -1,15 +1,20 @@
 // Background jobs: commands and tasks an agent leaves running while it carries on,
 // normalized from each harness's own shapes into one row (`src/server/harness/jobs.ts`).
 //
-// Three harnesses say this three different ways. omp puts `details.async` on a
+// Every harness says this its own way. omp puts `details.async` on a
 // backgrounded bash and streams `details.jobs[]` from its `wait`; Claude Code answers
 // with a task id and later a notification; the bg_task extension returns the task whole.
+// OpenCode's shell, Hermes's terminal, and DeepSeek Harness's bash name the job in their own
+// answers; Grok and Codex say it outside the result, so their adapters state it as
+// `details.backgroundJob`. Those five read their own end record into an `ended_job`, which
+// every client then shows as one line (`job_end_line`).
 // This module is the one place those shapes become a row, so a client never learns a
 // harness's vocabulary.
 //
 // Everything is bounded: a label, a title, a tail of output, and a widget cut to a few
 // blocks of a few items. Bounds count UTF-16 units, as the reference does.
 
+use crate::types::HarnessEvent;
 use serde_json::{Value, json};
 
 const LABEL_CHARS: usize = 300;
@@ -354,6 +359,15 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
         }
     }
     if let Some(job) = watched_job(args, output) { return Some(vec![job]); }
+    if let Some(stated) = details.get("backgroundJob") { return Some(vec![job_from_json(stated)]); }
+    // OpenCode's shell, Hermes's terminal, and DSH's bash: asked for, or moved there after a timeout.
+    let shell = if text(details.get("status")) == "running" { text(details.get("shellID")) } else { String::new() };
+    let session = text(details.get("session_id"));
+    let moved = if !shell.is_empty() { shell }
+        else if session.strip_prefix("proc_").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')) { session }
+        else if name == "bash" { dsh_background(output).unwrap_or_default() }
+        else { String::new() };
+    if !moved.is_empty() { return Some(vec![ended_job(&moved, "running", &text(args.get("command")), &text(args.get("description")), None, "")]); }
     let surface = surface_of(name, args);
     // omp's `wait` and `bg_status` stream the list they were asked about.
     if matches!(surface, Some("wait") | Some("list"))
@@ -499,6 +513,77 @@ fn watched_job(args: &Value, output: &str) -> Option<BackgroundJob> {
     })
 }
 
+/// The job in DeepSeek Harness's answer to a backgrounded bash, or to one it moved there after its timeout.
+fn dsh_background(output: &str) -> Option<String> {
+    let said = output.trim_end();
+    let said = said.strip_suffix(']').unwrap_or(said);
+    let id = said.strip_prefix("started background job ").or_else(|| said.rsplit_once("; moved to background job ").map(|(_, id)| id))?;
+    (!id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))).then(|| id.to_string())
+}
+
+/// How a harness says a job stands, bounded. A command that ran to its end but exited badly failed,
+/// whatever the harness calls it.
+pub fn ended_job(id: &str, state: &str, label: &str, title: &str, exit_code: Option<i64>, output: &str) -> BackgroundJob {
+    let said = status_of(state);
+    BackgroundJob {
+        id: id.to_string(),
+        kind: "shell",
+        status: if said == "done" && exit_code.is_some_and(|code| code != 0) { "failed" } else { said },
+        label: one_line(if label.is_empty() { id } else { label }, LABEL_CHARS),
+        title: (!title.trim().is_empty()).then(|| one_line(title, TITLE_CHARS)),
+        output: (!output.trim().is_empty()).then(|| tail(output.trim())),
+        started_at: None,
+        ended_at: None,
+        exit_code,
+        widget: None,
+        duration_ms: None,
+    }
+}
+
+/// A job's end as the one line the chat shows for it, in the words Claude Code uses for its own.
+pub fn job_end_line(job: &BackgroundJob) -> String {
+    let how = match job.status { "done" => "completed", "failed" => "failed", "stopped" => "was stopped", _ => "is still running" };
+    let what = if job.kind == "task" { "agent" } else { "command" };
+    let exit = job.exit_code.map(|code| format!(" (exit code {code})")).unwrap_or_default();
+    format!("Background {what} \"{}\" {how}{exit}", cut(job.title.as_deref().unwrap_or(&job.label), WORD_CHARS))
+}
+
+/// The same end as the history fold's message for it: the line, and the report for the call that started the job.
+pub fn job_end_message(job: &BackgroundJob, wakes: bool) -> Value {
+    let mut message = json!({"role":"custom","customType":"background-task","display":true,"content":job_end_line(job),"details":{"jobs":[job.to_json()]}});
+    if wakes { message["wakes"] = json!(true); }
+    message
+}
+
+/// The end reported to a transcript an adapter builds itself: the line, and the calls that hold the job.
+pub fn apply_job_end(items: &mut Vec<Value>, job: &BackgroundJob, id: &str, wakes: bool, at: Option<i64>) {
+    for item in items.iter_mut() {
+        let Some(rows) = item.get("jobs").and_then(Value::as_array) else { continue };
+        let known: Vec<_> = rows.iter().map(job_from_json).collect();
+        if let Some(next) = apply_job_reports(&known, std::slice::from_ref(job), at) { item["jobs"] = next.iter().map(BackgroundJob::to_json).collect(); }
+    }
+    let mut row = json!({"kind":"notice","id":id,"level":"info","title":"Background task","text":job_end_line(job)});
+    if wakes { row["wakes"] = json!(true); }
+    if let Some(at) = at { row["at"] = json!(at); }
+    items.push(row);
+}
+
+/// The end reported live. `wakes` when it began a run, which the adapter has already said is busy.
+pub fn job_end_events(job: &BackgroundJob, wakes: bool) -> [HarnessEvent; 2] {
+    [HarnessEvent::JobReports { jobs: vec![job.to_json()] }, HarnessEvent::TaskNotice { text: job_end_line(job), wakes }]
+}
+
+/// A Claude Code task's state (a `task_notification` or `task_updated` frame, or its file's record), as a report.
+/// Its usual summary is a sentence about the end, which the notice shows whole: the exit code is read from it,
+/// and the job keeps its own name.
+pub fn claude_task_report(id: &str, state: &str, summary: &str) -> BackgroundJob {
+    let said = summary.trim();
+    let ended = ["Background command \"", "Agent \"", "Monitor \""].iter().any(|start| said.starts_with(start));
+    let exit = said.rsplit_once("exit code ").and_then(|(_, code)| code.trim_end_matches(')').parse().ok()).filter(|_| ended);
+    // The state is Claude Code's own word: an exit code never changes it.
+    BackgroundJob { exit_code: exit, ..ended_job(id, state, "", if ended { "" } else { said }, None, "") }
+}
+
 /// Whether an answer opens with these words, in any case and after any blank lines.
 fn starts_with_words(text: &str, words: &str) -> bool {
     text.trim_start().get(..words.len()).is_some_and(|head| head.eq_ignore_ascii_case(words))
@@ -533,12 +618,7 @@ pub fn job_reports(custom_type: Option<&str>, content: &str, details: Option<&Va
             .collect(),
         Some("background-task") => rows()
             .filter(|row| !text(row.get("id")).is_empty())
-            .map(|row| BackgroundJob {
-                kind: "shell",
-                label: one_line(&[text(row.get("label")), text(row.get("id"))].into_iter().find(|label| !label.is_empty()).unwrap_or_default(), LABEL_CHARS),
-                title: row.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).map(|title| one_line(title, TITLE_CHARS)),
-                ..job_from_json(row)
-            })
+            .map(|row| ended_job(&text(row.get("id")), &text(row.get("status")), &text(row.get("label")), &text(row.get("title")), row.get("exitCode").and_then(Value::as_i64), &text(row.get("output"))))
             .collect(),
         _ => Vec::new(),
     }

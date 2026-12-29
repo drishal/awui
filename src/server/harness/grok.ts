@@ -11,6 +11,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   asHarnessId,
+  type BackgroundJob,
   type ChatConfig,
   type ChatItem,
   type ConfigPatch,
@@ -28,6 +29,7 @@ import { embeddedVersion } from "../embedded.js";
 import { AcpClient, killAcpChildren, liveAcpChildren } from "./acp-client.js";
 import { boundText, isObj, type Obj } from "./agent-events.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
+import { jobEndEvents } from "./jobs.js";
 import { nodeForMcpServers, orchestrateMcpServer, ORCH_MCP_SERVER, renderHtmlMcpServer } from "./render-extension.js";
 import { HTML_RENDER_MCP_SERVER } from "./render-token.js";
 import {
@@ -237,6 +239,10 @@ class GrokLiveChat implements LiveChat {
   /** The finished turn's tokens, for the empty assistant_end that closes it. */
   private turnStep: StepUsage | null = null;
   private turnOpen = false;
+  /** Ends a turn Grok started itself, which has no prompt request to answer for it. */
+  private ownTurnDone: (() => void) | null = null;
+  /** Background commands that ended while idle: shown when the turn they start does. */
+  private readonly endedJobs: BackgroundJob[] = [];
   private promptRpc: Promise<unknown> | null = null;
   private assistantOpen = false;
   private readonly openTools = new Set<string>();
@@ -411,6 +417,21 @@ class GrokLiveChat implements LiveChat {
         if (linked) this.emit({ type: "tool_update", toolCallId: linked.toolCallId, output: "", keepOutput: true, details: linked.details });
         return;
       }
+      case "job_end":
+        if (this.turnOpen) for (const event of jobEndEvents(fold.job, false)) this.emit(event);
+        else {
+          this.emit({ type: "job_reports", jobs: [fold.job] });
+          this.endedJobs.push(fold.job);
+        }
+        return;
+      case "self_prompt":
+        if (!this.turnOpen) {
+          this.turnOpen = true;
+          this.promptRpc = new Promise<void>((done) => (this.ownTurnDone = done));
+          this.emit({ type: "busy" });
+        }
+        this.showEndedJobs(true);
+        return;
       case "usage":
         this.lastTurn = fold.usage;
         this.turnStep = fold.usage.step;
@@ -432,6 +453,11 @@ class GrokLiveChat implements LiveChat {
       default:
         return;
     }
+  }
+
+  /** The commands that ended while idle; `wakes` when their end is what began the turn that is starting. */
+  private showEndedJobs(wakes: boolean): void {
+    this.endedJobs.splice(0).forEach((job, n) => jobEndEvents(job, wakes && n === 0).forEach((event) => this.emit(event)));
   }
 
   // ---- permissions --------------------------------------------------------------
@@ -558,6 +584,8 @@ class GrokLiveChat implements LiveChat {
   /** The prompt RPC's result: one settled per turn, whichever path gets here first. */
   private completeTurn(): void {
     this.promptRpc = null;
+    this.ownTurnDone?.();
+    this.ownTurnDone = null;
     if (!this.turnOpen) return;
     this.turnOpen = false;
     const step = this.turnStep;

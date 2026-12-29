@@ -4,8 +4,9 @@
 // file; the same parser feeds the sidebar and usage across chats. Nothing
 // here spawns a process or touches credentials.
 import { zstdDecompressSync } from "node:zlib";
-import type { ChatItem, ToolItem, ToolDiff } from "../../shared/protocol.js";
+import type { BackgroundJob, ChatItem, ToolItem, ToolDiff } from "../../shared/protocol.js";
 import { boundText, commandOutputEvents, editShape, isObj, stringifyArgs, toolCategory, toolPaths, toolSummary, type Obj } from "./agent-events.js";
+import { applyJobEnd, endedJob, jobsFromCall } from "./jobs.js";
 import { htmlRenderRef, splitRenderMarker } from "./render-token.js";
 import { lineDiff } from "./tool-diff.js";
 import { parseUnified } from "../../shared/unified-diff.js";
@@ -293,6 +294,12 @@ function saidByPerson(event: DshEvent): boolean {
   return typeof kind !== "string" || kind === "user";
 }
 
+/** What DeepSeek Harness writes for the agent when a background job ends (its tool-jobs plugin), as the job's end; null for any other text. */
+export function dshJobEnd(text: string): BackgroundJob | null {
+  const said = /^background job ([\w-]+) \(\w+: ([\s\S]*?)\) finished \[status: (\w+)(?:, exit code: (-?\d+))?[^\]]*\]\.?(?: Output:\n([\s\S]*))?/.exec(text);
+  return said ? endedJob(said[1] as string, said[3] as string, { label: said[2] ?? "", exitCode: said[4] === undefined ? undefined : Number(said[4]), output: said[5] ?? "" }) : null;
+}
+
 /** The first human prompt, for a session that has no title yet. */
 export function firstPrompt(events: DshEvent[]): string | null {
   for (const event of events) {
@@ -440,7 +447,7 @@ function makeTool(id: string, name: string, rawArgs: unknown, at: number | undef
 }
 
 /** A tool result's text, its diff (history only), and a render page's reference. */
-function applyResult(item: ToolItem, event: DshEvent): void {
+function applyResult(item: ToolItem, args: unknown, event: DshEvent): void {
   const data = isObj(event.data) ? event.data : {};
   const message = isObj(data.message) ? data.message : {};
   const meta = isObj(data.meta) ? data.meta : {};
@@ -456,6 +463,8 @@ function applyResult(item: ToolItem, event: DshEvent): void {
     if (diff) Object.assign(item, editShape(diff, null));
     const render = marked.details ? htmlRenderRef(marked.details) : undefined;
     if (render) item.htmlRender = render;
+    const jobs = jobsFromCall(item.name, args, undefined, bounded.text);
+    if (jobs) item.jobs = jobs.map((job) => ({ ...job, ...(item.at !== undefined ? { startedAt: item.at } : {}) }));
   }
 }
 
@@ -472,9 +481,19 @@ export function itemsFromEvents(events: DshEvent[]): ChatItem[] {
   const calls = new Map<string, { name: string; args: unknown; at: number | undefined }>();
   const seen = new Set<string>();
   let n = 0;
+  let turnSpoke = false;
   for (const event of events) {
+    if (event.type === "turn/start" || event.type === "turn/end") turnSpoke = false;
+    else if (event.type === "assistant/message") turnSpoke = true;
     if (event.type === "user/message") {
+      if (isObj(event.data) && isObj(event.data.source) && event.data.source.kind === "tool-jobs") {
+        const job = dshJobEnd(textOfContent(event.data.content));
+        // Read before the turn's first answer, it is what the turn was started for.
+        if (job) applyJobEnd(items, job, `n${++n}`, !turnSpoke, timeOf(event));
+        continue;
+      }
       if (!isObj(event.data) || !saidByPerson(event)) continue;
+      turnSpoke = true;
       const text = textOfContent(event.data.content);
       const imageCount = imageCountOf(event.data.content);
       if (!text && imageCount === 0) continue;
@@ -565,7 +584,7 @@ export function itemsFromEvents(events: DshEvent[]): ChatItem[] {
       if (item?.kind === "tool" && item.status !== "running") continue;
       const manifest = calls.get(callId);
       if (item?.kind === "tool") {
-        applyResult(item, event);
+        applyResult(item, manifest?.args, event);
         open.delete(callId);
         continue;
       }
@@ -579,7 +598,7 @@ export function itemsFromEvents(events: DshEvent[]): ChatItem[] {
         continue;
       }
       const tool = makeTool(callId, manifest.name, manifest.args, timeOf(event));
-      applyResult(tool, event);
+      applyResult(tool, manifest.args, event);
       rows.set(callId, items.length);
       items.push(tool);
       open.delete(callId);

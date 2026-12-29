@@ -22,6 +22,9 @@
 //     type "text"|"thinking"  one provider delta (text)
 //     type "end"              outcome "message" (the committed assistant message follows),
 //                             "attempt" (a failed try DSH recorded and may retry), or "abandoned"
+//     type "status"           the agent went "running" or "idle" (ACP says neither for a turn
+//                             DSH started itself, with no prompt request to answer)
+//     type "job"              a background job ended: the text DSH wrote for the agent
 //
 // The initialize response gains `agentCapabilities._meta["acp-flow"]`, so a
 // client knows from the handshake that the committed chunks it will also get
@@ -41,6 +44,8 @@ export const FLOW_METHOD = "_acp-flow/assistant_stream";
 /** The initialize response's capability marker, under agentCapabilities._meta. */
 export const FLOW_META = "acp-flow";
 const FLOW_VERSION = 1;
+/** A job's end carries what it printed; the client shows only a tail of it. */
+const MAX_JOB_TEXT = 64 * 1024;
 
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -90,6 +95,8 @@ export function flow(ctx, config, bridge, io) {
       const sessions = new Set();
       /** The client's requests the bridge has not answered yet, by id: method and the session they name. */
       const asked = new Map();
+      /** The agents that spoke on this connection, by session: how a turn with no prompt is stopped. */
+      const agents = new Map();
       const write = (message) => {
         io.output.write(`${JSON.stringify(message)}\n`);
       };
@@ -137,6 +144,11 @@ export function flow(ctx, config, bridge, io) {
               return;
             }
             noteIncoming(message);
+            // The bridge cancels only the prompt it is answering; a turn DSH started itself has none.
+            if (message?.method === "session/cancel") {
+              const id = message.params?.sessionId;
+              if (![...asked.values()].some((request) => request.method === "session/prompt" && request.sessionId === id)) agents.get(id)?.cancel?.({ kind: "user" });
+            }
             controller.enqueue(message);
           });
           lines.on("close", () => {
@@ -163,8 +175,20 @@ export function flow(ctx, config, bridge, io) {
         const agent = payload?.agent ?? this;
         const sessionId = agent?.session?.id;
         if (typeof sessionId !== "string" || !sessions.has(sessionId)) return;
+        agents.set(sessionId, agent);
         const frame = slimFrame(payload?.frame);
         if (frame) write({ jsonrpc: "2.0", method: FLOW_METHOD, params: { sessionId, ...frame } });
+      });
+      child.on("agent/status", function (payload) {
+        const sessionId = (payload?.agent ?? this)?.session?.id;
+        if (typeof sessionId === "string" && sessions.has(sessionId)) write({ jsonrpc: "2.0", method: FLOW_METHOD, params: { sessionId, type: "status", status: payload.status } });
+      });
+      child.on("session/event", (session, event) => {
+        const sessionId = session?.header?.id;
+        if (event?.type !== "user/message" || event.data?.source?.kind !== "tool-jobs" || !sessions.has(sessionId)) return;
+        const content = Array.isArray(event.data.content) ? event.data.content : [];
+        const text = content.map((block) => (typeof block?.text === "string" ? block.text : "")).join("\n");
+        write({ jsonrpc: "2.0", method: FLOW_METHOD, params: { sessionId, type: "job", text: text.slice(0, MAX_JOB_TEXT) } });
       });
 
       bridge.apply(child, { ...config, stream: { readable, writable } });

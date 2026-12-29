@@ -20,6 +20,8 @@ const TURN_BOUND: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_LOG: u64 = 32 * 1024 * 1024;
 const HEAD: u64 = 128 * 1024;
 const FLOW_METHOD: &str = "_acp-flow/assistant_stream";
+/// How long a committed message waits for the live frames that say the same.
+const COMMIT_SETTLE: Duration = Duration::from_millis(120);
 
 /// DSH's log paths retain opaque ids, but accept only safe native path segments.
 pub fn session_dir(agent: &Path, cwd: &Path, id: &str) -> PathBuf {
@@ -353,7 +355,13 @@ struct DshState {
     config: Mutex<Value>, models: Mutex<ModelCatalog>, images: AtomicBool,
     tools: Mutex<HashMap<String, (String, Value)>>, kinds: Mutex<HashMap<String, String>>, open_tools: Mutex<HashSet<String>>,
     permissions: Mutex<HashMap<String, Permission>>, context: Mutex<Option<(f64, f64)>>,
-    flow: AtomicBool, assistant_open: AtomicBool, streamed: Mutex<Streamed>, committed: Mutex<Option<Streamed>>, commit_at: Mutex<Option<Instant>>,
+    flow: AtomicBool, assistant_open: AtomicBool, streamed: Mutex<Streamed>, committed: Mutex<Option<Streamed>>, commit_at: Mutex<Option<Instant>>, commit_wake: tokio::sync::Notify,
+    /// The open turn is one DSH started itself, which has no prompt request to answer for it.
+    own_turn: AtomicBool,
+    /// Such a turn has begun and has not said what for.
+    woke: AtomicBool,
+    /// Such a turn went idle: it closes once the last committed message is in.
+    own_idle: AtomicBool,
     turn_open: AtomicBool, turn_error: Mutex<Option<String>>, usage_cache: Mutex<Option<UsageCache>>,
     resume_capable: AtomicBool,
 }
@@ -393,7 +401,7 @@ impl DshState {
         let mut held = self.committed.lock().unwrap();
         let committed = held.get_or_insert_with(Streamed::default);
         match field { DeltaField::Text => committed.text.push_str(&delta), DeltaField::Thinking => committed.thinking.push_str(&delta) }
-        *self.commit_at.lock().unwrap() = Some(Instant::now() + Duration::from_millis(120));
+        self.commit_soon();
     }
     fn settle_committed(&self) {
         let Some(committed) = self.committed.lock().unwrap().take() else { return };
@@ -412,12 +420,42 @@ impl DshState {
             self.close_assistant();
         }
     }
+    /// DSH began a turn nobody asked for here: a background job ended, or a subagent reported.
+    fn begin_own_turn(&self) {
+        self.own_idle.store(false, Ordering::SeqCst);
+        if self.turn_open.swap(true, Ordering::SeqCst) { return }
+        self.own_turn.store(true, Ordering::SeqCst);
+        self.woke.store(true, Ordering::SeqCst);
+        self.send(HarnessEvent::Busy);
+    }
+    /// Frames are folded on the reader's thread, so the loop that keeps this wait has to be told of it.
+    fn commit_soon(&self) {
+        *self.commit_at.lock().unwrap() = Some(Instant::now() + COMMIT_SETTLE);
+        self.commit_wake.notify_one();
+    }
+    /// The wait after a committed message, or after a turn of DSH's own went idle, is over.
+    fn commit_due(&self) {
+        *self.commit_at.lock().unwrap() = None;
+        self.settle_committed();
+        if self.own_idle.swap(false, Ordering::SeqCst) && self.own_turn.load(Ordering::SeqCst) { self.complete_turn(); }
+    }
     fn on_flow(&self, flow: &Value) {
         if !self.flow.load(Ordering::SeqCst) { return }
         let session = self.native_id.lock().unwrap().clone();
         if flow.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != session) { return }
         match flow.get("type").and_then(Value::as_str).unwrap_or("") {
-            "start" => self.settle_committed(),
+            "status" if flow["status"] == "running" => self.begin_own_turn(),
+            // The bridge writes the last message just after this, so the turn closes once that is in.
+            "status" => if self.own_turn.load(Ordering::SeqCst) {
+                self.own_idle.store(true, Ordering::SeqCst);
+                self.commit_soon();
+            },
+            "job" => {
+                self.begin_own_turn();
+                let woke = self.woke.swap(false, Ordering::SeqCst);
+                if let Some(job) = dsh_transcript::job_end(flow["text"].as_str().unwrap_or("")) { for event in crate::jobs::job_end_events(&job, woke) { self.send(event); } }
+            }
+            "start" => { self.begin_own_turn(); self.settle_committed(); }
             "text" => self.delta(DeltaField::Text, flow.get("text").and_then(Value::as_str).unwrap_or("").to_string()),
             "thinking" => self.delta(DeltaField::Thinking, flow.get("text").and_then(Value::as_str).unwrap_or("").to_string()),
             "end" if flow.get("outcome").and_then(Value::as_str) != Some("message") => {
@@ -465,6 +503,8 @@ impl DshState {
         }
     }
     fn complete_turn(&self) {
+        self.own_turn.store(false, Ordering::SeqCst);
+        self.woke.store(false, Ordering::SeqCst);
         if !self.turn_open.swap(false, Ordering::SeqCst) { return }
         for id in self.open_tools.lock().unwrap().drain().collect::<Vec<_>>() { self.finish_tool(&id, String::new(), true); }
         self.settle_committed();
@@ -567,6 +607,7 @@ impl LiveChat for DshChat {
                 }
             };
             *state.turn_error.lock().unwrap() = None;
+            state.own_turn.store(false, Ordering::SeqCst);
             state.turn_open.store(true, Ordering::SeqCst);
             let result = state.client().call_with_timeout("session/prompt", json!({"sessionId":state.native_id.lock().unwrap().clone(),"prompt":blocks}), TURN_BOUND).await;
             if let Err(error) = result {
@@ -711,7 +752,7 @@ impl Adapter for DshAdapter {
             native_id:Mutex::new(resume.unwrap_or_default().into()), connection:Mutex::new(connection.clone()), accepting:AtomicBool::new(false), ready:Notify::new(), ready_done:AtomicBool::new(false), ready_signal:Mutex::new(None), failed:Mutex::new(None), disposed:AtomicBool::new(false),
             events, cwd:cwd.to_path_buf(), agent:self.agent(), config:Mutex::new(json!({"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]})), models:Mutex::new(ModelCatalog::default()), images:AtomicBool::new(false),
             tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(HashSet::new()), permissions:Mutex::new(HashMap::new()), context:Mutex::new(None),
-            flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), turn_open:AtomicBool::new(false), turn_error:Mutex::new(None), usage_cache:Mutex::new(None), resume_capable:AtomicBool::new(false),
+            flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), commit_wake:tokio::sync::Notify::new(), own_turn:AtomicBool::new(false), woke:AtomicBool::new(false), own_idle:AtomicBool::new(false), turn_open:AtomicBool::new(false), turn_error:Mutex::new(None), usage_cache:Mutex::new(None), resume_capable:AtomicBool::new(false),
         });
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         *state.ready_signal.lock().unwrap() = Some(ready_tx);
@@ -829,8 +870,9 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         let deadline = state.commit_at.lock().unwrap().as_ref().map(|at| tokio::time::Instant::from_std(*at));
         let commit = async { if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await } else { std::future::pending::<()>().await } };
         tokio::select! {
+            _ = state.commit_wake.notified() => {}
             _ = commit => {
-                if state.commit_at.lock().unwrap().is_some_and(|at| Instant::now() >= at) { state.settle_committed(); }
+                if state.commit_at.lock().unwrap().is_some_and(|at| Instant::now() >= at) { state.commit_due(); }
             }
             incoming = updates.recv() => {
                 let Some(incoming) = incoming else { break };
@@ -956,6 +998,16 @@ mod live {
             std::fs::read(&self.state).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value|value.get(key).and_then(Value::as_array).cloned()).unwrap_or_default()
         }
         fn assistants(chat: &Arc<crate::chats::Chat>) -> Vec<Value> { chat.items().into_iter().filter(|item|item["kind"]=="assistant").collect() }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_background_command_is_a_job_and_its_end_one_line_that_starts_the_next_turn() {
+        // Only the acp-flow plugin reports a job's end, and DSH's own turn after it.
+        let scene = Scene::new(&[]);
+        let chat = scene.open();
+        crate::testing::run_background_job(&chat, true).await;
+        let id = chat.session_id().unwrap();
+        crate::testing::expect_ended_job(&scene.adapter.history(scene.path(), id.trim_start_matches("dsh:")), true);
     }
 
     #[test]

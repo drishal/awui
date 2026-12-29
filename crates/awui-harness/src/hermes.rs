@@ -298,6 +298,30 @@ fn tool_output(result: &Value) -> String {
 /// again. They read as notices, and are never counted as something the person typed.
 const MACHINE_KINDS: [&str; 5] = ["process_complete", "async_delegation_complete", "internal_notification", "auto_continue", "model_switch"];
 
+/// The background processes a `process_complete` message says have ended: Hermes's words for its agent
+/// (agent/completion_notices/rendering.py), of which a batch holds several.
+fn process_ends(text: &str) -> Vec<crate::jobs::BackgroundJob> {
+    static HEAD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\[IMPORTANT: Background process (proc_\w+) (.+?) \(exit code ([^),]*)[^)]*\)\.\n").expect("a fixed pattern"));
+    // One message ends where the next one opens: a command's own output may hold brackets.
+    text.replace("\n\n[INTERNAL NOTIFICATION", "\n\n[IMPORTANT").split("\n\n[IMPORTANT").enumerate().filter_map(|(n, part)| {
+        let part = if n == 0 { part.trim().to_string() } else { format!("[IMPORTANT{}", part.trim_end()) };
+        let head = HEAD.captures(&part)?;
+        let body = format!("\n{}", part[head.get(0)?.end()..].strip_suffix(']')?);
+        let (command, output) = body.split_once("\nCommand: ")?.1.split_once("\nOutput:\n")?;
+        let how = &head[2];
+        let state = if how.starts_with("terminated") { "stopped" } else if how.starts_with("marked lost") { "failed" } else { "completed" };
+        Some(crate::jobs::ended_job(&head[1], state, command, "", head[3].parse().ok(), output))
+    }).collect()
+}
+
+/// A `terminal` result that left its command running: the id Hermes will report its end by, which its words leave out.
+fn started_process(name: &str, value: &Value) -> Option<Value> {
+    let result = match value { Value::String(text) => result_envelope(text)?, object => object.clone() };
+    let id = str_of(result.get("session_id"));
+    if name != "terminal" || !id.starts_with("proc_") { return None }
+    (result["output"] == "Background process started" || result["status"] == "yielded_to_background").then(|| json!({ "session_id": id }))
+}
+
 /// Whether a transcript row is a prompt the page shows as the person's own.
 fn is_prompt(row: &Value) -> bool {
     row.get("role").and_then(Value::as_str) == Some("user") && !str_of(row.get("text")).is_empty()
@@ -329,6 +353,9 @@ fn row_messages(row: &Value) -> Vec<Value> {
         "user" => {
             let text = str_of(row.get("text"));
             if text.is_empty() { return Vec::new() }
+            let ends = if row["display_kind"] == "process_complete" { process_ends(&text) } else { Vec::new() };
+            // Only the first of a batch opens the run they started.
+            if !ends.is_empty() { return ends.iter().enumerate().map(|(n, job)| with(crate::jobs::job_end_message(job, n == 0))).collect() }
             if !is_prompt(row) { return vec![with(json!({ "role": "custom", "customType": row.get("display_kind"), "content": text, "display": true }))] }
             vec![with(json!({ "role": "user", "content": text }))]
         }
@@ -352,9 +379,11 @@ fn row_messages(row: &Value) -> Vec<Value> {
             let result = if envelope.as_ref().is_some_and(|value| value.get("success") == Some(&Value::Bool(false))) {
                 envelope.as_ref().and_then(|value| value.get("error")).and_then(Value::as_str).filter(|error| !error.is_empty()).map(str::to_string).unwrap_or(result)
             } else { result };
+            let mut answer = json!({ "role": "toolResult", "toolCallId": id, "content": [{ "type": "text", "text": result }], "isError": failed });
+            if let Some(started) = started_process(&name, raw_result) { answer["details"] = started; }
             vec![
                 with(json!({ "role": "assistant", "content": [{ "type": "toolCall", "id": id, "name": name, "arguments": row.get("args").cloned().unwrap_or(json!({})) }] })),
-                json!({ "role": "toolResult", "toolCallId": id, "content": [{ "type": "text", "text": result }], "isError": failed }),
+                answer,
             ]
         }
         _ => Vec::new(),
@@ -891,6 +920,10 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 let own = self.core.lock().is_ok_and(|mut core| { core.running = true; std::mem::take(&mut core.own_start) });
                 if !own { self.start_follow_up() }
                 self.emit(HarnessEvent::Busy);
+                // A background command that ended: Hermes tells the agent, which answers in a turn of its own.
+                if payload["display_kind"] == "process_complete" {
+                    for (n, job) in process_ends(&str_of(payload.get("text"))).iter().enumerate() { for event in crate::jobs::job_end_events(job, n == 0) { self.emit(event); } }
+                }
                 let model = self.core.lock().ok().and_then(|core| core.info.get("model").and_then(Value::as_str).map(str::to_string));
                 self.emit(HarnessEvent::AssistantStart { model });
             }
@@ -980,7 +1013,8 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 let output = tool_output(payload.get("result_text").or_else(|| payload.get("result")).or_else(|| payload.get("summary")).unwrap_or(&Value::Null));
                 let is_error = payload.get("is_error").and_then(Value::as_bool) == Some(true)
                     || payload.get("result").and_then(|result| result.get("is_error")).and_then(Value::as_bool) == Some(true);
-                let details = crate::tool_diff::result_diff(&Value::Null, &output).map(|diff| json!({ "diff": diff.to_json() }));
+                let details = crate::tool_diff::result_diff(&Value::Null, &output).map(|diff| json!({ "diff": diff.to_json() }))
+                    .or_else(|| started_process(&str_of(payload.get("name")), payload.get("result").or_else(|| payload.get("result_text")).unwrap_or(&Value::Null)));
                 self.emit(HarnessEvent::ToolEnd { tool_call_id: id, output, is_error, details });
             }
             "todo.updated" => {
@@ -2874,6 +2908,17 @@ mod tests {
         let chat = chats.create(adapter, workspace);
         let _ = resume;
         chat
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_background_command_is_a_job_and_its_end_one_line_that_starts_the_next_turn() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-background");
+        scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        crate::testing::run_background_job(&chat, true).await;
+        crate::testing::expect_ended_job(&chat.live().unwrap().history(), true);
+        chat.dispose("test");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

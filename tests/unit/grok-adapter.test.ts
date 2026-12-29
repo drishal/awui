@@ -7,6 +7,7 @@ import { contextTokens, costUsd, foldSessionUpdate, foldsFromJsonl, GrokSubagent
 import type { LiveChat } from "../../src/server/harness/types.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
+import { expectEndedJob, jobNotice } from "../helpers/background-job.js";
 
 const script = path.join(import.meta.dirname, "..", "fixtures", "fake-grok.mjs");
 chmodSync(script, 0o755);
@@ -441,6 +442,17 @@ describe("the grok adapter (scripted CLI)", () => {
     ]);
     expect(liveGrokChildren()).toBe(0);
     expect(existsSync(path.join(grokHome, "sessions"))).toBe(false);
+  });
+
+  it("shows a background command as a job, and its end as one line that starts the agent's next turn", async () => {
+    const { chat, live } = await openChat();
+    await chat.send("background please", "normal");
+    await until(() => chat.snapshot().items.some((i) => i.kind === "tool" && i.jobs?.[0]?.status === "running" && i.jobs[0].startedAt !== undefined));
+    await until(() => chat.status === "idle" && jobNotice(chat.snapshot().items) !== undefined && answered(chat, "NOTED"));
+    expectEndedJob(chat.snapshot().items, true);
+    const nativeId = live.nativeId as string;
+    const read = await adapter.readTranscript({ cwd: project, nativeId });
+    expectEndedJob(read?.items ?? [], true);
   });
 });
 

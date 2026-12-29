@@ -672,7 +672,7 @@ fn item_id(chat_id: &str, counter: u64) -> String {
 
 impl Chat {
     /// The bound child, or None while parked.
-    fn live(&self) -> Option<Arc<dyn LiveChat>> { self.live.lock().ok().and_then(|live| live.clone()) }
+    pub(crate) fn live(&self) -> Option<Arc<dyn LiveChat>> { self.live.lock().ok().and_then(|live| live.clone()) }
 
     /// Whether this chat currently has a harness child bound.
     pub fn has_live(&self) -> bool { self.live.lock().is_ok_and(|live| live.is_some()) }
@@ -3134,7 +3134,7 @@ impl Chat {
                         Self::fold_runs(item, Some(args), facts);
                         Self::settle_item_runs(item, &output, is_error);
                     }
-                    if details.is_some() { Self::fold_jobs(item, args, facts, &output); }
+                    Self::fold_jobs(item, args, facts, &output);
                     let category = item
                         .get("category")
                         .and_then(|v| v.as_str())

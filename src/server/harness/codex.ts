@@ -15,6 +15,7 @@ import path from "node:path";
 import readline from "node:readline";
 import {
   asHarnessId,
+  type BackgroundJob,
   type ChatConfig,
   type ChatItem,
   type ConfigPatch,
@@ -43,6 +44,7 @@ import {
   rolloutUsage,
 } from "./codex-transcript.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
+import { endedJob, jobEndEvents } from "./jobs.js";
 import { SUGGEST_INSTRUCTION } from "../suggestion.js";
 import { codexExecShape, codexExecSource } from "./codex-exec.js";
 import { seedTranscript, toolRecordText, type HandoffSeed } from "./handoff.js";
@@ -384,6 +386,8 @@ class CodexLiveChat implements LiveChat {
   private drafts = new Map<string, { text: string; thinking: string; started: boolean }>();
   /** Shell rows in flight, by item id: its output so far. */
   private outputs = new Map<string, string>();
+  /** The commands still running, by item id; one the turn left behind goes on as a background job. */
+  private commands = new Map<string, { command: string; left: boolean }>();
   /** Requests the app-server withdrew (its own answer, or a cancelled turn). */
   private withdrawn = new Set<string>();
   private configNotices = new Set<string>();
@@ -543,7 +547,9 @@ class CodexLiveChat implements LiveChat {
         this.turnId = null;
         this.running = false;
         this.drafts.clear();
-        this.outputs.clear();
+        // A stop ends its commands too; only a finished turn leaves them running.
+        if (status === "interrupted") this.commands.clear();
+        this.leaveCommands();
         const pending = turnId ? this.steering.filter((entry) => entry.turnId !== turnId) : [];
         if (pending.length !== this.steering.length) {
           this.steering = pending;
@@ -676,6 +682,7 @@ class CodexLiveChat implements LiveChat {
       case "commandExecution": {
         if (!id) return;
         this.outputs.set(id, "");
+        this.commands.set(id, { command: shellCommand(str(item.command)), left: false });
         this.emit({ type: "tool_start", toolCallId: id, name: "shell", args: { command: shellCommand(str(item.command)), cwd: str(item.cwd) } });
         return;
       }
@@ -725,6 +732,16 @@ class CodexLiveChat implements LiveChat {
     }
   }
 
+  /** The turn is over but Codex keeps these commands going: each call returns what it printed so far and holds the job. */
+  private leaveCommands(): void {
+    for (const [id, open] of this.commands) {
+      if (open.left) continue;
+      open.left = true;
+      this.emit({ type: "tool_end", toolCallId: id, output: this.outputs.get(id) ?? "", isError: false, facts: { jobs: [endedJob(id, "running", { label: open.command })] } });
+    }
+    for (const id of this.outputs.keys()) if (!this.commands.has(id)) this.outputs.delete(id);
+  }
+
   private onItemCompleted(item: Obj): void {
     const id = str(item.id);
     switch (item.type) {
@@ -751,6 +768,8 @@ class CodexLiveChat implements LiveChat {
         this.outputs.delete(id);
         const status = str(item.status);
         const exitCode = typeof item.exitCode === "number" ? item.exitCode : null;
+        const left = this.commands.get(id)?.left ? endedJob(id, status, { label: this.commands.get(id)?.command, exitCode, output: str(item.aggregatedOutput) }) : null;
+        this.commands.delete(id);
         this.emit({
           type: "tool_end",
           toolCallId: id,
@@ -759,6 +778,8 @@ class CodexLiveChat implements LiveChat {
           details: { exit: exitCode },
           ...(exitCode !== null ? { facts: { exitCode } } : {}),
         });
+        // Codex tells the agent nothing, so this starts no run: the line is for the person who asked for it.
+        if (left) for (const event of jobEndEvents(left, false)) this.emit(event);
         return;
       }
       case "fileChange": {

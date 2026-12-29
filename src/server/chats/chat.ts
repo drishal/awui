@@ -674,7 +674,7 @@ class EventReducer {
         const { diffStat: _attempted, ...uncounted } = settled;
         // A shell call's exit rides on the item when the harness reported one (OpenCode and Codex do).
         const exitCode = settled.category === "command" ? (facts?.exitCode ?? exitCodeOf(event.details)) : null;
-        const jobs = facts?.jobs !== undefined ? mergeCallJobs(base.jobs, facts.jobs) : this.callJobs(base, event.details, event.output);
+        const jobs = facts?.jobs !== undefined ? this.stampJobs(base, facts.jobs) : this.callJobs(base, event.details, event.output);
         // A harness that sends a plan as its own item (Codex's `plan`) hands it over in the result.
         const plan = settled.plan === undefined ? (facts?.plan ?? planFromDetails(event.details)) : null;
         // A list the result itself holds (Pi's todo details, ACP's plan entries) is the list, without a second ask.
@@ -855,10 +855,11 @@ class EventReducer {
   private callJobs(item: ToolItem, details: unknown, output: string): BackgroundJob[] | null {
     const id = item.id.slice(2);
     const jobs = jobsFromCall(item.name, this.toolArgs.get(id), details, output);
-    if (!jobs) return null;
-    return jobs.map((j) => {
-      const prior = item.jobs?.find((p) => p.id === j.id);
-      const merged = prior ? mergeJob(prior, j) : j;
+    return jobs && this.stampJobs(item, jobs);
+  }
+
+  private stampJobs(item: ToolItem, jobs: BackgroundJob[]): BackgroundJob[] {
+    return mergeCallJobs(item.jobs, jobs).map((merged) => {
       return merged.status === "running" && merged.startedAt === undefined && item.at !== undefined ? { ...merged, startedAt: item.at } : merged;
     });
   }

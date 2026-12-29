@@ -159,7 +159,13 @@ struct State {
     context: Option<(u64, u64)>,
     /// Accumulated drafts by Codex item id. Only visible text opens a row.
     drafts: HashMap<String, (String, String, bool)>,
+    /// The commands still running, by item id; one the turn left behind goes on as a background job.
+    commands: std::collections::BTreeMap<String, OpenCommand>,
 }
+
+struct OpenCommand { command: String, output: String, left: bool }
+/// Bytes of a running command's output kept for the row it leaves behind.
+const MAX_OPEN_OUTPUT: usize = 64 * 1024;
 
 struct PendingSteer {
     id: String,
@@ -623,6 +629,14 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                     state.running = false;
                     state.turn = None;
                     state.drafts.clear();
+                    // A stop ends its commands too; only a finished turn leaves them running, and Codex keeps those
+                    // going: each call returns what it printed so far and holds the job.
+                    if turn.get("status").and_then(Value::as_str) == Some("interrupted") { state.commands.clear(); }
+                    for (id, open) in state.commands.iter_mut().filter(|(_, open)| !open.left) {
+                        open.left = true;
+                        let job = crate::jobs::ended_job(id, "running", &open.command, "", None, "").to_json();
+                        folded.push(HarnessEvent::ToolEnd { tool_call_id: id.clone(), output: std::mem::take(&mut open.output), is_error: false, details: Some(json!({ "backgroundJob": job })) });
+                    }
                 }
                 let status = turn.get("status").and_then(Value::as_str);
                 match status {
@@ -653,7 +667,11 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                         folded.push(HarnessEvent::UserMessage { text, image_count: (images > 0).then_some(images as u32), images: Vec::new(), source: None, interjected: at.is_some() });
                     }
                     Some("reasoning" | "agentMessage") if !id.is_empty() => { state.drafts.insert(id, Default::default()); }
-                    Some("commandExecution") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "shell".to_string(), args: json!({ "command": crate::codex_transcript::shell_command(&string_field(item.get("command"))), "cwd": string_field(item.get("cwd")) }) }),
+                    Some("commandExecution") if !id.is_empty() => {
+                        let command = crate::codex_transcript::shell_command(&string_field(item.get("command")));
+                        state.commands.insert(id.clone(), OpenCommand { command: command.clone(), output: String::new(), left: false });
+                        folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "shell".to_string(), args: json!({ "command": command, "cwd": string_field(item.get("cwd")) }) });
+                    }
                     Some("fileChange") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "apply_patch".to_string(), args: json!({ "files": item.get("changes").and_then(Value::as_array).into_iter().flatten().filter_map(|change| change.get("path").and_then(Value::as_str)).collect::<Vec<_>>() }) }),
                     Some("mcpToolCall") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: mcp_name(item), args: item.get("arguments").cloned().unwrap_or_else(|| json!({})) }),
                     Some("dynamicToolCall") if !id.is_empty() => {
@@ -699,7 +717,11 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                     }
                     Some("commandExecution") => {
                         let status = string_field(item.get("status")); let code = item.get("exitCode").and_then(Value::as_i64);
-                        folded.push(HarnessEvent::ToolEnd { tool_call_id: id, output: string_field(item.get("aggregatedOutput")), is_error: matches!(status.as_str(), "failed" | "declined") || code.is_some_and(|code| code != 0), details: Some(json!({ "exit": code })) });
+                        let output = string_field(item.get("aggregatedOutput"));
+                        let left = state.commands.remove(&id).filter(|open| open.left).map(|open| crate::jobs::ended_job(&id, &status, &open.command, "", code, &output));
+                        folded.push(HarnessEvent::ToolEnd { tool_call_id: id, output, is_error: matches!(status.as_str(), "failed" | "declined") || code.is_some_and(|code| code != 0), details: Some(json!({ "exit": code })) });
+                        // Codex tells the agent nothing, so this starts no run: the line is for the person who asked for it.
+                        folded.extend(left.iter().flat_map(|job| crate::jobs::job_end_events(job, false)));
                     }
                     Some("fileChange") => {
                         let status = string_field(item.get("status"));
@@ -733,7 +755,14 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                     _ => {}
                 }
             }
-            "item/commandExecution/outputDelta" => folded.push(HarnessEvent::ToolUpdate { tool_call_id: string_field(params.get("itemId")), output: string_field(params.get("delta")), details: None }),
+            "item/commandExecution/outputDelta" => {
+                let (id, delta) = (string_field(params.get("itemId")), string_field(params.get("delta")));
+                if let Some(open) = state.commands.get_mut(&id).filter(|open| !open.left) {
+                    open.output.push_str(&delta);
+                    if open.output.len() > MAX_OPEN_OUTPUT { open.output = crate::history::bound_text(open.output.as_str(), MAX_OPEN_OUTPUT / 4).0; }
+                }
+                folded.push(HarnessEvent::ToolUpdate { tool_call_id: id, output: delta, details: None });
+            }
             "account/rateLimits/updated" => {
                 if let Some(snapshot) = params.get("rateLimits") { folded.push(HarnessEvent::Limits(rate_limits_account(snapshot))); }
             }
@@ -1456,6 +1485,15 @@ mod tests {
             while !predicate() { assert!(std::time::Instant::now() < deadline, "condition was not reached; state={}", std::fs::read_to_string(&self.state).unwrap_or_default()); tokio::time::sleep(Duration::from_millis(20)).await; }
         }
         async fn ready(&self, chat: &Box<dyn LiveChat>) { self.until(|| !chat.native_id().is_empty()).await; }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_background_command_is_a_job_and_its_end_one_line() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let workspace = awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: fixture.project().to_string_lossy().into_owned(), name: "proj".into(), direnv: None };
+        let chat = crate::chats::Chats::new().create(&adapter, workspace);
+        // Codex tells its agent nothing: the command ends and no turn follows.
+        crate::testing::run_background_job(&chat, false).await;
     }
 
     #[test]

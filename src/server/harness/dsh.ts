@@ -41,6 +41,7 @@ import { terminateChild } from "./child-process.js";
 import { boundText, isObj, type Obj } from "./agent-events.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import {
+  dshJobEnd,
   decodeSessionLog,
   eventsFromText,
   firstPrompt,
@@ -61,6 +62,7 @@ import {
   type DshHeader,
   type DshUsage,
 } from "./dsh-transcript.js";
+import { jobEndEvents } from "./jobs.js";
 import { HTML_RENDER_MCP_SERVER, htmlRenderRef, splitRenderMarker } from "./render-token.js";
 import { nodeForMcpServers, ORCH_MCP_SERVER, orchestrateMcpServer, renderHtmlMcpServer } from "./render-extension.js";
 import { versionLabel } from "./version.js";
@@ -399,6 +401,10 @@ class DshLiveChat implements LiveChat {
   private imageCapable = false;
   private contextUsage: { used: number; size: number } | null = null;
   private turnOpen = false;
+  /** Ends a turn DSH started itself, which has no prompt request to answer for it. */
+  private ownTurnDone: (() => void) | null = null;
+  /** Such a turn has begun and has not said what for. */
+  private woke = false;
   private promptRpc: Promise<unknown> | null = null;
   /** initialize reported sessionCapabilities.resume; checked on the resume handshake, not during it. */
   private resumeCapable = false;
@@ -616,10 +622,33 @@ class DshLiveChat implements LiveChat {
     this.streamed = { text: "", thinking: "" };
   }
 
-  /** One live frame from acp-flow: an attempt's start, a provider delta, or its end. */
+  /** DSH began a turn nobody asked for here: a background job ended, or a subagent reported. */
+  private ownTurn(): void {
+    if (this.turnOpen) return;
+    this.turnOpen = true;
+    this.woke = true;
+    this.promptRpc = new Promise<void>((done) => (this.ownTurnDone = done));
+    this.emit({ type: "busy" });
+  }
+
+  /** One live frame from acp-flow: an attempt's start, a provider delta, or its end; the agent's status; a job's end. */
   private onFlow(flow: Obj): void {
     if (this.sessionId && str(flow.sessionId) !== this.sessionId) return;
+    if (flow.type === "status") {
+      if (flow.status === "running") this.ownTurn();
+      // The bridge writes the last message just after this, so the turn closes once that is in.
+      else if (this.ownTurnDone) setTimeout(() => void (this.ownTurnDone && !this.disposed && this.completeTurn()), COMMIT_SETTLE_MS);
+      return;
+    }
+    if (flow.type === "job") {
+      const job = dshJobEnd(str(flow.text));
+      this.ownTurn();
+      if (job) for (const event of jobEndEvents(job, this.woke)) this.emit(event);
+      this.woke = false;
+      return;
+    }
     if (flow.type === "start") {
+      this.ownTurn();
       this.settleCommitted();
       return;
     }
@@ -821,6 +850,9 @@ class DshLiveChat implements LiveChat {
   /** The prompt RPC's result: one settled per turn, whichever path gets here first. */
   private completeTurn(): void {
     this.promptRpc = null;
+    this.ownTurnDone?.();
+    this.ownTurnDone = null;
+    this.woke = false;
     if (!this.turnOpen) return;
     this.turnOpen = false;
     for (const id of [...this.openTools.keys()]) this.emit({ type: "tool_end", toolCallId: id, output: "", isError: true });

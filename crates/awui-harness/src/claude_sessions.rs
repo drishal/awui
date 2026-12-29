@@ -825,9 +825,7 @@ impl SessionFold {
                 item["wakes"] = json!(true);
             }
             if let Some(job) = text.1 {
-                let mut job_row = json!({ "id": job.0, "status": job.1, "label": job.2 });
-                if let Some(title) = job.3 { job_row["title"] = json!(title); }
-                item["details"] = json!({ "jobs": [job_row] });
+                item["details"] = json!({ "jobs": [job.to_json()] });
             }
             self.items.push(item);
             return;
@@ -1074,22 +1072,13 @@ pub(crate) fn task_summary(summary: String) -> String {
 /// A task completion is a notice, never the person's prompt: queued into a running turn, or stored as
 /// a user entry when it woke an idle one. Its summary is the row's text, and its task's id and state
 /// ride along as the job details a call's row folds.
-fn task_notice(entry: &Value) -> Option<(String, Option<(String, String, String, Option<String>)>)> {
+fn task_notice(entry: &Value) -> Option<(String, Option<crate::jobs::BackgroundJob>)> {
     let text = queued_text(entry).or_else(|| {
         (entry.get("type").and_then(Value::as_str) == Some("user")).then(|| entry.get("message")?.get("content").map(text_of)).flatten()
     })?;
-    let (_, summary) = task_notice_line(&text)?;
-    let job = claude_task_job(&text).map(|(id, status, title)| (id.clone(), status, id, title));
+    let (id, summary) = task_notice_line(&text)?;
+    let job = (!id.is_empty()).then(|| crate::jobs::claude_task_report(&id, &tag(&text, "status").unwrap_or_default(), &tag(&text, "summary").unwrap_or_default()));
     Some((summary, job))
-}
-
-/// A `<task-notification>`'s task as a background job row: its id, its state in our words, and its
-/// summary as the title. None when the notification names no task.
-fn claude_task_job(text: &str) -> Option<(String, String, Option<String>)> {
-    let id = tag(text, "task-id")?;
-    if id.is_empty() { return None }
-    let state = tag(text, "status").unwrap_or_default();
-    Some((id, crate::jobs::status_of(&state).to_string(), tag(text, "summary").filter(|title| !title.is_empty())))
 }
 
 /// A queued mid-turn prompt, but never a task completion.
@@ -1485,7 +1474,8 @@ mod tests {
         assert_eq!(jobs[0].get("id").and_then(Value::as_str), Some("b8"));
         assert_eq!(jobs[0].get("status").and_then(Value::as_str), Some("failed"));
         assert_eq!(jobs[0].get("label").and_then(Value::as_str), Some("b8"));
-        assert_eq!(jobs[0].get("title").and_then(Value::as_str), Some("Background command \"Launch\" failed with exit code 144"));
+        assert_eq!(jobs[0].get("exitCode").and_then(Value::as_i64), Some(144));
+        assert_eq!(jobs[0].get("title"), None, "the sentence is the notice's; the job keeps the name its call gave it");
         // The call that started a backgrounded command folds the report in.
         let tool = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some("bg1")).expect("the call");
         let jobs = tool.get("jobs").and_then(Value::as_array).expect("the call's jobs");

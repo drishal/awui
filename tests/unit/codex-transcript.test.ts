@@ -36,6 +36,17 @@ describe("codex rollout files", () => {
     expect(rolloutMeta(lines)).toMatchObject({ id: "019e7c79-aef0-7b32-8ba8-33d2106cae5c", cwd: "/work/proj", cliVersion: "0.167.0" });
   });
 
+  // Recorded from Codex 0.180: a command that outlived its turn has an end of its own; one inside its turn is only a call.
+  it("reads the end of a command its turn left running as one line", () => {
+    const end = (turn: string, exit: number) => ({ type: "event_msg", payload: { type: "item_completed", turn_id: turn, completed_at_ms: 1798542965055, item: { type: "CommandExecution", id: "exec-1", command: ["/bin/bash", "-lc", "sleep 12; echo finished"], status: exit === 0 ? "completed" : "failed", aggregated_output: "finished\n", exit_code: exit } } });
+    const over = { type: "event_msg", payload: { type: "task_complete", turn_id: "t1" } };
+    const line = { kind: "notice", level: "info", title: "Background task", at: 1798542965055 };
+    expect(itemsToChatItems(rolloutItems([end("t1", 0), over, end("t2", 0), end("t1", 0), end("t1", 3)]))).toEqual([
+      { ...line, id: "hn0", text: 'Background command "sleep 12; echo finished" completed (exit code 0)' },
+      { ...line, id: "hn1", text: 'Background command "sleep 12; echo finished" failed (exit code 3)' },
+    ]);
+  });
+
   it("folds the conversation once: the prompt from its event, the answer from its response item", () => {
     const items = itemsToChatItems(rolloutItems(parseRollout(ROLLOUT)));
     expect(items.map((i) => [i.kind, i.kind === "user" || i.kind === "assistant" ? i.text : ""])).toEqual([

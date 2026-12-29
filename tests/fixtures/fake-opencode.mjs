@@ -134,11 +134,14 @@ function runOf(sid) {
 }
 
 function enqueue(s, text, delivery, files) {
+  return enqueueItem(s, "user", { text, ...(files?.length ? { files } : {}) }, delivery);
+}
+
+function enqueueItem(s, type, payload, delivery) {
   const r = runOf(s.id);
-  const payload = { text, ...(files?.length ? { files } : {}) };
-  const item = { id: id("msg"), sessionID: s.id, time: { created: Date.now() }, type: "user", payload, delivery };
+  const item = { id: id("msg"), sessionID: s.id, time: { created: Date.now() }, type, payload, delivery };
   r.inbox.push(item);
-  emit("session.inbox.enqueued", { inboxID: item.id, sessionID: s.id, item: { type: "user", payload, delivery } }, s.location.directory);
+  emit("session.inbox.enqueued", { inboxID: item.id, sessionID: s.id, item: { type, payload, delivery } }, s.location.directory);
   if (!r.active) void drive(s);
   return item;
 }
@@ -167,7 +170,7 @@ async function drive(s) {
 }
 
 function deliver(s, item) {
-  s.messages.push({ id: item.id, type: "user", time: { created: Date.now() }, text: item.payload.text });
+  s.messages.push({ id: item.id, type: item.type, time: { created: Date.now() }, ...(item.type === "user" ? { text: item.payload.text } : item.payload) });
   emit("session.inbox.delivered", { sessionID: s.id, inboxID: item.id }, s.location.directory);
   if (s.title.startsWith("New session")) {
     s.title = item.payload.text.slice(0, 40);
@@ -235,6 +238,32 @@ async function turn(s, text) {
     await step([{ fail: true, text: "" }]);
     emit("session.execution.failed", { sessionID: s.id, error: { message: "The provider refused the request" } });
     return false;
+  }
+  if (text.startsWith("<background-result")) {
+    await step([{ text: "NOTED" }]);
+    return r.stop;
+  }
+  if (/background/.test(text)) {
+    // Recorded from OpenCode 2.6: the shell returns at once, and its end is a message OpenCode writes itself.
+    const command = "sleep 1; echo finished";
+    const shellID = id("sh");
+    await step([{ tool: { name: "shell", input: { command, background: true }, output: "The command was moved to the background.", metadata: { status: "running", shellID, pid: 4242 } } }]);
+    await step([{ text: "STARTED" }]);
+    setTimeout(
+      () =>
+        enqueueItem(
+          s,
+          "synthetic",
+          {
+            text: `<background-result kind="shell" id="${shellID}" state="completed" command="${command}">\nfinished\n\nExit code: 0\n</background-result>`,
+            description: command,
+            metadata: { source: "shell", shellID, state: "completed", exit: 0 },
+          },
+          "queue",
+        ),
+      300,
+    );
+    return r.stop;
   }
   if (/tool/.test(text)) await step([{ reasoning: "read it first", tool: { name: "read", input: { path: "README.md" }, output: "Read file README.md\n1: # Fake" } }]);
   if (/edit/.test(text))

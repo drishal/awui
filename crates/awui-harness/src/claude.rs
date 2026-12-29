@@ -826,11 +826,7 @@ impl Fold {
                 if frame.get("subtype").and_then(Value::as_str) == Some("task_notification") {
                     self.with_mut(|state| if state.background.remove(&id) { state.ended.push((id.clone(), crate::claude_sessions::task_summary(summary.clone()))); });
                 }
-                let mut report = json!({"id": id, "kind": "shell", "status": crate::jobs::status_of(&state), "label": id});
-                if !summary.trim().is_empty() {
-                    report["title"] = json!(summary.chars().take(200).collect::<String>());
-                }
-                self.emit(HarnessEvent::JobReports { jobs: vec![report] });
+                self.emit(HarnessEvent::JobReports { jobs: vec![crate::jobs::claude_task_report(&id, &state, &summary).to_json()] });
             }
             _ => {}
         }

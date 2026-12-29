@@ -75,11 +75,33 @@ pub(crate) fn pi_messages(messages: &[Value]) -> Vec<Value> {
                 out.append(&mut results);
             }
             Some("compaction") if message.get("status").and_then(Value::as_str) != Some("failed") => out.push(json!({"role":"compactionSummary","timestamp":created})),
-            // idle, model-switched, agent-switched, system, synthetic: nothing to draw.
+            Some("synthetic") => if let Some(job) = background_end(message) {
+                // Told mid-run, it follows a call's result; after an answer it is what started the next run.
+                let mut row = crate::jobs::job_end_message(&job, out.last().is_none_or(|last| last["role"] != "toolResult"));
+                row["timestamp"] = created;
+                out.push(row);
+            },
+            // idle, model-switched, agent-switched, system: nothing to draw.
             _ => {}
         }
     }
     out
+}
+
+/// The message OpenCode writes itself when a background command or subagent ends, read as the job's end;
+/// `None` for its other synthetic messages (a restart, a goal, an instruction).
+pub(crate) fn background_end(payload: &Value) -> Option<crate::jobs::BackgroundJob> {
+    let metadata = payload.get("metadata")?;
+    let word = |key: &str| metadata.get(key).and_then(Value::as_str).unwrap_or("");
+    let source = word("source");
+    let id = if word("shellID").is_empty() { word("childID") } else { word("shellID") };
+    if !matches!(source, "shell" | "subagent") || id.is_empty() { return None }
+    let body = payload.get("text").and_then(Value::as_str).unwrap_or("").trim_end();
+    let body = body.strip_prefix("<background-result").and_then(|text| text.split_once(">\n")).and_then(|(_, text)| text.strip_suffix("</background-result>")).unwrap_or("").trim_end();
+    let body = body.rsplit_once("\n\nExit code: ").filter(|(_, code)| !code.contains('\n')).map_or(body, |(body, _)| body);
+    let label = payload.get("description").and_then(Value::as_str).unwrap_or("");
+    let job = crate::jobs::ended_job(id, word("state"), label, "", metadata.get("exit").and_then(Value::as_i64), body);
+    Some(crate::jobs::BackgroundJob { kind: if source == "shell" { "shell" } else { "task" }, ..job })
 }
 
 fn is_image(file: &Value) -> bool {

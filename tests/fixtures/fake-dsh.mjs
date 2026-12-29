@@ -321,6 +321,34 @@ async function flowPrompt(id, text) {
     finishTurn(id);
     return true;
   }
+  if (text.includes("background")) {
+    // Recorded from DSH 0.2.3: the end starts a turn of DSH's own, which only the plugin's frames announce.
+    const callId = `call-bg-${++toolSeq}`;
+    const args = { command: "sleep 1; echo finished", run_in_background: true };
+    const job = "bash-478501e8b998458a";
+    assistantEvent("", "", [{ callId, name: "bash", args }]);
+    await toolCall(callId, "bash", args, `started background job ${job}`);
+    await liveAttempt([["text", "STARTED"]]);
+    commit({ text: "STARTED" });
+    assistantEvent("STARTED", "", []);
+    finishTurn(id);
+    flowFrame({ type: "status", status: "idle" });
+    await sleep(400);
+    const ended = `background job ${job} (bash: ${args.command}) finished [status: completed, exit code: 0]. Output:\nfinished\n`;
+    turn += 1;
+    stepNo = 1;
+    flowFrame({ type: "status", status: "running" });
+    event("turn/start", { turn });
+    event("step/start", { turn, step: 1 });
+    event("user/message", { content: [{ type: "text", text: ended }], source: { kind: "tool-jobs" }, role: "user", id: randomUUID() });
+    flowFrame({ type: "job", text: ended });
+    await liveAttempt([["text", "NOTED"]]);
+    assistantEvent("NOTED", "", []);
+    event("turn/end", { turn, reason: { kind: "completed" } });
+    flowFrame({ type: "status", status: "idle" });
+    commit({ text: "NOTED" });
+    return true;
+  }
   if (text.includes("tool")) {
     const callId = `call-tool-${++toolSeq}`;
     await liveAttempt([["text", "dsh says "]]);

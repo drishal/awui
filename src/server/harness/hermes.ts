@@ -23,6 +23,7 @@ import readline from "node:readline";
 import { promisify } from "node:util";
 import {
   asHarnessId,
+  type BackgroundJob,
   type ChatConfig,
   type ChatItem,
   type ContextUsage,
@@ -54,6 +55,7 @@ import { resultDiff } from "./tool-diff.js";
 import { seedTranscript, toolRecordText, type HandoffSeed, type SeedEntry } from "./handoff.js";
 import { versionLabel } from "./version.js";
 import { EventHub } from "./event-hub.js";
+import { endedJob, jobEndEvents, jobEndMessage } from "./jobs.js";
 import type {
   HarnessAdapter,
   HarnessDiscovery,
@@ -543,6 +545,22 @@ function toolOutput(result: unknown): string {
  */
 const MACHINE_KINDS = new Set(["process_complete", "async_delegation_complete", "internal_notification", "auto_continue", "model_switch"]);
 
+/** One finished process in the message Hermes writes for the agent (agent/completion_notices/rendering.py); a batch holds several. */
+const PROCESS_END = /\[IMPORTANT: Background process (proc_\w+) (.+?) \(exit code ([^),]*)[^)]*\)\.\n(?:(?!Command: ).*\n)*Command: ([\s\S]*?)\nOutput:\n([\s\S]*?)\](?=\s*(?:$|\n\n\[(?:IMPORTANT|INTERNAL NOTIFICATION)))/g;
+
+/** The background processes a `process_complete` message says have ended. */
+export function processEnds(text: string): BackgroundJob[] {
+  return [...text.matchAll(PROCESS_END)].map(([, id = "", how = "", exit = "", command = "", output = ""]) =>
+    endedJob(id, how.startsWith("terminated") ? "stopped" : how.startsWith("marked lost") ? "failed" : "completed", { label: command, exitCode: /^-?\d+$/.test(exit) ? Number(exit) : undefined, output }));
+}
+
+/** A `terminal` result that left its command running: the id Hermes will report its end by, which its words leave out. */
+function startedProcess(name: string, value: unknown): { session_id: string } | undefined {
+  const result = typeof value === "string" ? resultEnvelope(value) : isObj(value) ? value : undefined;
+  if (name !== "terminal" || !result || !str(result.session_id).startsWith("proc_")) return undefined;
+  return result.output === "Background process started" || result.status === "yielded_to_background" ? { session_id: str(result.session_id) } : undefined;
+}
+
 /** Whether a transcript row is a prompt the page shows as the person's own. */
 const isPrompt = (row: Obj): boolean => row.role === "user" && str(row.text) !== "" && !MACHINE_KINDS.has(str(row.display_kind));
 
@@ -589,6 +607,9 @@ function rowToMessages(row: Obj): unknown[] {
     case "user": {
       const text = str(row.text);
       if (!text) return [];
+      const ends = row.display_kind === "process_complete" ? processEnds(text) : [];
+      // Only the first of a batch opens the run they started.
+      if (ends.length > 0) return ends.map((job, n) => jobEndMessage(job, n === 0, stamp));
       return isPrompt(row) ? [{ role: "user", content: text, ...stamp }] : [{ role: "custom", customType: row.display_kind, content: text, display: true, ...stamp }];
     }
     case "system":
@@ -609,9 +630,10 @@ function rowToMessages(row: Obj): unknown[] {
       const envelope = typeof row.content === "string" ? resultEnvelope(row.content) : isObj(row.content) ? row.content : undefined;
       const failed = envelope?.success === false || envelope?.is_error === true;
       const output = envelope?.success === false ? str(envelope.error) || result : result;
+      const started = startedProcess(name, row.content ?? row.result);
       return [
         { role: "assistant", content: [{ type: "toolCall", id, name, arguments: row.args }], ...stamp },
-        { role: "toolResult", toolCallId: id, content: [{ type: "text", text: output }], isError: failed, ...stamp },
+        { role: "toolResult", toolCallId: id, content: [{ type: "text", text: output }], isError: failed, ...(started ? { details: started } : {}), ...stamp },
       ];
     }
     default:
@@ -959,6 +981,8 @@ class HermesLiveChat implements LiveChat {
         if (!this.ownStart) this.startFollowUp();
         this.ownStart = false;
         this.emit({ type: "busy" });
+        // A background command that ended: Hermes tells the agent, which answers in a turn of its own.
+        if (p.display_kind === "process_complete") processEnds(str(p.text)).forEach((job, n) => jobEndEvents(job, n === 0).forEach((event) => this.emit(event)));
         this.emit({ type: "assistant_start", ...(str(this.info.model) ? { model: str(this.info.model) } : {}) });
         break;
       case "message.delta": {
@@ -1055,10 +1079,12 @@ class HermesLiveChat implements LiveChat {
         const output = toolOutput(p.result_text ?? p.result ?? p.summary);
         // Hermes' gateway answers with text only; a JSON result may still carry a unified diff.
         const diff = resultDiff(undefined, output);
+        const started = startedProcess(str(p.name), p.result ?? p.result_text);
         this.emit({
           type: "tool_end",
           toolCallId: str(p.tool_id) || randomUUID(),
           output,
+          ...(started ? { details: started } : {}),
           isError: p.is_error === true || (isObj(p.result) && p.result.is_error === true),
           ...(str(p.name) === "clarify" ? { toolKind: "ask" } : {}),
           ...(diff ? { facts: { diff } } : {}),

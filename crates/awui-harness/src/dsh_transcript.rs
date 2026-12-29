@@ -99,6 +99,12 @@ pub fn last_said(events:&[Value])->Option<i64>{events.iter().rev().filter(|event
 /// catalogue, the time, a finished job) as user messages too, each naming its source; a row with no
 /// source is an older log's prompt.
 fn said_by_person(event:&Value)->bool{event["type"]=="user/message"&&event["data"]["source"]["kind"].as_str().is_none_or(|kind|kind=="user")}
+/// What DeepSeek Harness writes for the agent when a background job ends (its tool-jobs plugin), as the job's end; `None` for any other text.
+pub fn job_end(text:&str)->Option<crate::jobs::BackgroundJob>{
+    static SAID:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||regex::Regex::new(r"(?s)^background job ([\w-]+) \(\w+: (.*?)\) finished \[status: (\w+)(?:, exit code: (-?\d+))?[^\]]*\]\.?(?: Output:\n(.*))?").expect("a fixed pattern"));
+    let said=SAID.captures(text)?;let part=|n:usize|said.get(n).map_or("",|part|part.as_str());
+    Some(crate::jobs::ended_job(part(1),part(3),part(2),"",part(4).parse().ok(),part(5)))
+}
 pub fn first_prompt(events:&[Value])->Option<String>{events.iter().filter(|event|said_by_person(event)).map(|event|crate::history::cut_utf16(&block_text(event["data"].get("content")).split_whitespace().collect::<Vec<_>>().join(" "),80)).find(|text|!text.is_empty())}
 pub fn message_count(events:&[Value])->u64{events.iter().filter(|event|said_by_person(event)||event["type"]=="assistant/message").count()as u64}
 
@@ -140,12 +146,15 @@ fn make_tool(id:&str,name:&str,args:&Value,at:Option<i64>)->Value{
     if name=="working_directory"{row["toolKind"]=json!("cwd")}
     if let Some(at)=at{row["at"]=json!(at)}row
 }
-fn result_details(item:&mut Value,event:&Value){
+fn result_details(item:&mut Value,arguments:&Value,event:&Value){
     let data=event.get("data").unwrap_or(&Value::Null);let message=data.get("message").unwrap_or(&Value::Null);
     let output=block_text(message.get("content"));let (output,page)=crate::render_token::split_render_marker(&output);
     let (output,truncated)=crate::history::bound_text(output,16_000);
     item["output"]=json!(output);item["truncated"]=json!(truncated);item["status"]=json!(if message["isError"]==true{"error"}else{"done"});if let Some(time)=time(event){item["endedAt"]=json!(time)}if let Some(page)=page{item["htmlRender"]=page.clone()}
     if item["status"]=="done" {
+        if let Some(jobs)=crate::jobs::jobs_from_call(item["name"].as_str().unwrap_or(""),arguments,None,item["output"].as_str().unwrap_or("")) {
+            item["jobs"]=jobs.into_iter().map(|mut job|{job.started_at=item["at"].as_i64();job.to_json()}).collect();
+        }
         if let Some(diffs)=data.get("meta").and_then(|meta|meta.get("diffs")).and_then(Value::as_array) {
             for entry in diffs {
                 let old=entry.get("oldText").and_then(Value::as_str);
@@ -171,9 +180,18 @@ pub fn items_from_events(events: &[Value]) -> Vec<Value> {
     let mut calls = HashMap::<String, (String, Value, Option<i64>)>::new();
     let mut seen = std::collections::HashSet::new();
     let mut n = 0usize;
+    let mut turn_spoke = false;
     for event in events {
+        if event["type"] == "turn/start" || event["type"] == "turn/end" { turn_spoke = false }
+        else if event["type"] == "assistant/message" { turn_spoke = true }
         if event["type"] == "user/message" {
+            if event["data"]["source"]["kind"] == "tool-jobs" {
+                // Read before the turn's first answer, it is what the turn was started for.
+                if let Some(job) = job_end(&block_text(event["data"].get("content"))) { n += 1; crate::jobs::apply_job_end(&mut items, &job, &format!("n{n}"), !turn_spoke, time(event)); }
+                continue
+            }
             if !said_by_person(event) { continue }
+            turn_spoke = true;
             let text = block_text(event["data"].get("content"));
             let count = image_count(event["data"].get("content"));
             if text.is_empty() && count == 0 { continue } n += 1;
@@ -242,7 +260,7 @@ pub fn items_from_events(events: &[Value]) -> Vec<Value> {
         if completed {continue}
         if let Some(index)=index {
             if items[index]["kind"]=="tool" {
-                result_details(&mut items[index],event);
+                result_details(&mut items[index],calls.get(id).map_or(&Value::Null,|(_,arguments,_)|arguments),event);
                 open.remove(id);
                 continue
             }
@@ -263,7 +281,7 @@ pub fn items_from_events(events: &[Value]) -> Vec<Value> {
                 item
             }
         };
-        if item["kind"]=="tool" {result_details(&mut item,event)}
+        if item["kind"]=="tool" {result_details(&mut item,calls.get(id).map_or(&Value::Null,|(_,arguments,_)|arguments),event)}
         items.push(item);
         rows.insert(id.to_string(),items.len()-1);
         open.remove(id);

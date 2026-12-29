@@ -136,6 +136,7 @@ pub fn rollout_items(lines: &[Value]) -> Vec<Value> {
     let mut items = Vec::new();
     let mut by_call: HashMap<String, usize> = HashMap::new();
     let mut model = String::new();
+    let mut over = std::collections::HashSet::new();
     let saw_prompt = lines.iter().any(|line| line.get("type").and_then(Value::as_str) == Some("event_msg") && line.get("payload").and_then(|payload| payload.get("type")).and_then(Value::as_str) == Some("user_message"));
     for line in lines {
         let Some(payload) = line.get("payload").filter(|payload| payload.is_object()) else { continue };
@@ -153,6 +154,14 @@ pub fn rollout_items(lines: &[Value]) -> Vec<Value> {
                 Some("turn_aborted") => {
                     let reason = text(payload.get("reason"));
                     items.push(json!({ "type": "notice", "level": "warning", "text": if reason.is_empty() { "Run stopped".to_string() } else { format!("Run stopped ({reason})") } }));
+                }
+                Some("task_complete") => { over.insert(text(payload.get("turn_id"))); }
+                // A command its turn left running ends in a record of its own, after that turn's.
+                Some("item_completed") if payload["item"]["type"] == "CommandExecution" && over.contains(&text(payload.get("turn_id"))) => {
+                    let item = &payload["item"];
+                    let command = text(item["command"].as_array().map_or(item.get("command"), |words| words.last()));
+                    let job = crate::jobs::ended_job(&text(item.get("id")), &text(item.get("status")), &command, "", item["exit_code"].as_i64(), "");
+                    items.push(json!({ "type": "notice", "level": "info", "title": "Background task", "text": crate::jobs::job_end_line(&job), "at": payload["completed_at_ms"] }));
                 }
                 Some("mcp_tool_call_end") => {
                     let invocation = payload.get("invocation").filter(|value| value.is_object()).cloned().unwrap_or_else(|| json!({}));
@@ -356,7 +365,13 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 row
             }
             "contextCompaction" => json!({ "kind": "notice", "id": format!("hn{n}"), "level": "info", "text": "Earlier conversation was compacted" }),
-            "notice" => json!({ "kind": "notice", "id": format!("hn{n}"), "level": if item.get("level").and_then(Value::as_str) == Some("error") { "error" } else { "warning" }, "text": text(item.get("text")) }),
+            "notice" => {
+                let level = item["level"].as_str().filter(|level| matches!(*level, "error" | "info")).unwrap_or("warning");
+                let mut row = json!({ "kind": "notice", "id": format!("hn{n}"), "level": level, "text": text(item.get("text")) });
+                if item["title"].is_string() { row["title"] = item["title"].clone(); }
+                if item["at"].as_i64().is_some_and(|at| at > 0) { row["at"] = item["at"].clone(); }
+                row
+            }
             "toolCall" => {
                 let name = { let name = text(item.get("name")); if name.is_empty() { "tool".to_string() } else { name } };
                 let args = item.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -586,6 +601,18 @@ mod tests {
         let lines = parse_rollout(&[user("# AGENTS.md instructions for /w/proj\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("# AGENTS.md instructions\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("acp")].join("\n"));
         let items = items_to_chat_items(&rollout_items(&lines));
         assert_eq!(items.iter().map(|item| item["text"].as_str().unwrap_or_default()).collect::<Vec<_>>(), ["acp"]);
+    }
+
+    /// Recorded from Codex 0.180: a command that outlived its turn has an end of its own; one inside its turn is only a call.
+    #[test]
+    fn a_command_left_running_ends_as_one_line() {
+        let end = |turn: &str, exit: i64| json!({ "type": "event_msg", "payload": { "type": "item_completed", "turn_id": turn, "completed_at_ms": 1798542965055i64, "item": { "type": "CommandExecution", "id": "exec-1", "command": ["/bin/bash", "-lc", "sleep 12; echo finished"], "status": if exit == 0 { "completed" } else { "failed" }, "aggregated_output": "finished\n", "exit_code": exit } } });
+        let over = json!({ "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "t1" } });
+        let items = items_to_chat_items(&rollout_items(&[end("t1", 0), over, end("t2", 0), end("t1", 0), end("t1", 3)]));
+        assert_eq!(items, [
+            json!({ "kind": "notice", "id": "hn0", "level": "info", "title": "Background task", "text": "Background command \"sleep 12; echo finished\" completed (exit code 0)", "at": 1798542965055i64 }),
+            json!({ "kind": "notice", "id": "hn1", "level": "info", "title": "Background task", "text": "Background command \"sleep 12; echo finished\" failed (exit code 3)", "at": 1798542965055i64 }),
+        ]);
     }
 
     #[test]

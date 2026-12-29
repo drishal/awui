@@ -6,8 +6,9 @@
 // one request per field; an assistant message's tokens become a usage entry.
 // OpenCode's model entries carry provider settings, which can hold an API key:
 // only the fields named here are ever read from them.
-import type { AgentInfo, InteractionRequest, ModelInfo, TodoItem } from "../../shared/protocol.js";
+import type { AgentInfo, BackgroundJob, InteractionRequest, ModelInfo, TodoItem } from "../../shared/protocol.js";
 import { isObj, type Obj } from "./agent-events.js";
+import { endedJob, jobEndMessage } from "./jobs.js";
 import { isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
 import { isAgentTool } from "./subagents.js";
 import type { UsageEntry } from "./types.js";
@@ -133,6 +134,18 @@ export function toolResult(data: Obj, failed: boolean, name: string): { output: 
 }
 
 /**
+ * The message OpenCode writes itself when a background command or subagent ends, read as the job's
+ * end; null for its other synthetic messages (a restart, a goal, an instruction).
+ */
+export function backgroundEnd(payload: Obj): BackgroundJob | null {
+  const m = isObj(payload.metadata) ? payload.metadata : {};
+  const id = str(m.shellID) || str(m.childID);
+  if ((m.source !== "shell" && m.source !== "subagent") || !id) return null;
+  const body = /^<background-result[^>]*>\n([\s\S]*?)(?:\n\nExit code: [^\n]*)?\s*<\/background-result>\s*$/.exec(str(payload.text))?.[1];
+  return { ...endedJob(id, str(m.state), { label: str(payload.description), exitCode: m.exit, output: body ?? "" }), kind: m.source === "shell" ? "shell" : "task" };
+}
+
+/**
  * A session's messages (oldest first) as the Pi-family list historyToItems
  * reads. Interrupted steps keep what they wrote, marked stopped.
  */
@@ -190,8 +203,14 @@ export function transcriptOf(messages: unknown[]): Obj[] {
       case "compaction":
         if (m.status !== "failed") out.push({ role: "compactionSummary", ...stamp });
         break;
+      case "synthetic": {
+        const job = backgroundEnd(m);
+        // Told mid-run, it follows a call's result; after an answer it is what started the next run.
+        if (job) out.push(jobEndMessage(job, out.at(-1)?.role !== "toolResult", stamp));
+        break;
+      }
       default:
-        // idle, model-switched, agent-switched, system, synthetic: nothing to draw.
+        // idle, model-switched, agent-switched, system: nothing to draw.
         break;
     }
   }

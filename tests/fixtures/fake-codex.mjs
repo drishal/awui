@@ -296,7 +296,7 @@ async function streamThinking(thread, turn) {
   emit({ method: "item/completed", params: { item, threadId: thread.id, turnId: turn.id, completedAtMs: Date.now() } });
 }
 
-async function shellCall(thread, turn, command, { approval = false } = {}) {
+async function shellCall(thread, turn, command, { approval = false, background = false } = {}) {
   const id = `exec-${randomUUID()}`;
   const item = {
     type: "commandExecution",
@@ -306,7 +306,7 @@ async function shellCall(thread, turn, command, { approval = false } = {}) {
     command: `/bin/bash -lc '${command}'`,
     cwd: thread.cwd,
     processId: null,
-    source: "agent",
+    source: background ? "unifiedExecStartup" : "agent",
     status: "inProgress",
     commandActions: [{ type: "unknown", command }],
     aggregatedOutput: null,
@@ -336,6 +336,15 @@ async function shellCall(thread, turn, command, { approval = false } = {}) {
     record("decisions", { itemId: id, decision });
     accepted = decision === "accept" || decision === "acceptForSession";
     notify("thread/status/changed", { threadId: thread.id, status: { type: "active", activeFlags: [] } });
+  }
+  if (background) {
+    // As Codex 0.180 does: the call stays open past the turn, and only its own item says it ended.
+    setTimeout(() => {
+      Object.assign(item, { status: "completed", exitCode: 0, durationMs: 300, completedAtMs: Date.now(), aggregatedOutput: "finished\n" });
+      emit({ method: "item/commandExecution/outputDelta", params: { threadId: thread.id, turnId: turn.id, itemId: id, delta: "finished\n" } });
+      emit({ method: "item/completed", params: { item, threadId: thread.id, turnId: turn.id, completedAtMs: Date.now() } });
+    }, 300);
+    return;
   }
   if (state.cancelled || turn.status !== "inProgress") return;
   item.status = accepted ? "completed" : "declined";
@@ -473,6 +482,9 @@ async function runTurn(thread, input, { queued = false, turn: started = null } =
     } else if (text.includes("exec")) {
       await execScript(thread, turn);
       await streamMessage(thread, turn, "Checked the branch.");
+    } else if (text.includes("background")) {
+      await shellCall(thread, turn, "sleep 1; echo finished", { background: true });
+      await streamMessage(thread, turn, "STARTED");
     } else if (text.includes("tool")) {
       await shellCall(thread, turn, "ls");
       await streamMessage(thread, turn, "Listed the folder.");

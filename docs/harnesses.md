@@ -425,6 +425,17 @@ agent on this machine:
 
 ## Pitfalls already paid for
 
+- **A background command has two halves.** The call that starts it returns at
+  once, and the end arrives later as text written for the agent, often as a
+  "user" message, sometimes in a turn the harness starts by itself. Read both:
+  the start as a job (`jobsFromCall` in `harness/jobs.ts`, or the call's own
+  `facts.jobs`), the end through `endedJob` with `jobEndEvents` (live) and
+  `jobEndMessage` or `applyJobEnd` (history), so no client ever sees the raw
+  text. A turn the harness starts itself is announced with `busy`, before the
+  notice. Prove it with the scripted CLI's `background` prompt and
+  `expectEndedJob` (`tests/helpers/background-job.ts`; Rust's twin is in
+  `awui-harness`'s `testing.rs`).
+
 - **An adapter may run as an instance.** config.yml's `harnesses.instances`
   builds a second copy of a built-in (pi, omp, claude, codex, grok, dsh) with
   the instance's launch, then sets its `id`, `displayName` and `baseId` on the

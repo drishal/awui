@@ -12,10 +12,18 @@
 //   - The bg_task extension (Pi): `bg_task` / `bg_status` results carry the task
 //     (or the list of them) whole, and its `kendex-background-tasks:event`
 //     message says when one exits.
+//   - OpenCode: a `shell` result's metadata says `running` and names its shell.
+//   - Hermes: a `terminal` result holds a `proc_…` session.
+//   - DeepSeek Harness: a `bash` result says "started background job bash-…".
+//   - Grok and Codex say it outside the result, so their adapters state the job.
+//
+// Each of those five reads its own end record and hands over an `endedJob`,
+// which every client then shows as one line (`jobEndLine`).
 //
 // Pure, against recorded shapes. Everything is bounded: a job holds a short
 // label, a tail of output, and a widget cut to a few blocks of a few items.
-import type { BackgroundJob, JobBlock, JobTone, JobWidget } from "../../shared/protocol.js";
+import type { BackgroundJob, ChatItem, JobBlock, JobTone, JobWidget } from "../../shared/protocol.js";
+import type { HarnessEvent } from "./types.js";
 import { isObj, jobSurfaceOf, type Obj } from "./agent-events.js";
 
 const LABEL_CHARS = 300;
@@ -136,6 +144,9 @@ function bgTask(raw: Obj): BackgroundJob | null {
   };
 }
 
+/** DeepSeek Harness's answer to a backgrounded bash, or to one it moved there after its timeout. */
+const DSH_BACKGROUND = /(?:^started background job |; moved to background job )([\w-]+)\]?\s*$/;
+
 /** `awui jobwatch`'s first line, from a call that ran it: a job in a tmux session, its log followed by job-files.ts. */
 const JOBWATCH_LINE = /^jobwatch: (jw-[0-9a-f]{8}) \//m;
 const JOBWATCH_CALL = /\bawui(?:-serve)?\s+jobwatch\s+(?:--tmux[ =]\S+\s+)?(?:--\s+)?/;
@@ -170,6 +181,10 @@ export function jobsFromCall(name: string, args: unknown, details: unknown, outp
     const title = str(a.description) || str(a.i) || str(a.intent);
     return [{ id: watched, kind: "shell", status: "running", label: oneLine(command.slice(launched.index + launched[0].length) || watched, LABEL_CHARS), ...(title ? { title: oneLine(title, TITLE_CHARS) } : {}) }];
   }
+  // OpenCode's shell, Hermes's terminal, and DSH's bash: asked for, or moved there after a timeout.
+  const shell = d.status === "running" ? str(d.shellID) : "";
+  const moved = shell || (/^proc_\w+$/.test(str(d.session_id)) ? str(d.session_id) : name === "bash" ? (DSH_BACKGROUND.exec(output)?.[1] ?? "") : "");
+  if (moved) return [{ id: moved, kind: "shell", status: "running", label: oneLine(command || moved, LABEL_CHARS), ...(str(a.description) ? { title: oneLine(str(a.description), TITLE_CHARS) } : {}) }];
   const surface = jobSurfaceOf(name, a);
   if (Array.isArray(d.jobs) && (surface === "wait" || surface === "list")) {
     const jobs = d.jobs.filter(isObj).map(ompJob).filter((j): j is BackgroundJob => j !== null);
@@ -216,14 +231,63 @@ export function jobReports(customType: unknown, content: unknown, details: unkno
     return job ? [{ ...job, ...(out ? { output: tail(out) } : {}) }] : [];
   }
   if (customType === "background-task" && Array.isArray(d.jobs)) {
-    return d.jobs.filter(isObj).flatMap((j): BackgroundJob[] => (str(j.id) ? [{ id: str(j.id), kind: "shell", status: status(j.status), label: oneLine(str(j.label) || str(j.id), LABEL_CHARS), ...(str(j.title) ? { title: oneLine(str(j.title), TITLE_CHARS) } : {}) }] : []));
+    return d.jobs.filter(isObj).flatMap((j): BackgroundJob[] => (str(j.id) ? [endedJob(str(j.id), str(j.status), { label: str(j.label), title: str(j.title), exitCode: j.exitCode, output: str(j.output) })] : []));
   }
+
   return [];
 }
 
-/** A Claude Code task's state (a `task_notification` or `task_updated` frame), as a report. */
+/** How a harness says a job ended, bounded. A command that ran to its end but exited badly failed, whatever the harness calls it. */
+export function endedJob(id: string, state: string, more: { label?: string; title?: string; exitCode?: unknown; output?: string } = {}): BackgroundJob {
+  const exit = num(more.exitCode);
+  const said = status(state);
+  return {
+    id,
+    kind: "shell",
+    status: said === "done" && exit !== undefined && exit !== 0 ? "failed" : said,
+    label: oneLine(more.label || id, LABEL_CHARS),
+    ...(more.title?.trim() ? { title: oneLine(more.title, TITLE_CHARS) } : {}),
+    ...(exit !== undefined ? { exitCode: exit } : {}),
+    ...(more.output?.trim() ? { output: tail(more.output.trim()) } : {}),
+  };
+}
+
+/** A job's end as the one line the chat shows for it, in the words Claude Code uses for its own. */
+export function jobEndLine(job: BackgroundJob): string {
+  const how = job.status === "done" ? "completed" : job.status === "failed" ? "failed" : job.status === "stopped" ? "was stopped" : "is still running";
+  return `Background ${job.kind === "task" ? "agent" : "command"} "${cut(job.title ?? job.label, WORD_CHARS)}" ${how}${job.exitCode !== undefined ? ` (exit code ${job.exitCode})` : ""}`;
+}
+
+/** The same end as history's message for it: historyToItems draws the line and tells the call that started the job. */
+export function jobEndMessage(job: BackgroundJob, wakes: boolean, stamp: Obj): Obj {
+  return { role: "custom", customType: "background-task", display: true, content: jobEndLine(job), details: { jobs: [job] }, ...(wakes ? { wakes: true } : {}), ...stamp };
+}
+
+/** The end reported to a transcript an adapter builds itself: the line, and the calls that hold the job. */
+export function applyJobEnd(items: ChatItem[], job: BackgroundJob, id: string, wakes: boolean, at: number | undefined): void {
+  for (const item of items) if (item.kind === "tool" && item.jobs) item.jobs = applyJobReports(item.jobs, [job], at) ?? item.jobs;
+  items.push({ kind: "notice", id, level: "info", title: "Background task", text: jobEndLine(job), ...(wakes ? { wakes: true } : {}), ...(at !== undefined ? { at } : {}) });
+}
+
+/** The end reported live. `wakes` when it began a run, which the adapter has already said is busy. */
+export function jobEndEvents(job: BackgroundJob, wakes: boolean): HarnessEvent[] {
+  return [
+    { type: "job_reports", jobs: [job] },
+    { type: "notice", level: "info", title: "Background task", text: jobEndLine(job), ambient: false, ...(wakes ? { wakes } : {}) },
+  ];
+}
+
+/** Claude Code's sentence for a task's end, which the notice shows whole. */
+const CLAUDE_END = /^(?:Background command|Agent|Monitor) "/;
+
+/**
+ * A Claude Code task's state (a `task_notification` or `task_updated` frame), as a report. Its usual
+ * summary is a sentence about the end: the exit code is read from it, and the job keeps its own name.
+ */
 export function claudeTaskReport(id: string, state: string, summary: string): BackgroundJob {
-  return { id, kind: "shell", status: status(state), label: id, ...(summary.trim() ? { title: oneLine(summary, TITLE_CHARS) } : {}) };
+  const ended = CLAUDE_END.test(summary.trim());
+  const exit = ended ? /exit code (\d+)\)?\s*$/.exec(summary)?.[1] : undefined;
+  return { id, kind: "shell", status: status(state), label: id, ...(summary.trim() && !ended ? { title: oneLine(summary, TITLE_CHARS) } : {}), ...(exit ? { exitCode: Number(exit) } : {}) };
 }
 
 /** Claude Code's `<task-notification>` (its file's record of a background task ending) as a report. */

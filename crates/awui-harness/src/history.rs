@@ -20,7 +20,7 @@ enum Item {
     User { id: String, text: String, at: Option<i64>, image_count: usize, images: Vec<Value> },
     Assistant { id: String, text: String, thinking: String, at: Option<i64>, model: Option<String>, error: Option<String> },
     Tool(Tool),
-    Notice { id: String, title: Option<String>, text: String, detail: Option<String>, format: Option<String>, at: Option<i64> },
+    Notice { id: String, title: Option<String>, text: String, detail: Option<String>, format: Option<String>, at: Option<i64>, wakes: bool },
 }
 
 #[derive(Debug)]
@@ -96,7 +96,7 @@ enum Projection {
     BranchSummary,
     /// A page a script's inner call published: the script's call id and the reference.
     ScriptPage(String, Value),
-    Custom { kind: Option<String>, text: String, details: Option<Value>, display: bool, at: Option<i64> },
+    Custom { kind: Option<String>, text: String, details: Option<Value>, display: bool, at: Option<i64>, wakes: bool },
 }
 
 type Record = Projection;
@@ -159,11 +159,12 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
                 }
                 // A harness whose own list keeps what stood before its compaction (OpenCode): the notice, nothing dropped.
                 "compactionSummary" => Projection::Items(vec![compaction_notice(at)]),
-                "branchSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at }]),
+                "branchSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at, wakes: false }]),
                 "custom" => Projection::Custom {
                     kind: message.get("customType").and_then(Value::as_str).map(str::to_string),
                     text: text_of(message.get("content"), false), details: message.get("details").cloned(),
                     display: message.get("display").and_then(Value::as_bool) == Some(true), at,
+                    wakes: message.get("wakes").and_then(Value::as_bool) == Some(true),
                 },
                 "toolResult" => {
                     let output = text_of(message.get("content"), true);
@@ -184,7 +185,7 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
         "custom_message" => Projection::Custom {
             kind: entry.get("customType").and_then(Value::as_str).map(str::to_string),
             text: text_of(entry.get("content"), false), details: entry.get("details").cloned(),
-            display: entry.get("display").and_then(Value::as_bool) == Some(true), at: None,
+            display: entry.get("display").and_then(Value::as_bool) == Some(true), at: None, wakes: false,
         },
         _ => Projection::Empty,
     }
@@ -293,14 +294,14 @@ impl History {
         }
     }
 
-    fn custom(&mut self, kind: Option<&str>, text: &str, details: Option<&Value>, display: bool, at: Option<i64>) {
+    fn custom(&mut self, kind: Option<&str>, text: &str, details: Option<&Value>, display: bool, at: Option<i64>, wakes: bool) {
         self.report(&crate::jobs::job_reports(kind, text, details), &crate::subagents::message_reports(kind, text, details), at);
         if !display { return; }
         let text = text.trim();
         if text.is_empty() { return; }
         let Some((title, summary, detail, markdown)) = extension_message_text(kind,text) else { return };
         let format = markdown.map(|format| format.to_string());
-        self.push(Item::Notice { id: String::new(), title:Some(title),text:summary,detail:Some(detail),format,at });
+        self.push(Item::Notice { id: String::new(), title:Some(title),text:summary,detail:Some(detail),format,at,wakes });
     }
 
     fn finish(mut self) -> Vec<Value> {
@@ -321,12 +322,13 @@ impl History {
                     if let Some(error) = error { row["error"] = json!(error); }
                     row
                 }
-                Item::Notice { id, title, text, detail, format, at } => {
+                Item::Notice { id, title, text, detail, format, at, wakes } => {
                     let mut row = json!({"kind":"notice","id":id,"level":"info","text":text});
                     stamp(&mut row, at);
                     if let Some(title) = title { row["title"] = json!(title); }
                     if let Some(detail) = detail { row["detail"] = json!(detail); }
                     if let Some(format) = format { row["detailFormat"] = json!(format); }
+                    if wakes { row["wakes"] = json!(true); }
                     // The transcript starts at this compaction: what came before it is read apart.
                     if out.is_empty() && row["text"] == COMPACTED { row["earlier"] = json!(true); }
                     row
@@ -433,7 +435,7 @@ pub(crate) fn earlier_items_file(file: &std::path::Path, at: Option<i64>, omp: b
 enum Part { Shown, Earlier(Option<i64>) }
 
 fn compaction_notice(at: Option<i64>) -> Item {
-    Item::Notice { id: String::new(), title: None, text: COMPACTED.to_string(), detail: None, format: None, at }
+    Item::Notice { id: String::new(), title: None, text: COMPACTED.to_string(), detail: None, format: None, at, wakes: false }
 }
 pub(crate) const COMPACTED: &str = "Earlier conversation was compacted";
 
@@ -540,8 +542,8 @@ fn items_file(file: &std::path::Path, omp: bool, part: Part) -> std::io::Result<
                 history.result(result);
             }
             Projection::Compaction { at, .. } => history.push(compaction_notice(at)),
-            Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
-            Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
+            Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None, wakes: false }),
+            Projection::Custom { kind, text, details, display, at, wakes } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at, wakes),
             Projection::ScriptPage(script, page) => history.script_page(&script, page),
             Projection::Empty => {}
         }
@@ -602,8 +604,8 @@ fn finish_pi(mut entries: Entries) -> Vec<Value> {
             Projection::Items(items) => history.append(items),
             Projection::Result(result) => history.result(result),
             Projection::Compaction { at, .. } => history.push(compaction_notice(at)),
-            Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
-            Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
+            Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None, wakes: false }),
+            Projection::Custom { kind, text, details, display, at, wakes } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at, wakes),
             Projection::ScriptPage(script, page) => history.script_page(&script, page),
             Projection::Empty => {}
         }

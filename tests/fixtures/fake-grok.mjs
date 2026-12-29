@@ -350,6 +350,25 @@ async function turn(id, text) {
     endTurn(id);
     return;
   }
+  if (text.includes("background")) {
+    // Recorded from Grok 2.0.25: the call returns at once, the end arrives as `task_completed`, and
+    // Grok then tells the agent in a hidden prompt, whose turn answers no request of the client's.
+    const task = `call-bg-${++toolSeq}`;
+    const command = "sleep 1; echo finished";
+    const rawInput = { command, description: "Sleep then finish" };
+    send({ sessionUpdate: "tool_call", toolCallId: task, title: command, rawInput, _meta: { "x.ai/tool": { name: "run_terminal_command" } } });
+    send({ sessionUpdate: "tool_call_update", toolCallId: task, status: "completed", content: [{ type: "content", content: { type: "text", text: "Background task 540620 started" } }], rawInput, rawOutput: { type: "BackgroundTaskStarted", task_id: task, task_type: "bash", status: "running", command } });
+    send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "STARTED" } });
+    endTurn(id);
+    await sleep(300);
+    send({ sessionUpdate: "task_completed", task_snapshot: { task_id: task, command, output: "finished\n", exit_code: 0, signal: null, completed: true, kind: "bash", explicitly_killed: false, description: rawInput.description }, will_wake: true });
+    send({ sessionUpdate: "user_message_chunk", content: { type: "text", text: '<system-reminder>\nBackground task "540620" completed (exit code: 0).\n</system-reminder>' }, _meta: { hideFromScrollback: true } });
+    send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "NOTED" } });
+    await sleep(100);
+    send({ sessionUpdate: "turn_completed", usage: usage() });
+    writeSummary();
+    return;
+  }
   if (text.includes("tool")) {
     send({ sessionUpdate: "agent_message_chunk", content: [{ type: "text", text: "grok says " }] });
     const callId = `call-tool-${++toolSeq}`;

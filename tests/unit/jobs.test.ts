@@ -106,7 +106,8 @@ describe("Claude Code's background tasks", () => {
     expect(jobsFromCall("TaskStop", { task_id: "b0c" }, { message: "Successfully stopped task: b0c (tail -f x)", task_id: "b0c" }, "")?.[0]).toMatchObject({ id: "b0c", status: "stopped" });
     expect(jobsFromCall("TaskStop", { task_id: "b0c" }, "Error: No task found with ID: b0c", "Error: No task found")).toBeNull();
     const notice = claudeTaskNotice("<task-notification>\n<task-id>b11</task-id>\n<status>failed</status>\n<summary>Background command \"Launch\" failed with exit code 144</summary>\n</task-notification>");
-    expect(notice).toMatchObject({ id: "b11", status: "failed", title: 'Background command "Launch" failed with exit code 144' });
+    // The sentence is the notice's; the job keeps the name its call gave it.
+    expect(notice).toEqual({ id: "b11", kind: "shell", status: "failed", label: "b11", exitCode: 144 });
   });
 });
 

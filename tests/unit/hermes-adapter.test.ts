@@ -9,6 +9,7 @@ import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { ToolItem, WorkspaceInfo } from "../../src/shared/protocol.js";
 import { toolSentence } from "../../src/shared/tool-row.js";
 import { tempDir } from "../helpers/app.js";
+import { expectEndedJob, jobNotice } from "../helpers/background-job.js";
 
 const script = path.join(import.meta.dirname, "..", "fixtures", "fake-hermes.mjs");
 chmodSync(script, 0o755);
@@ -569,6 +570,15 @@ describe("hermes adapter (scripted gateway)", () => {
     expect(statuses).toContain("MoA · 2/2 references done");
     expect(statuses).toContain("MoA · aggregating with opencode-go:glm-5.3");
     expect(chat.snapshot().extensionStatus).toEqual({});
+  });
+
+  it("shows a background command as a job, and its end as one line that starts the agent's next turn", async () => {
+    const { chat, live } = await openChat();
+    await chat.send("background please", "normal");
+    await until(() => chat.snapshot().items.some((i) => i.kind === "tool" && i.jobs?.[0]?.status === "running" && i.jobs[0].startedAt !== undefined));
+    await until(() => chat.status === "idle" && jobNotice(chat.snapshot().items) !== undefined && chat.snapshot().items.some((i) => i.kind === "assistant" && i.text === "NOTED"));
+    expectEndedJob(chat.snapshot().items, true);
+    expectEndedJob(await live.history(), true);
   });
 });
 
