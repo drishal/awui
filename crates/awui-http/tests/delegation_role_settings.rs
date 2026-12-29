@@ -108,6 +108,16 @@ async fn delegation_roles_round_trip_without_disturbing_orchestration_or_restart
     let (status, saved) = request(app.clone(), &state, "PUT", "/api/settings", json!({"orchestrationRoles":[minimal.clone()]})).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["values"]["orchestrationRoles"], json!([minimal]));
+
+    // A page that loaded before the reviewer was saved may not save its own list over it.
+    let before = std::fs::read_to_string(temporary.0.join("config/config.yml")).unwrap();
+    let (status, stale) = request(app.clone(), &state, "PUT", "/api/settings", json!({"orchestrationRoles":[role.clone()],"orchestrationRolesBase":[role.clone()]})).await;
+    assert_eq!((status, stale["code"].as_str()), (StatusCode::CONFLICT, Some("settings_conflict")), "{stale}");
+    assert_eq!(std::fs::read_to_string(temporary.0.join("config/config.yml")).unwrap(), before);
+    // The list as the server sent it, nulls and all, is current.
+    let base = json!([{"id":"reviewer","route":"Review changes.","harness":null,"model":null}]);
+    let (status, saved) = request(app.clone(), &state, "PUT", "/api/settings", json!({"orchestrationRoles":[minimal.clone(), role.clone()],"orchestrationRolesBase":base})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
     let (status, saved) = request(app.clone(), &state, "PUT", "/api/settings", json!({"orchestrationRoles":[]})).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["values"]["orchestrationRoles"], json!([]));

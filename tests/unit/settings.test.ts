@@ -261,7 +261,11 @@ describe("settings", () => {
     expect(readFileSync(file, "utf8")).toContain("allowedModels: [ fake/acme/** ]");
     // No fields the editor does not know are necessary for an unchanged role: the Rust and TS wire shapes agree.
     expect(writeSettings(ctx, { orchestrationRoles: [{ id: "reviewer", route: "Review changes." }] }).values.orchestrationRoles).toEqual([{ id: "reviewer", route: "Review changes." }]);
-    expect(writeSettings(ctx, { orchestrationRoles: [] }).values.orchestrationRoles).toEqual([]);
+    // A page that loaded before the reviewer was saved may not save its own list over it; the list as served is current.
+    const before = readFileSync(file, "utf8");
+    expect(() => writeSettings(ctx, { orchestrationRoles: [role], orchestrationRolesBase: [role] })).toThrow(expect.objectContaining({ status: 409, code: "settings_conflict" }));
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(writeSettings(ctx, { orchestrationRoles: [], orchestrationRolesBase: [{ id: "reviewer", route: "Review changes.", harness: null }] }).values.orchestrationRoles).toEqual([]);
     expect(readFileSync(file, "utf8")).not.toContain("roles:");
     expect(settingsPatchSchema.safeParse({ orchestrationRoles: [{ id: "not valid", route: "No." }] }).success).toBe(false);
   });

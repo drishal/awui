@@ -3278,6 +3278,8 @@ export const settingsPatchSchema = z
     orchestrationAllowedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
     orchestrationDeniedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
     orchestrationRoles: z.array(delegationRolePatchSchema).max(64).optional(),
+    /** The roles as the page loaded them, sent with `orchestrationRoles`: a save over a list that changed since is refused 409 `settings_conflict`. */
+    orchestrationRolesBase: z.array(z.unknown()).max(64).optional(),
     desktopBackground: z.boolean().optional(),
     /** The whole list, in order: what is missing is removed. A blank env value keeps the stored one. */
     acpAgents: z.array(acpAgentPatchSchema).max(16).optional(),

@@ -4258,6 +4258,9 @@ async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
         );
     }
     if let Err(error) = awui_core::settings_edit::write_patch(&file, &patch) {
+        if error.kind == awui_core::settings_edit::SettingsErrorKind::Conflict {
+            return error_response(StatusCode::CONFLICT, "settings_conflict", &error.message, None);
+        }
         let schema = error.kind == awui_core::settings_edit::SettingsErrorKind::Schema;
         return error_response(
             if schema {

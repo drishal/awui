@@ -398,7 +398,10 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (d.orchestrationEnabled !== v.orchestrationEnabled) p.orchestrationEnabled = d.orchestrationEnabled;
   if (!same(d.orchestrationAllowedModels, v.orchestrationAllowedModels)) p.orchestrationAllowedModels = [...d.orchestrationAllowedModels];
   if (!same(d.orchestrationDeniedModels, v.orchestrationDeniedModels)) p.orchestrationDeniedModels = [...d.orchestrationDeniedModels];
-  if (rolesChanged(d.orchestrationRoles, v.orchestrationRoles)) p.orchestrationRoles = rolesPatchOf(d.orchestrationRoles, v.orchestrationRoles);
+  if (rolesChanged(d.orchestrationRoles, v.orchestrationRoles)) {
+    p.orchestrationRoles = rolesPatchOf(d.orchestrationRoles, v.orchestrationRoles);
+    p.orchestrationRolesBase = v.orchestrationRoles;
+  }
   if (d.desktopBackground !== v.desktopBackground) p.desktopBackground = d.desktopBackground;
   // ACP agents compare as the form holds them: the argument and env lines are its own spelling.
   if (JSON.stringify(d.acpAgents) !== JSON.stringify(v.acpAgents.map(settingsToAcpRow))) p.acpAgents = d.acpAgents.map(acpRowToPatch);

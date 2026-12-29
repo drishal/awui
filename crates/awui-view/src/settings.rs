@@ -205,6 +205,8 @@ impl SettingsDraft {
             let changed = if *key == "textScale" { now.as_f64().unwrap_or(1.0) != before.as_f64().unwrap_or(1.0) } else { now != before };
             if changed {
                 let now = if *key == "orchestrationRoles" { role_defaults_for_changed_roles(now) } else { now };
+                // The list as it loaded: the server refuses a save over roles an agent changed since.
+                if *key == "orchestrationRoles" { patch.insert("orchestrationRolesBase".into(), serde_json::to_value(&self.baseline.values.orchestration_roles).unwrap_or_default()); }
                 patch.insert((*key).to_string(), now);
             }
         }
@@ -534,13 +536,17 @@ mod tests {
         // An untouched saved document is not a save, and does not invent execution defaults.
         assert_eq!(draft.patch(), json!({}));
         draft.values.orchestration_roles[0].prompt = Some("Read only.".into());
-        assert_eq!(draft.patch(), json!({"orchestrationRoles":[{"id":"explorer","route":"Find paths.","prompt":"Read only.","access":"read-only","isolation":"none","harness":null,"model":null,"thinkingLevel":null,"maxDepth":0}]}));
+        let patch = draft.patch();
+        assert_eq!(patch["orchestrationRoles"], json!([{"id":"explorer","route":"Find paths.","prompt":"Read only.","access":"read-only","isolation":"none","harness":null,"model":null,"thinkingLevel":null,"maxDepth":0}]));
+        // The list as it loaded rides along, so the server can refuse a save over roles an agent changed since.
+        assert_eq!(patch["orchestrationRolesBase"][0]["route"], "Find paths.");
+        assert!(patch["orchestrationRolesBase"][0].get("prompt").is_none_or(Value::is_null));
         draft.values.orchestration_roles[0].harness = Some("fake".into());
         assert_eq!(draft.patch()["orchestrationRoles"][0]["harness"], "fake");
         draft.values.orchestration_roles[0].harness = None;
         assert_eq!(draft.patch()["orchestrationRoles"][0]["harness"], Value::Null);
         draft.values.orchestration_roles.clear();
-        assert_eq!(draft.patch(), json!({"orchestrationRoles":[]}));
+        assert_eq!(draft.patch()["orchestrationRoles"], json!([]));
     }
 
     #[test]

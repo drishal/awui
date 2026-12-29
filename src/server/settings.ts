@@ -335,11 +335,22 @@ function lockout(effective: ReturnType<typeof loadConfig>, who: Requester): stri
  * rules, host names), then the start-up refusals (other devices with no login
  * to sign in with, no usable workspace root).
  */
+/** JSON with keys sorted and unset (null or missing) fields left out, so two spellings of one list compare equal. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).filter(([, field]) => field !== null && field !== undefined).sort(([a], [b]) => a.localeCompare(b)))
+    : item);
+}
+
 export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: Requester = THIS_MACHINE): ServerSettings {
   const file = fileOf(ctx);
   if (!file) throw new ChatError(409, "no_settings_folder", "This server runs without a settings folder (AWUI_CONFIG_DIR is empty)");
   const doc = parseDocument(readFile(file));
   if (doc.errors.length > 0) throw invalid(`${CONFIG_FILE} is not valid YAML; fix it by hand first`);
+  // The role list is saved whole, so a page that loaded before an agent saved a role must not drop it.
+  if (patch.orchestrationRolesBase !== undefined && canonical(patch.orchestrationRolesBase) !== canonical(parseConfig(readFile(file), file).orchestration?.roles ?? [])) {
+    throw new ChatError(409, "settings_conflict", "Delegation roles changed since Settings opened (an agent may have saved one). Reopen Settings to see them, then make the change again.");
+  }
   const set = (keys: string[], value: unknown) => {
     const empty = value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
     if (empty) doc.deleteIn(keys);

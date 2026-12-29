@@ -98,6 +98,8 @@ pub enum SettingsErrorKind {
     Lockout,
     /// A combination the file may not hold (the normalizer on without its endpoint).
     Invalid,
+    /// The page saved over a list someone else changed after it loaded (an agent's `role_propose`).
+    Conflict,
 }
 
 impl SettingsError {
@@ -105,6 +107,13 @@ impl SettingsError {
         Self {
             message: message.into(),
             kind: SettingsErrorKind::Schema,
+        }
+    }
+
+    fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: SettingsErrorKind::Conflict,
         }
     }
 
@@ -119,6 +128,15 @@ impl SettingsError {
 impl std::fmt::Display for SettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
+    }
+}
+
+/// A JSON value with every null field left out, so an unset field reads the same however a client spelled it.
+fn without_nulls(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(map.iter().filter(|(_, value)| !value.is_null()).map(|(key, value)| (key.clone(), without_nulls(value))).collect()),
+        serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(without_nulls).collect()),
+        other => other.clone(),
     }
 }
 
@@ -878,6 +896,13 @@ pub fn write_patch(
     let yaml_text = text.clone();
     let yaml_doc: serde_norway::Value = serde_norway::from_str(&yaml_text).unwrap_or_default();
     let acp_ids = crate::user_config::reference_acp_ids(&yaml_doc);
+    // The role list is saved whole, so a page that loaded before an agent saved a role must not drop it.
+    if let Some(base) = patch.get("orchestrationRolesBase") {
+        let current = serde_json::to_value(existing.orchestration.as_ref().map(|block| block.roles.clone()).unwrap_or_default()).unwrap_or_default();
+        if without_nulls(base) != without_nulls(&current) {
+            return Err(SettingsError::conflict("Delegation roles changed since Settings opened (an agent may have saved one). Reopen Settings to see them, then make the change again."));
+        }
+    }
     let mut working = existing.clone();
     if let Some(value) = patch.get("harnessInstances") {
         working.instances = crate::user_config::instance_entries_patch(value, &existing, &acp_ids).map_err(SettingsError::schema)?;
@@ -891,7 +916,7 @@ pub fn write_patch(
     }
     let mut models = existing.models.clone();
     for (name, value) in patch {
-        if name == "harnessInstances" { continue; }
+        if name == "harnessInstances" || name == "orchestrationRolesBase" { continue; }
         if name == "acpAgents" {
             let entries=crate::user_config::acp_entries_patch(value,&existing).map_err(SettingsError::schema)?;
             set_path(&mut lines,"harnesses.acp",None);
