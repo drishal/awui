@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { islandBubble, islandEvent, islandNotes, islandSections, NO_PEEK, PEEK_MS, PEEK_QUIET_MS, PEEK_RUN_MS, peekAt, VOICE_NOTE, type IslandInput } from "../../src/web/island.js";
+import { endedIds, islandBubble, islandEvent, islandNotes, islandSections, NO_PEEK, PEEK_MS, PEEK_QUIET_MS, PEEK_RUN_MS, peekAt, VOICE_NOTE, type IslandInput } from "../../src/web/island.js";
 import type { DelegatedTaskView, TodoItem } from "../../src/shared/protocol.js";
 
 const git: IslandInput["git"] = { branch: "main", head: "abc", files: [], more: 0, counts: { conflicts: 0 } as NonNullable<IslandInput["git"]>["counts"], operation: null } as unknown as IslandInput["git"];
@@ -59,6 +59,13 @@ describe("what the island says", () => {
     const done = task("a", { state: "result_available", outcome: "done" });
     const job = { id: "j", label: "Tests", status: "failed" } as IslandInput["background"][number];
     expect(islandNotes({ ...idle, tasks: [done] })[0]).toMatchObject({ id: "ended", label: "Task a", detail: "Agent finished", mark: "done" });
+    // Looked at once, it is not named again; one that ended since is, alone.
+    const build = { id: "b1", label: "nix build", kind: "shell", status: "done", toolId: "t1" } as IslandInput["background"][number];
+    const over = { ...idle, tasks: [done], background: [build] };
+    expect(endedIds({ ...over, tasks: [done, task("b")] })).toEqual(["a", "b1"]);
+    expect(islandNotes(over, new Set(["a"]))[0]).toMatchObject({ id: "ended", label: "nix build", detail: "Job finished" });
+    expect(islandNotes(over, new Set(["a", "b1"])).map((note) => note.id)).toEqual(["git"]);
+    expect(islandSections(over)).toContain("activity");
     expect(islandNotes({ ...idle, tasks: [done], background: [job] })[0]).toMatchObject({ label: "1 agent, 1 job finished", detail: "1 failed", mark: "failed" });
     expect(ids({ ...idle, tasks: [done, task("b")] })).toEqual(["workers", "git"]);
   });

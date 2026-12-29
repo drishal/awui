@@ -90,6 +90,12 @@ pub struct IslandUi {
     /// The chat last looked at and how it stood: what differs from it is news.
     baseline: Option<(String, Input)>,
     settle_at: Option<f64>,
+    /// Activity was on show at the last poll; once it is left, what had ended by then is `seen` (by chat: a job's id is only
+    /// its chat's own) and the pill stops naming it.
+    looking: bool,
+    seen: std::collections::HashSet<(String, String)>,
+    /// When an ended job's moment on show is over (epoch ms): nothing else would wake a window at rest for it.
+    gone_at: Option<f64>,
     /// Its row in the dock opening or closing: how much of it there was, since when, and whether it is to stay.
     row: Option<(f32, f64, bool)>,
     /// The words last drawn, so a change that arrives by itself still crosses over.
@@ -99,6 +105,9 @@ pub struct IslandUi {
 impl IslandUi {
     /// The pointer on it, or a keyboard in it: nothing peeks, so what is about to be pressed does not move away.
     fn held(&self) -> bool { self.hover || self.focus }
+
+    #[cfg(test)]
+    pub(crate) fn said(&self) -> &str { &self.said }
 
     fn spoke(&self) -> bool { self.said.starts_with("voice/") }
 
@@ -185,6 +194,7 @@ pub(crate) fn input(s: &State) -> Input {
             let ended = |outcome: &str| over && task.outcome.as_deref() == Some(outcome);
             Task { live: !over, done: ended("done"), failed: ended("failed"), id: task.id, title: task.title, asking: task.asking }
         }).collect(),
+        seen: s.session.as_ref().map(|session| s.island.seen.iter().filter(|(chat, _)| *chat == session.chat_id).map(|(_, id)| id.clone()).collect()).unwrap_or_default(),
         todos: s.todos.iter().map(|todo| awui_view::todo_tree::TodoItem { phase: todo.phase.clone(), text: todo.text.clone(), status: todo.status.clone() }).collect(),
         recap: s.recap().map(|recap| Recap { counts: awui_view::work_recap::recap_counts(&recap.recap), failed: !recap.recap.issues.is_empty() || recap.recap.tests.iter().any(|test| test.failed == Some(true)) }),
         git,
@@ -212,9 +222,23 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
         if t - since > ROW_FOR { s.island.row = None; } else { tx.wake_after(Duration::ZERO); }
         changed = true;
     }
+    let looking = s.island.open && s.island.shown == Some(Section::Activity);
+    if std::mem::replace(&mut s.island.looking, looking) && !looking
+        && let Some(chat) = s.session.as_ref().map(|session| session.chat_id.clone()).filter(|chat| s.island.baseline.as_ref().is_some_and(|(id, _)| id == chat)) {
+        let current = input(s);
+        s.island.seen.extend(island::ended_ids(&current).map(|id| (chat.clone(), id.to_string())));
+        s.island.dirty = true;
+    }
+    if s.island.gone_at.is_some_and(|at| s.wall_now() >= at) {
+        s.island.dirty = true;
+        changed = true;
+    }
+    wake_gone(s, tx);
     let due = s.island.settle_at.is_some_and(|at| now >= at);
     if std::mem::take(&mut s.island.dirty) || due {
         let current = input(s);
+        s.island.gone_at = awui_view::jobs::next_gone(&awui_view::jobs::chat_jobs(&s.chat_items), s.wall_now());
+        wake_gone(s, tx);
         // Dictation needs the row whatever else there is to say, and even where the panel holds the status.
         let said = match (s.voice.speaking(), crate::composer_ui::status_in_panel(s)) {
             (true, _) => format!("voice/{}{}", s.voice.landed, said(&current)),
@@ -231,7 +255,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
         let same = s.island.baseline.as_ref().is_some_and(|(id, _)| *id == chat);
         if !same {
             // Another chat: how it stands is not news, and nothing of the last one stays open.
-            s.island = IslandUi { baseline: Some((chat, current)), said, hover: s.island.hover, ..Default::default() };
+            s.island = IslandUi { baseline: Some((chat, current)), said, hover: s.island.hover, seen: std::mem::take(&mut s.island.seen), gone_at: s.island.gone_at, ..Default::default() };
             return true;
         }
         // A section that empties under the person slides out for the next, as its tab would have; with none left it shuts.
@@ -284,6 +308,10 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
         crate::wake_again(tx, Duration::from_secs_f64(((at - now) / 1000.0).max(0.001)));
     }
     changed
+}
+
+fn wake_gone(s: &State, tx: &mut rune::Tx) {
+    if let Some(at) = s.island.gone_at { crate::wake_again(tx, Duration::from_secs_f64(((at - s.wall_now()) / 1000.0).max(0.001))); }
 }
 
 /// What `said` makes of an island with nothing to say.

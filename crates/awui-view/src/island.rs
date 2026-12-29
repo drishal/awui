@@ -116,6 +116,8 @@ pub struct Input {
     pub jobs: Option<JobProgress>,
     pub background: Vec<Job>,
     pub tasks: Vec<Task>,
+    /// The ended jobs and agents the person has opened the island on: they keep their rows and are not named again.
+    pub seen: HashSet<String>,
     pub todos: Vec<TodoItem>,
     pub recap: Option<Recap>,
     pub git: Option<Git>,
@@ -225,11 +227,18 @@ pub fn notes(input: &Input) -> Vec<Note> {
     notes
 }
 
-/// Work that is over still has its rows (an answer to open, an output to read), so something has to lead to them.
+/// What is over and still listed.
+pub fn ended_ids(input: &Input) -> impl Iterator<Item = &str> {
+    input.tasks.iter().filter(|task| !task.live).map(|task| task.id.as_str())
+        .chain(input.background.iter().filter(|job| job.status != "running").map(|job| job.id.as_str()))
+}
+
+/// Work that is over still has its rows (an answer to open, an output to read), so something has to lead to them until they
+/// were looked at.
 fn ended_note(input: &Input) -> Option<Note> {
     let how = |done: bool, failed: bool| if done { "finished" } else if failed { "failed" } else { "stopped" };
-    let over: Vec<(&str, &str, &str)> = input.tasks.iter().map(|task| ("Agent", task.title.as_str(), how(task.done, task.failed)))
-        .chain(input.background.iter().map(|job| ("Job", job.label.as_str(), how(job.status == "done", job.status == "failed"))))
+    let over: Vec<(&str, &str, &str)> = input.tasks.iter().filter(|task| !input.seen.contains(&task.id)).map(|task| ("Agent", task.title.as_str(), how(task.done, task.failed)))
+        .chain(input.background.iter().filter(|job| !input.seen.contains(&job.id)).map(|job| ("Job", job.label.as_str(), how(job.status == "done", job.status == "failed"))))
         .collect();
     let failed = over.iter().filter(|one| one.2 == "failed").count();
     let (mark, short) = if failed > 0 { (Mark::Failed, "Failed") } else { (Mark::Done, "Done") };
@@ -237,7 +246,8 @@ fn ended_note(input: &Input) -> Option<Note> {
         [] => None,
         [(what, label, how)] => Some(Note::new("ended", Section::Activity, mark, one_line(label), short).detail(format!("{what} {how}"))),
         _ => {
-            let words = [(input.tasks.len(), "agent"), (input.background.len(), "job")].iter().filter(|(n, _)| *n > 0).map(|(n, one)| plural(*n, one)).collect::<Vec<_>>().join(", ");
+            let count = |what: &str| over.iter().filter(|one| one.0 == what).count();
+            let words = [(count("Agent"), "agent"), (count("Job"), "job")].iter().filter(|(n, _)| *n > 0).map(|(n, one)| plural(*n, one)).collect::<Vec<_>>().join(", ");
             let note = Note::new("ended", Section::Activity, mark, format!("{words} finished"), short);
             Some(if failed > 0 { note.detail(format!("{failed} failed")) } else { note })
         }
@@ -404,6 +414,14 @@ mod tests {
         let done = Task { live: false, done: true, ..task("a") };
         let all = notes(&Input { tasks: vec![done.clone()], ..idle() });
         assert_eq!((all[0].id.as_str(), all[0].label.as_str(), all[0].detail.as_deref(), all[0].mark), ("ended", "Task a", Some("Agent finished"), Mark::Done));
+        // Looked at once, it is not named again; one that ended since is, alone.
+        let job = Job { id: "b1".into(), label: "nix build".into(), status: "done".into() };
+        let over = Input { tasks: vec![done.clone()], background: vec![job], seen: HashSet::from(["a".to_string()]), ..idle() };
+        assert_eq!(ended_ids(&over).collect::<Vec<_>>(), ["a", "b1"]);
+        assert_eq!((notes(&over)[0].label.as_str(), notes(&over)[0].detail.as_deref()), ("nix build", Some("Job finished")));
+        let over = Input { seen: HashSet::from(["a".to_string(), "b1".to_string()]), ..over };
+        assert_eq!(ids(&over), ["git"]);
+        assert!(sections(&over).contains(&Section::Activity));
         let job = Job { id: "j".into(), label: "Tests".into(), status: "failed".into() };
         let all = notes(&Input { tasks: vec![done.clone()], background: vec![job], ..idle() });
         assert_eq!((all[0].label.as_str(), all[0].detail.as_deref(), all[0].mark), ("1 agent, 1 job finished", Some("1 failed"), Mark::Failed));

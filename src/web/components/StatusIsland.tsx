@@ -18,7 +18,7 @@ import { stepSpring, type SpringState } from "../effort-spring.js";
 import { appear, bloom, damped, neckPath, OUT, SHAPES, type Axis, type Shape, type ShapeMotion } from "../island-motion.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { IconAlertCircle, IconBranch, IconCheck, IconChevronDown, IconDirenv, IconFile, IconQueue, Spinner } from "../icons.js";
-import { COALESCE_MS, islandBubble, islandEvent, islandNotes, NO_PEEK, peekAt, SECTION_LABEL, VOICE_NOTE, type IslandEvent, type IslandInput, type IslandMark, type IslandNote, type IslandSection } from "../island.js";
+import { COALESCE_MS, endedIds, islandBubble, islandEvent, islandNotes, NO_PEEK, peekAt, SECTION_LABEL, VOICE_NOTE, type IslandEvent, type IslandInput, type IslandMark, type IslandNote, type IslandSection } from "../island.js";
 import { motionOff, tokenMs } from "../morph.js";
 import { pourFrom, pressedIn } from "../sheet-pour.js";
 import { caretSpot, flyDrop } from "../voice-flight.js";
@@ -104,7 +104,11 @@ function islandEnd(row: HTMLElement, pill: HTMLElement, from: HTMLElement) {
   return { left, top: slot.bottom - tall / 2, width: 0, height: 0 };
 }
 
+/** The ended jobs and agents looked at on this page, by chat (a job's id is only its chat's own), kept over a visit to another. */
+const seenEnded = new Map<string, ReadonlySet<string>>();
+
 export function StatusIsland({
+  chatId = "",
   input,
   sections,
   git,
@@ -115,6 +119,7 @@ export function StatusIsland({
   voice = null,
   pillRef: pill,
 }: {
+  chatId?: string;
   input: IslandInput;
   /** What each section draws; one that is absent has nothing in it. */
   sections: Partial<Record<IslandSection, React.ReactNode>>;
@@ -133,7 +138,8 @@ export function StatusIsland({
   /** The pill, for whoever needs its box (a queued prompt that runs while its row is out of sight leaves from here). */
   pillRef: React.RefObject<HTMLButtonElement | null>;
 }) {
-  const notes = useMemo(() => islandNotes(input), [input]);
+  const [seen, setSeen] = useState(() => seenEnded.get(chatId));
+  const notes = useMemo(() => islandNotes(input, seen), [input, seen]);
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<IslandSection | null>(null);
   const [peek, setPeek] = useState<IslandEvent | null>(null);
@@ -228,6 +234,16 @@ export function StatusIsland({
   useEffect(() => {
     if (open && section === undefined) setOpen(false);
   }, [open, section]);
+  // What had ended while Activity was on show has been looked at: once it is left, the pill stops naming it.
+  const looking = open && section === "activity";
+  useLayoutEffect(() => {
+    if (!looking) return;
+    return () => {
+      const all = new Set([...(seenEnded.get(chatId) ?? []), ...endedIds(live.current.input)]);
+      seenEnded.set(chatId, all);
+      setSeen(all);
+    };
+  }, [looking, chatId]);
   // The section that was left slides out as the next one slides in from the side its tab is on, whether its tab was
   // pressed or what was open has emptied: what is gone by then is drawn as it last was.
   const [page, setPage] = useState<{ from: IslandSection; dir: 1 | -1 } | null>(null);

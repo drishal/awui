@@ -89,6 +89,11 @@ pub fn shown_jobs(jobs: &[ChatJob], now: f64) -> Vec<ChatJob> {
     shown.clone().filter(|job| job.status() == "running").chain(shown.filter(|job| job.status() != "running")).cloned().collect()
 }
 
+/// When the first of the ended jobs now on show has had its moment (epoch ms): the next time what is shown changes by itself.
+pub fn next_gone(jobs: &[ChatJob], now: f64) -> Option<f64> {
+    jobs.iter().filter(|job| job.status() != "running").filter_map(|job| number(job, "endedAt")).map(|end| end + FINISHED_SHOWN_MS).filter(|at| *at > now).reduce(f64::min)
+}
+
 /// How a job widget colours a part: the harness's word, mapped to theme tokens by the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobTone {
@@ -350,6 +355,8 @@ mod tests {
             tool("t:d", now - FINISHED_SHOWN_MS * 3.0, json!([job(json!({"id":"d","status":"failed","endedAt":now-FINISHED_SHOWN_MS*2.0}))])),
         ]);
         assert_eq!(shown_jobs(&jobs, now).iter().map(ChatJob::id).collect::<Vec<_>>(), ["b", "a"]);
+        assert_eq!(next_gone(&jobs, now), Some(now - 500.0 + FINISHED_SHOWN_MS));
+        assert_eq!(next_gone(&jobs, now + FINISHED_SHOWN_MS), None);
     }
 
     fn widget_job() -> Value {

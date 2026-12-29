@@ -80,8 +80,8 @@ export function liveWorkers(input: IslandInput): { agents: number; jobs: number 
   return { agents: inline + input.tasks.filter(taskLive).length + sideLive(input).length, jobs: Math.max(strip, input.background.filter((job) => job.status === "running").length) };
 }
 
-/** Everything the island could say, the most pressing first. */
-export function islandNotes(input: IslandInput): IslandNote[] {
+/** Everything the island could say, the most pressing first. `seen` are the ended jobs and agents the person has opened it on: they keep their rows and are not named again. */
+export function islandNotes(input: IslandInput, seen: ReadonlySet<string> = NONE): IslandNote[] {
   const notes: IslandNote[] = [];
   if (input.asking) notes.push({ id: "ask", section: "activity", mark: "ask", label: "Waiting for your answer", short: "Asking" });
   const childAsks = input.tasks.find((task) => taskLive(task) && task.asking);
@@ -131,7 +131,7 @@ export function islandNotes(input: IslandInput): IslandNote[] {
   }
   if (plan && !open) notes.push(plan);
   if (agents + jobs === 0) {
-    const ended = endedNote(input);
+    const ended = endedNote(input, seen);
     if (ended) notes.push(ended);
   }
   if (input.git) notes.push(gitNote(input.git));
@@ -152,11 +152,16 @@ export function islandNotes(input: IslandInput): IslandNote[] {
   return notes;
 }
 
-/** Work that is over still has its rows (an answer to open, an output to read), so something has to lead to them. */
-function endedNote(input: IslandInput): IslandNote | null {
+const NONE: ReadonlySet<string> = new Set();
+
+/** What is over and still listed. */
+export const endedIds = (input: IslandInput): string[] => [...input.tasks.filter((task) => !taskLive(task)), ...input.background.filter((job) => job.status !== "running")].map((one) => one.id);
+
+/** Work that is over still has its rows (an answer to open, an output to read), so something has to lead to them until they were looked at. */
+function endedNote(input: IslandInput, seen: ReadonlySet<string>): IslandNote | null {
   const over = [
-    ...input.tasks.map((task) => ({ what: "Agent", label: task.title, how: task.outcome === "done" || task.outcome === "failed" ? task.outcome : "stopped" })),
-    ...input.background.map((job) => ({ what: "Job", label: job.label, how: job.status === "done" || job.status === "failed" ? job.status : "stopped" })),
+    ...input.tasks.filter((task) => !seen.has(task.id)).map((task) => ({ what: "Agent", label: task.title, how: task.outcome === "done" || task.outcome === "failed" ? task.outcome : "stopped" })),
+    ...input.background.filter((job) => !seen.has(job.id)).map((job) => ({ what: "Job", label: job.label, how: job.status === "done" || job.status === "failed" ? job.status : "stopped" })),
   ];
   if (over.length === 0) return null;
   const failed = over.filter((one) => one.how === "failed").length;

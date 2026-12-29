@@ -18,6 +18,20 @@ async function openFold(page: Page) {
   await expect(page.locator(".process-card").last().locator(".collapse.is-settled")).toHaveCount(1);
 }
 
+test("a finished job leaves the status pill once it was looked at", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "bgjob");
+  const pill = page.getByRole("button", { name: /^Chat status/ });
+  await expect(pill).toHaveAccessibleName(/Job finished/, { timeout: 20_000 });
+  await pill.click();
+  await expect(page.getByTestId("background-jobs").getByRole("img", { name: "Done" })).toBeVisible();
+  await expect(pill).toHaveAccessibleName(/Job finished/);
+  await page.keyboard.press("Escape");
+  // Well inside the twelve seconds an unseen one is named for.
+  await expect(page.getByRole("button", { name: /^Chat status: .*Job finished/ })).toHaveCount(0, { timeout: 2000 });
+});
+
 test("a background job shows its progress above the composer and in the wait that watches it", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

@@ -391,3 +391,46 @@ fn the_active_work_panel_comes_back_as_it_was_when_live_island_is_put_away() {
     settle(&mut rt);
     assert!(rt.state.ctx_open && drawn(&rt, "head-tool-context"), "its open wish was kept");
 }
+
+#[test]
+fn a_finished_job_leaves_the_pill_once_looked_at_and_by_itself_after_its_moment() {
+    let mut rt = runtime(None, (1280.0, 800.0));
+    rt.poll = None;
+    let look = |rt: &mut Runtime<State>, t: f64| { rt.update(move |s, tx| { crate::island_ui::poll(s, t, tx); }); rt.frame(FRAME); };
+    // A chat at rest whose one job ended this long ago.
+    let ended = |rt: &mut Runtime<State>, ago: f64| rt.update(move |s, _| {
+        let now = s.wall_now();
+        let mut record = crate::composer_ui::todos_record(false);
+        let items = record["items"].as_array_mut().unwrap();
+        items.retain(|item| item["id"] != "call-todos");
+        for item in items.iter_mut().filter(|item| item["id"] == "call-bash") {
+            item["jobs"] = serde_json::json!([{"id": "bg_1", "kind": "shell", "status": "done", "label": "nix build", "startedAt": now - 60_000.0, "endedAt": now - ago}]);
+        }
+        s.load_record(&record.to_string());
+        s.queued.clear();
+        if let Some(session) = &mut s.session { session.value["delegated"] = serde_json::json!([]); }
+        s.status_place = awui_api::StatusPlace::Composer;
+        s.island = Default::default();
+        s.island.dirty = true;
+    });
+    let named = |rt: &Runtime<State>| label(rt, "island-pill").contains("nix build");
+    ended(&mut rt, 1000.0);
+    look(&mut rt, 100.0);
+    assert!(named(&rt), "{}", label(&rt, "island-pill"));
+    rt.click("island-pill");
+    look(&mut rt, 101.0);
+    assert!(rt.state.island.open && named(&rt), "it stays named while it is looked at");
+    rt.click("island-pill");
+    look(&mut rt, 102.0);
+    look(&mut rt, 102.1);
+    assert!(!named(&rt), "{}", label(&rt, "island-pill"));
+    // Never looked at, it goes with its moment, though nothing else in the chat changes.
+    ended(&mut rt, awui_view::jobs::FINISHED_SHOWN_MS - 2000.0);
+    look(&mut rt, 200.0);
+    assert!(named(&rt));
+    std::thread::sleep(std::time::Duration::from_millis(2050));
+    let said = rt.state.island.said().to_string();
+    look(&mut rt, 200.4);
+    assert_ne!(rt.state.island.said(), said, "the poll saw it go, unasked");
+    assert!(!named(&rt));
+}

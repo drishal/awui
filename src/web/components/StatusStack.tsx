@@ -466,6 +466,7 @@ export function StatusStack({
   const activity = jobsRow || backgroundJobs || noticeRow || lostRow || taskCard || work;
   return (
     <StatusIsland
+      chatId={chatId}
       input={island}
       sections={{
         activity: activity ? <>{lostRow}{noticeRow}{jobsRow}{taskCard}{backgroundJobs}{work}</> : null,

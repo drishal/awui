@@ -1074,7 +1074,9 @@ export function Composer({
   const allJobs = useMemo(() => chatJobs(chat.items), [chat.items]);
   const jobsTicking = allJobs.some((j) => j.status === "running" || (j.endedAt !== undefined && Date.now() - j.endedAt < FINISHED_SHOWN_MS));
   const jobsNow = useNow(jobsTicking, 2000);
-  const background = useMemo(() => shownJobs(allJobs, jobsNow), [allJobs, jobsNow]);
+  // The clock stops with the last of them, up to a tick short of its end: none is left to show then.
+  const jobsAt = jobsTicking ? jobsNow : Infinity;
+  const background = useMemo(() => shownJobs(allJobs, jobsAt), [allJobs, jobsAt]);
   const shownIds = useMemo(() => new Set(background.map((job) => job.id)), [background]);
   const { races, opinions, threads } = projectWork;
   const islandWork = useMemo(
