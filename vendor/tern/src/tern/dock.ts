@@ -13,6 +13,7 @@ import { blanks } from "../web/prompt-blanks.js";
 import { accountName, tokens, windowLabel } from "../atui/format.js";
 import { optionsOf } from "../atui/requests.js";
 import type { Connection } from "../atui/client.js";
+import { harnessIcon } from "./models.js";
 import { selection, type Draft } from "./draft.js";
 import { trayNodes, type TrayCx } from "./tray.js";
 import { draftSize } from "../web/token-estimate.js";
@@ -327,6 +328,12 @@ function gitNode(git: GitStatus): Node {
   );
 }
 
+/** The harness's logo where Tern has it, else its colour dot. */
+const harnessMark = (harness: HarnessStatus): Node => {
+  const name = harnessIcon(harness);
+  return name ? ui.icon({ key: "i", name }) : html.span({ key: "i", class: "dot", text: "●" });
+};
+
 /** The composer card: the editor, then the harness, model, and thinking chips, the context ring, and Send or Stop. */
 function composerNode(cx: DockCx): Node {
   const chat = cx.chat;
@@ -344,7 +351,9 @@ function composerNode(cx: DockCx): Node {
   const sizeContext = size && size.from !== null && size.to !== null ? span(`  ·  context ${Math.round(size.from)}% → ${Math.round(size.to)}%`, size.near ? "warning" : "dim") : null;
   return ui.col(
     // While a request waits for the user, the card holding it is the only coloured edge: a harness-tinted composer under it said "still running" beside "needs you".
-    { key: "comp", role: busy && !chat?.pending.length ? "awui.composer-busy" : "awui.composer" },
+    // `composerPart` tells Tern this is the composer, which is what a picker sheet rises from. It stays open while the
+    // pane is out of focus, as the web's does.
+    { key: "comp", role: busy && !chat?.pending.length ? "awui.composer-busy" : "awui.composer", ...{ composerPart: "composer", foldUnfocused: false } },
     ui.editor({
       key: "ed",
       text: shown.text,
@@ -370,17 +379,21 @@ function composerNode(cx: DockCx): Node {
       { key: "chips", role: "awui.chips", justify: "between" },
       ui.row(
         { key: "l", gap: "sm", align: "center" },
-        cx.harness ? html.button({ key: "h", class: "chip harness-chip", text: cx.harness.displayName, title: chat ? "Hand off to another harness (C-x h)" : "The harness for this chat (C-x h)", onClick: cx.on.pickHarness }) : null,
-        // Before the first message the chips name the harness's own default (the start screen's catalog); a pick waits for the chat it starts.
-        caps?.supportsModelSelection ? html.button({ key: "m", class: "chip menu", text: words.name, title: "Model (C-x m)", onClick: cx.on.pickModel }) : null,
-        // The effort glyph goes inside the chip, before its level, as the web UI's thinking chip draws it.
-        caps?.supportsThinkingLevel
-          ? html.button({ key: "t", class: "chip think menu", title: "Thinking (C-x t)", onClick: cx.on.pickThinking }, words.level ? ui.effort({ key: "e", level: words.level }) : null, words.level ? levelTitle(words.level) : "Thinking")
-          : null,
+        // One capsule of three, as the web UI's: whose agent it is, its model, its effort.
+        html.div(
+          { key: "pick", class: "picks" },
+          cx.harness ? html.button({ key: "h", class: "chip menu", title: chat ? "Hand off to another harness (C-x h)" : "The harness for this chat (C-x h)", onClick: cx.on.pickHarness }, harnessMark(cx.harness), cx.harness.displayName) : null,
+          // Before the first message the chips name the harness's own default (the start screen's catalog); a pick waits for the chat it starts.
+          caps?.supportsModelSelection ? html.button({ key: "m", class: "chip menu model", title: "Model (C-x m)", onClick: cx.on.pickModel }, html.span({ key: "n", class: "name", text: words.name })) : null,
+          // The effort glyph goes inside the chip, before its level, as the web UI's thinking chip draws it.
+          caps?.supportsThinkingLevel
+            ? html.button({ key: "t", class: "chip menu", title: "Thinking (C-x t)", onClick: cx.on.pickThinking }, words.level ? ui.effort({ key: "e", level: words.level }) : null, words.level ? levelTitle(words.level) : "Thinking")
+            : null,
+        ),
         // The web UI's permission pill: the mode in force, open mid-run too; a mode that asks nothing is marked.
         chat?.capabilities.supportsPermissionMode && config?.permissionModes?.length
           ? html.button(
-              { key: "p", class: permission?.caution ? "chip think menu caution" : "chip think menu", title: permission?.description ?? "Permission mode", onClick: cx.on.pickPermission },
+              { key: "p", class: permission?.caution ? "chip menu caution" : "chip menu", title: permission?.description ?? "Permission mode", onClick: cx.on.pickPermission },
               ui.icon({ key: "i", name: "shield" }),
               permission?.label ?? config.permissionMode ?? "Default",
             )
@@ -392,7 +405,7 @@ function composerNode(cx: DockCx): Node {
           ? ui.meter({ key: "ctx", style: "ring", value: percent / 100, thresholds: { warn: 0.65, bad: 0.9 }, label: `${Math.round(percent)}%`, title: `Context: ${Math.round(percent)}% of ${tokens(chat?.context?.window ?? 0)} tokens — click for the panel`, aria: `Context ${Math.round(percent)}% full`, onClick: cx.on.openContext })
           : null,
         busy && !ready
-          ? html.button({ key: "go", class: chat?.pending.length ? "send stop asking" : "send stop", text: "■", title: "Stop (Esc Esc)", onClick: cx.on.stop })
+          ? html.button({ key: "go", class: chat?.pending.length ? "send stop asking" : "send stop", title: "Stop (Esc Esc)", aria: "Stop", onClick: cx.on.stop })
           : html.button({ key: "go", class: ready ? "send ready" : "send", text: "↑", title: busy ? "Steer (Enter)" : "Send (Enter)", onClick: cx.on.send }),
       ),
     ),

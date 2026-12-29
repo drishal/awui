@@ -584,10 +584,10 @@ describe("awui tern", () => {
     client = await start();
     const { tern, app, until } = client;
     // The catalog's answer, not a bare "Model": the harness's own default and its level.
-    await until(() => String(tern.nodes.get("dock.d.comp.chips.l.m")?.p.text).startsWith("Fake Echo"), "the default model's name");
+    await until(() => String(tern.nodes.get("dock.d.comp.chips.l.pick.m.n")?.p.text).startsWith("Fake Echo"), "the default model's name");
     expect(tern.text("dock")).toContain("Low");
     expect(app.chat()).toBeNull();
-    tern.event({ ev: "action", id: "dock.d.comp.chips.l.m", act: "click" });
+    tern.event({ ev: "action", id: "dock.d.comp.chips.l.pick.m", act: "click" });
     const labels = () => ((tern.find("picker", "layer")[0]?.p.items ?? []) as Array<{ label: string }>).map((i) => i.label);
     await until(() => labels().includes("Fake Echo"), "the model picker");
     // Opening the picker starts no chat; the pick waits for the one the first message makes.
@@ -595,10 +595,10 @@ describe("awui tern", () => {
     tern.type("slow");
     await until(() => labels().join(",") === "Fake Slow", "the model query");
     tern.type("\r");
-    await until(() => tern.find("picker", "layer").length === 0 && String(tern.nodes.get("dock.d.comp.chips.l.m")?.p.text).startsWith("Fake Slow"), "the pick on the chip");
+    await until(() => tern.find("picker", "layer").length === 0 && String(tern.nodes.get("dock.d.comp.chips.l.pick.m.n")?.p.text).startsWith("Fake Slow"), "the pick on the chip");
     // M-t then "high": the level is picked beside the model, both applied when the chat starts.
-    tern.event({ ev: "action", id: "dock.d.comp.chips.l.t", act: "click" });
-    await until(() => tern.text("layer").includes("Thinking"), "the thinking menu");
+    tern.event({ ev: "action", id: "dock.d.comp.chips.l.pick.t", act: "click" });
+    await until(() => tern.find("picker", "layer")[0]?.p.noun === "levels", "the thinking menu");
     tern.type("high\r");
     await until(() => tern.text("dock").includes("High"), "the level on the chip");
     tern.type("hello please\r");
@@ -606,6 +606,33 @@ describe("awui tern", () => {
     expect(app.chat()?.config.model).toBe("fake/slow");
     expect(app.chat()?.config.thinkingLevel).toBe("high");
   });
+
+  it("raises the model picker from the composer: Tab walks its providers, → turns the effort up, and Enter picks both", async () => {
+    client = await start();
+    const { tern, app, until } = client;
+    tern.type("hello please\r");
+    await settled(client);
+    // Tern rises a sheet only from what it is told is the composer.
+    expect(tern.nodes.get("dock.d.comp")?.p.composerPart).toBe("composer");
+    tern.type("\x18");
+    tern.type("m");
+    const sheet = () => tern.find("picker", "layer")[0]?.p as { anchor?: string; scope?: string; scopes?: Array<{ id: string }>; selected?: string; items: Array<{ id: string }>; level?: { value: string; detail?: string } } | undefined;
+    await until(() => sheet()?.scopes !== undefined, "the picker and its providers");
+    expect(sheet()).toMatchObject({ anchor: "composer", scope: "all", level: { value: "low", detail: "fake/echo" } });
+    expect(sheet()?.scopes?.map((s) => s.id)).toEqual(["all", "provider:fake", "provider:acme", "provider:zeta"]);
+    tern.type("\t");
+    tern.type("\t");
+    await until(() => sheet()?.scope === "provider:acme" && sheet()?.selected === "acme/gpt-5.5", "acme's models alone");
+    expect(sheet()?.items.every((i) => i.id.startsWith("acme/"))).toBe(true);
+    // Two steps, low → medium → high: the fake harness takes only off, low, and high.
+    tern.type("\x1b[C");
+    await until(() => sheet()?.level?.value === "medium", "the effort one step up");
+    tern.type("\x1b[C");
+    await until(() => sheet()?.level?.value === "high", "the effort two steps up");
+    tern.type("\r");
+    await until(() => app.chat()?.config.model === "acme/gpt-5.5" && app.chat()?.config.thinkingLevel === "high", "the model and its effort");
+    expect(tern.errors).toEqual([]);
+  }, 30_000);
 
   it("asks how a handoff continues in a second menu with the same rows as atui, then hands off", async () => {
     client = await start();
@@ -847,20 +874,20 @@ describe("awui tern", () => {
     await settled(client);
     tern.type("\x18");
     tern.type("t");
-    await until(() => tern.text("layer").includes("Thinking"), "the thinking menu");
+    await until(() => tern.find("picker", "layer")[0]?.p.noun === "levels", "the thinking menu");
     const thinking = tern.find("picker", "layer")[0];
     if (!thinking) throw new Error("thinking is not a picker sheet");
-    expect(thinking.p).toMatchObject({ title: "Thinking", noun: "levels", current: ["low"] });
+    expect(thinking.p).toMatchObject({ anchor: "composer", placeholder: "Search levels…", current: ["low"] });
     tern.type("high");
-    await until(() => ((tern.nodes.get(thinking.id)?.p.items ?? []) as Array<{ label: string }>).map((i) => i.label).join(",") === "high", "the thinking query");
+    await until(() => ((tern.nodes.get(thinking.id)?.p.items ?? []) as Array<{ label: string }>).map((i) => i.label).join(",") === "High", "the thinking query");
     tern.type("\r");
     await until(() => app.chat()?.config.thinkingLevel === "high" && tern.find("picker", "layer").length === 0, "the thinking choice", 25_000);
 
     tern.event({ ev: "action", id: "dock.d.comp.chips.l.p", act: "click" });
-    await until(() => tern.text("layer").includes("Permissions"), "the permission menu");
+    await until(() => tern.find("picker", "layer")[0]?.p.noun === "modes", "the permission menu");
     const permission = tern.find("picker", "layer")[0];
     if (!permission) throw new Error("permission is not a picker sheet");
-    expect(permission.p).toMatchObject({ title: "Permissions", noun: "modes", current: ["default"] });
+    expect(permission.p).toMatchObject({ anchor: "composer", placeholder: "Search modes…", current: ["default"] });
     tern.type("bypass");
     await until(() => ((tern.nodes.get(permission.id)?.p.items ?? []) as Array<{ label: string }>).map((i) => i.label).join(",") === "Bypass", "the permission query");
     tern.type("\r");

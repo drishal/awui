@@ -536,13 +536,16 @@ export function createAtui(server: Server, opts: AtuiOptions) {
   });
 
   /** A model picked before a chat exists is kept for the chat the first message makes; a chat's own is set now. */
-  const pickModel = async (key: string): Promise<void> => {
+  const pickModel = async (key: string, thinkingLevel?: string): Promise<void> => {
     const c = chat();
-    if (c) return configure({ model: key });
+    if (c) return configure({ model: key, ...(thinkingLevel ? { thinkingLevel } : {}) });
     const catalog = startCatalog();
     const model = catalog?.models.find((m) => m.key === key);
     const levels = model?.levels?.length ? model.levels : (catalog?.thinkingLevels ?? []);
-    setStartPick((pick) => ({ model: key, ...(pick.thinkingLevel && levels.includes(pick.thinkingLevel) ? { thinkingLevel: pick.thinkingLevel } : {}) }));
+    setStartPick((pick) => {
+      const level = thinkingLevel ?? pick.thinkingLevel;
+      return { model: key, ...(level && levels.includes(level) ? { thinkingLevel: level } : {}) };
+    });
   };
 
   /** The same for a thinking level: the start screen's pick waits for its chat, a chat's own is set now. */

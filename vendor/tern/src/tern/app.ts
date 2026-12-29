@@ -32,6 +32,8 @@ import { clearSession, CLEAR_STATUS, newsStands, programStatus, sessionReport } 
 import { trayCards, type TrayCard } from "./tray.js";
 import { ANSWER_ID, dock, EDITOR_ID, inputReady } from "./dock.js";
 import { AT_CARET, filterItems, groupPalette, menuNode, moveSelection, sessionRows, SHEETS, type Menu, type MenuItem, type MenuKind } from "./overlays.js";
+import { levelTitle } from "../web/config-summary.js";
+import { effortFor, harnessRowMark, modelRows, modelScopes, stepEffort, stepScope, type Effort } from "./models.js";
 import { stepRange, USAGE_SCROLL_ID, usageNode, type UsageScreen } from "./usage.js";
 import { chatWidthLabel, CHAT_WIDTHS, nextChatWidth } from "../shared/chat-width.js";
 import { findHits } from "./find.js";
@@ -463,14 +465,19 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     const sessionItems = (): MenuItem[] =>
       sessionRows(app.overview(), { here: app.workspace()?.id ?? null, current: app.chat()?.sessionId ?? null, harnessName: (id) => app.boot()?.harnesses.find((h) => h.id === id)?.displayName ?? id });
 
-    const modelItems = (): MenuItem[] => {
-      const current = app.chips().model?.key ?? null;
-      return app.pickerModels().map((m) => ({ id: m.key, label: m.name, detail: m.id, group: m.provider, current: m.key === current, icon: "model" }));
+    const modelItems = (scope = "all"): MenuItem[] => modelRows(app.pickerModels(), app.chips().model?.key ?? null, scope);
+    /** The model picker's slider: the efforts of the highlighted model, on the one it would run at. */
+    const menuEffort = (m: Menu, key: string | undefined): Effort | null => {
+      if (!key || !(app.chat()?.capabilities ?? harness()?.capabilities)?.supportsThinkingLevel) return null;
+      const steps = key === app.chips().model?.key ? app.pickerLevels() : (app.pickerModels().find((x) => x.key === key)?.levels ?? []);
+      return effortFor(steps, m.effort, app.chips().level);
     };
+    /** The model picker on another provider, its highlight back on the model in use when that one is there. */
+    const setScope = (m: Menu, scope: string) => setMenu({ ...m, scope, selected: Math.max(0, m.query.trim() ? 0 : modelItems(scope).findIndex((i) => i.current)) });
 
     const thinkingItems = (): MenuItem[] => {
       const current = app.chips().level;
-      return app.pickerLevels().map((l) => ({ id: l, label: l, current: l === current }));
+      return app.pickerLevels().map((l) => ({ id: l, label: levelTitle(l), current: l === current }));
     };
 
     const permissionItems = (): MenuItem[] => {
@@ -483,6 +490,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       (app.boot()?.harnesses ?? []).map((h) => ({
         id: h.id,
         label: h.displayName,
+        mark: harnessRowMark(h),
         detail: app.chat() && h.id !== harness()?.id ? `hand this chat off · ${HANDOFF_SHORT_HINTS[howFor(h)]}` : (h.version ?? ""),
         current: h.id === harness()?.id,
         ...(h.available ? {} : { disabled: h.reason ?? "Not available" }),
@@ -630,10 +638,12 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     const menuItems = createMemo((): MenuItem[] => {
       const m = menu();
       if (!m) return caretItems();
-      const rows: Partial<Record<MenuKind, () => MenuItem[]>> = { palette: paletteItems, sessions: sessionItems, model: modelItems, thinking: thinkingItems, permission: permissionItems, harness: harnessItems, handoff: handoffItems, "handoff-model": handoffModelItems, "handoff-writer": writerItems, "handoff-writer-model": writerModelItems, find: () => findItems(m.query), leader: leaderItems };
+      const rows: Partial<Record<MenuKind, () => MenuItem[]>> = { palette: paletteItems, sessions: sessionItems, model: () => modelItems(m.scope), thinking: thinkingItems, permission: permissionItems, harness: harnessItems, handoff: handoffItems, "handoff-model": handoffModelItems, "handoff-writer": writerItems, "handoff-writer-model": writerModelItems, find: () => findItems(m.query), leader: leaderItems };
       const all = rows[m.kind]?.() ?? [];
       // Find's rows are already the query's hits: filtering them again would drop a row whose label lacks a word.
       if (m.kind === "palette" && !m.query.trim()) return groupPalette(all);
+      // A search ranks across providers, so its hits are one list and each says its provider itself.
+      if (m.kind === "model" && m.query.trim()) return filterItems(all, m.query).map(({ group, ...i }) => ({ ...i, detail: i.detail ?? group }));
       return m.kind === "find" || !SHEETS.has(m.kind) ? all : filterItems(all, m.query);
     });
 
@@ -1252,7 +1262,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
           return;
         }
         case "model":
-          return void app.pickModel(item.id);
+          return void app.pickModel(item.id, m.effort ? menuEffort(m, item.id)?.value : undefined);
         case "thinking":
           return void app.pickThinking(item.id);
         case "permission":
@@ -2205,10 +2215,13 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
           menuNode({
             menu: { ...shownMenu, selected: Math.min(shownMenu.selected, Math.max(0, items.length - 1)) },
             items,
+            ...(m?.kind === "model" ? { scopes: modelScopes(app.pickerModels()), effort: menuEffort(m, items[Math.min(m.selected, items.length - 1)]?.id) } : {}),
             on: {
               pick,
               select: (i) => (m ? setMenu({ ...m, selected: i }) : setCaretIndex(i)),
               close: () => (m ? setMenu(null) : setCaretDismissed(true)),
+              scope: (id) => m && setScope(m, id),
+              effort: (level) => m && setMenu({ ...m, effort: level }),
             },
           }),
         );
@@ -2336,6 +2349,14 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       const items = menuItems();
       const { name, ctrl } = key;
       if (name === "escape" || (ctrl && name === "g")) return setMenu(null), true;
+      if (m.kind === "model") {
+        // Tab walks the providers and the arrows the effort, as omp's picker does; ↑/↓ walk the models.
+        if (name === "tab") return setScope(m, stepScope(modelScopes(app.pickerModels()), m.scope ?? "all", key.shift ? -1 : 1)), true;
+        if (name === "left" || name === "right") {
+          const effort = menuEffort(m, items[Math.min(m.selected, items.length - 1)]?.id);
+          return effort && setMenu({ ...m, effort: stepEffort(effort, name === "left" ? -1 : 1) }), true;
+        }
+      }
       if (name === "up" || (ctrl && name === "p")) return setMenu(moveSelection(m, items.length, -1)), true;
       if (name === "down" || (ctrl && name === "n") || (name === "tab" && !key.shift)) return setMenu(moveSelection(m, items.length, 1)), true;
       if (name === "tab" && key.shift) return setMenu(moveSelection(m, items.length, -1)), true;

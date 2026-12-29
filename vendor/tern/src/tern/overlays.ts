@@ -10,7 +10,9 @@ import type { ProjectSession, SessionsOverview } from "../shared/protocol.js";
 import { isBusy, placeOf, type Place } from "../web/session-groups.js";
 import { ago } from "../web/turns.js";
 import { plainTitle } from "../web/plain-title.js";
+import { levelTitle } from "../web/config-summary.js";
 import { EDITOR_ID } from "./dock.js";
+import type { Effort, Mark, ModelScope } from "./models.js";
 
 export type MenuKind = "palette" | "sessions" | "model" | "thinking" | "permission" | "harness" | "handoff" | "handoff-model" | "handoff-writer" | "handoff-writer-model" | "find" | "slash" | "skill" | "prompts" | "files" | "leader";
 
@@ -22,6 +24,12 @@ export interface MenuItem {
   /** Right-aligned: a key, an age, a count. */
   value?: string;
   icon?: string;
+  /** A logo or initials, in place of the icon. */
+  mark?: Mark;
+  /** Facts in columns of their own (FACTS). */
+  facts?: Record<string, string>;
+  /** The row's tooltip. */
+  title?: string;
   /** Rows are grouped under this heading, in the order the groups first appear. */
   group?: string;
   /** The one in use (a check). */
@@ -41,6 +49,9 @@ export interface Menu {
   title?: string;
   query: string;
   selected: number;
+  /** The model picker's: the provider on its rail, and the effort stepped to but not chosen yet. */
+  scope?: string;
+  effort?: string;
 }
 
 const TITLES: Record<MenuKind, string> = {
@@ -117,6 +128,9 @@ export function sessionRows(overview: SessionsOverview, at: { here: string | nul
 /** Menus drawn as Tern's picker sheet (searchable); the rest are small lists. */
 export const SHEETS: ReadonlySet<MenuKind> = new Set(["palette", "sessions", "model", "thinking", "permission", "harness", "handoff", "handoff-model", "handoff-writer", "handoff-writer-model", "find"]);
 
+/** The composer's own choices: their sheet rises from the composer, as omp's does; the others stand over the chat. */
+const FROM_COMPOSER: ReadonlySet<MenuKind> = new Set(["model", "thinking", "permission", "harness", "handoff", "handoff-model", "handoff-writer", "handoff-writer-model"]);
+
 /** Menus whose query is what the composer holds after its trigger, not typed into the menu. */
 export const AT_CARET: ReadonlySet<MenuKind> = new Set(["slash", "skill", "prompts", "files"]);
 
@@ -172,10 +186,15 @@ export function moveSelection(menu: Menu, count: number, by: number): Menu {
 export interface MenuCx {
   menu: Menu;
   items: MenuItem[];
+  /** The model picker's rail and its slider for the highlighted model. */
+  scopes?: ModelScope[];
+  effort?: Effort | null;
   on: {
     pick: (item: MenuItem) => void;
     select: (index: number) => void;
     close: () => void;
+    scope: (id: string) => void;
+    effort: (level: string) => void;
   };
 }
 
@@ -198,18 +217,33 @@ function sheet(cx: MenuCx): Node {
       label: item.label,
       ...(item.detail ? { detail: item.detail } : {}),
       ...(item.icon ? { icon: item.icon as IconName } : {}),
+      ...(item.mark ? { mark: item.mark } : {}),
+      ...(item.title ? { title: item.title } : {}),
       ...(item.dot ? { dot: item.dot as "accent" } : {}),
-      ...(item.value ? { facts: { v: item.value } } : {}),
+      ...(item.value || item.facts ? { facts: { ...item.facts, ...(item.value ? { v: item.value } : {}) } } : {}),
       ...(item.disabled ? { disabled: item.disabled } : {}),
       ...(hits && hits.length > 0 ? { hits } : {}),
     };
   });
   const selected = items[menu.selected]?.id;
+  const { scopes = [], effort } = cx;
+  // Props Tern's picker takes that the SDK's types do not name yet (omp sends the same ones).
+  const rising = FROM_COMPOSER.has(menu.kind) ? { anchor: "composer", density: "snug", search: "list" } : {};
+  const rail = scopes.length ? { scopeStyle: "rail" } : {};
+  const slider = effort
+    ? { level: { label: "Effort", icon: "brain", steps: effort.steps.map((id) => ({ id, label: levelTitle(id) })), value: effort.value, ...(selected ? { detail: selected } : {}), keys: ["left", "right"] } }
+    : {};
   return ui.picker({
     key: menu.kind,
+    role: `awui.menu-${menu.kind}`,
+    ...rising,
+    ...rail,
+    ...slider,
+    ...(scopes.length ? { scopes, scope: menu.scope ?? "all" } : {}),
     size: menu.kind === "sessions" ? "lg" : "md",
     preview: "none",
-    title: menu.title ?? TITLES[menu.kind],
+    // A sheet at the composer is named by its search ("Search models…"), so only a title that says more is drawn.
+    ...(menu.title || !FROM_COMPOSER.has(menu.kind) ? { title: menu.title ?? TITLES[menu.kind] } : {}),
     noun: NOUNS[menu.kind],
     query: menu.query,
     cursor: menu.query.length,
@@ -218,9 +252,14 @@ function sheet(cx: MenuCx): Node {
     order,
     ...(selected ? { selected } : {}),
     current: items.filter((i) => i.current).map((i) => i.id),
-    columns: items.some((i) => i.value) ? [{ id: "v", head: "", format: "dim", priority: 50 }] : [],
+    columns: [
+      ...(items.some((i) => i.facts?.effort) ? [{ id: "effort", format: "dim", priority: 60 } as const] : []),
+      ...(items.some((i) => i.facts?.images) ? [{ id: "images", format: "dim", priority: 40 } as const] : []),
+      ...(items.some((i) => i.value) ? [{ id: "v", head: "", format: "dim", priority: 50 } as const] : []),
+    ],
     empty: menu.kind === "find" ? (menu.query.trim() ? "Nothing in this chat matches" : "Matches show here as you type") : `No ${NOUNS[menu.kind]} match`,
-    actions: [
+    // At the composer Enter, a click and Esc do it, as in omp's: a bar of Close and Choose took two rows of a short sheet.
+    actions: FROM_COMPOSER.has(menu.kind) ? [] : [
       { id: "close", label: "Close", keys: ["esc"] },
       { id: "pick", label: menu.kind === "sessions" ? "Open" : menu.kind === "find" ? "Go" : "Choose", keys: ["enter"], primary: true },
     ],
@@ -231,6 +270,12 @@ function sheet(cx: MenuCx): Node {
     },
     onAction: {
       close: cx.on.close,
+      scope: (e) => {
+        if (typeof e.value === "string") cx.on.scope(e.value);
+      },
+      level: (e) => {
+        if (typeof e.value === "string") cx.on.effort(e.value);
+      },
       pick: () => {
         const item = items[menu.selected];
         if (item) cx.on.pick(item);

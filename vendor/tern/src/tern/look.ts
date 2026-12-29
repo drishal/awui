@@ -173,7 +173,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.dock-end'] { background: linear-gradient(to bottom, transparent 20px, ${SOLID} 20px); }
 [data-role='awui.dock']::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 24px; pointer-events: none; background: ${SOLID}; }
 [data-role='omp.tray'], [data-role='omp.hud.activity'] { width: calc(min(100%, ${cap(dock)}) - 2 * ${DOCK_INSET}); margin-left: auto; margin-right: auto; }
-/* Joined to the composer as Tern joins it to omp's (ours is not one Tern knows, so it closes the tray on its own bottom), and
+/* Joined to the composer as Tern joins it to omp's (it closes the tray on its own bottom for any other program's), and
    without the lane it keeps on the left for the way back from a viewed agent, which has no use here. */
 [data-role='omp.tray']:not(.tier-dots) { margin-bottom: -20px !important; padding-bottom: 16px !important; border-radius: 16px 16px 0 0 !important; }
 [data-role='omp.tray'] .sf-tray-cards { --sf-tray-main-w: 0px !important; }
@@ -396,19 +396,29 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.chips'] { align-items: flex-end; gap: 6px; }
 [data-role='awui.chips'] > :first-child { flex: 1 1 0; min-width: 0; flex-wrap: wrap; }
 [data-role='awui.chips'] > :last-child { flex: none; }
-.chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; border-radius: 8px; padding: 2px 10px; font-size: 0.86em; color: var(--t2); background: ${tint(8)}; }
-.chip:hover { background: ${tint(13)}; color: var(--t1); }
-.chip.think { display: inline-flex; align-items: center; gap: 5px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 28px; box-sizing: border-box; border-radius: 14px; padding: 0 12px; font-size: 0.88em; font-weight: 500; white-space: nowrap; color: var(--t2); background: ${tint(8)}; }
+.chip:hover { background: ${tint(14)}; color: var(--t1); }
+/* The web's .composer-pill: harness, model and effort share one capsule, a short rule between them; the model's name is what gives way. */
+.picks { display: inline-flex; align-items: center; min-width: 0; border-radius: 14px; background: ${tint(8)}; }
+.picks > .chip { flex: none; padding: 0 9px; border-radius: 0; background: transparent; }
+.picks > .chip:hover { background: ${tint(10)}; }
+.picks > .chip.model { flex: 0 1 auto; }
+.picks .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.picks > .chip:first-child { padding-left: 12px; border-radius: 14px 0 0 14px; }
+.picks > .chip:last-child { padding-right: 12px; border-radius: 0 14px 14px 0; }
+.picks > .chip:only-child { border-radius: 14px; }
+.picks > .chip + .chip { position: relative; }
+.picks > .chip + .chip::before { content: ''; position: absolute; left: 0; top: 7px; width: 1px; height: 14px; background: ${tint(16)}; }
+.chip .sf-icon, .chip .sf-icon .ico { width: 15px; height: 15px; }
+/* A logo of one colour takes the harness's, as the web's mark does; a brand's own colours stay. */
+.picks .sf-icon, .picks .dot { color: ${HARNESS}; }
 /* A chip that opens a picker ends in the sidebar switch's drawn chevron, not a text "⌄" that rode above the label's centre. */
-.chip.menu::after { content: ''; display: inline-block; flex: none; box-sizing: content-box; vertical-align: middle; width: 4px; height: 4px; margin-left: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: 0.7; transform: translateY(-2px) rotate(45deg); }
-.chip.think.menu::after { margin-left: 2px; }
+.chip.menu::after { content: ''; display: inline-block; flex: none; box-sizing: content-box; width: 4px; height: 4px; margin: 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: 0.7; transform: translateY(-2px) rotate(45deg); }
 /* The context ring: a visible track under its arc, a step larger, its figure the third grey, clear of Send. */
 [data-role^='awui.composer'] .sf-meter { gap: 5px; margin-right: 4px; }
 [data-role^='awui.composer'] .sf-mt-ring { width: 14px; height: 14px; }
 [data-role^='awui.composer'] .sf-mt-ring .track { stroke: ${tint(18)}; opacity: 1; }
 [data-role^='awui.composer'] .sf-mt-lbl { font-size: 0.8em; color: var(--t3); font-variant-numeric: tabular-nums; }
-/* The harness chip is a chip like its neighbours, told apart by its colour dot rather than a tinted fill. */
-.chip.harness-chip::before { content: '●'; color: ${HARNESS}; }
 .chip.caution { color: var(--warn); background: ${tint(14, 'var(--warn)')}; }
 
 /* The todo card over the composer, as the web UI's status stack. */
@@ -429,9 +439,12 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.todos'] .sf-ck-item.st-done .sf-ck-g { background: none !important; color: var(--ok) !important; }
 /* The done tick fills the ring's box, so the status column is one size down its rows. */
 [data-role='awui.todos'] .sf-ck-item.st-done .sf-ck-g svg { width: 14px; height: 14px; }
-.send { border-radius: 999px; min-width: 26px; padding: 2px 8px; text-align: center; color: var(--t1); background: ${tint(16)}; }
+.send { border-radius: 999px; width: 28px; height: 28px; padding: 0; text-align: center; color: var(--t1); background: ${tint(16)}; }
 .send.ready { color: ${SOLID}; background: ${INK}; }
 .send.stop { color: ${SOLID}; background: ${HARNESS}; }
+/* The web's solid square, drawn here: Tern's stop icon is an outline, and the font's "■" sat off centre. */
+.send.stop { display: inline-flex; align-items: center; justify-content: center; }
+.send.stop::before { content: ''; width: 10px; height: 10px; border-radius: 2.5px; background: currentColor; }
 /* While a request waits, Approve is the one filled control: Stop steps down to the plain send button's tint. */
 .send.stop.asking { color: var(--t1); background: ${tint(16)}; }
 
@@ -546,9 +559,9 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
    very bottom, and a deeper one dimmed it, and made the last row of a short list ("max") look disabled. */
 .pk-sheet .pk-center { position: relative; mask-image: linear-gradient(to bottom, var(--t1) calc(100% - 16px), transparent); }
 .pk-sheet .pk-rows { padding-bottom: 8px; }
-/* The chosen row is the sidebar's current session and the web's .palette-option.is-active: the accent's tint and its 2px bar. */
-.pk-sheet .pk-row.sel { background: color-mix(in srgb, var(--sf-accent, var(--accent)) 12%, transparent) !important; box-shadow: inset 2px 0 0 var(--sf-accent, var(--accent)) !important; border-radius: 0 8px 8px 0 !important; }
-.sf-region.sf-layer:has(> .sf-picker) { background: color-mix(in srgb, ${SOLID} 80%, transparent); }
+/* The chosen row is one rounded fill of the accent's tint, as omp's sheets draw it. */
+.pk-sheet .pk-row.sel { background: color-mix(in srgb, var(--sf-accent, var(--accent)) 12%, transparent) !important; }
+.sf-region.sf-layer:has(> .sf-picker:not(.at-composer)) { background: color-mix(in srgb, ${SOLID} 80%, transparent); }
 
 /*
  * The sessions sidebar (sidebar.ts), after the web's (styles/sidebar.css): a flat column the web sidebar's width,

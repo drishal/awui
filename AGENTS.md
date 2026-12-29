@@ -335,7 +335,8 @@ vendor/tern/ (src/tern/)      The Tern client (`awui tern`): the client state an
                               keys, menus); view.ts the conversation (web/turns.ts as Tern nodes); dock.ts the composer card,
                               requests, status strip; tray.ts the tray of work running beside the answer (Tern draws and folds it, and only as the
                               dock's own child); status.ts the chat's state for Tern's sidebar and inbox (OSC 7501); overlays.ts the picker sheets and caret menus; draft.ts the composer's
-                              text (pure, Tern never edits it); usage.ts the Usage overlay (figures from web/usage.ts, then its nodes);
+                              text (pure, Tern never edits it); models.ts what the model picker says (logos, providers, effort);
+                              usage.ts the Usage overlay (figures from web/usage.ts, then its nodes);
                               timing.ts the Timing overlay (web/waterfall.ts rows); context.ts the context panel (the ring, its
                               categories, web/sparkline.ts growth, session usage); find.ts find in chat (web/find.ts matching,
                               the node ids to reveal); look.ts the palette and the one stylesheet (awui.* roles).
