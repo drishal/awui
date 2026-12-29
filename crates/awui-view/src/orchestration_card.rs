@@ -45,7 +45,7 @@ pub fn orchestration_card_tool(name: &str) -> Option<&str> {
         if at == 0 || !rest[..at].bytes().all(|byte| byte.is_ascii_alphanumeric()) { return None; }
         &rest[at + 1..]
     } else { name };
-    ["pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "routine_propose"].contains(&bare).then_some(bare)
+    ["pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "routine_propose", "role_propose"].contains(&bare).then_some(bare)
 }
 
 /// Encode data as the marker appended to an orchestration result. Declined create/rerun is canonicalized.
@@ -143,6 +143,16 @@ pub fn orchestration_card_of(tool: &str, data: &Value, once_label: &str) -> Opti
             let answer = match state.as_str() { "created" => format!("Approved: {}", if record.and_then(|data| data.get("enabled")) == Some(&Value::Bool(true)) { "enabled" } else { "disabled" }), "declined" => "Declined: nothing created".into(), "pending" => "Waiting for approval".into(), _ => limit(&state, 120) };
             Some(summary(record.and_then(|data| word(data.get("name"), 80)).unwrap_or_else(|| "Routine".into()), vec![schedule, answer]))
         }
+        "role_propose" => {
+            let field = |key: &str, max: usize| word(record.and_then(|data| data.get(key)), max);
+            let state = field("state", 40)?;
+            let action = field("action", 20).unwrap_or_else(|| "save".into());
+            let target = field("harness", 64).filter(|_| action == "save").map(|harness| format!("{harness} · {}", field("model", 160).unwrap_or_else(|| "its default model".into())));
+            let done = match action.as_str() { "remove" => "Removed from Settings", "starters" => "Added to Settings", _ => "Saved to Settings" };
+            let status = match state.as_str() { "saved" => done.into(), "declined" => "Declined: nothing changed".into(), "failed" => "Approved, but not saved".into(), "pending" => "Waiting for approval".into(), _ => limit(&state, 120) };
+            let heading = if action == "starters" { "Starter roles".into() } else { format!("{} {}", if action == "remove" { "Remove role" } else { "Role" }, field("id", 64).unwrap_or_default()).trim().to_string() };
+            Some(summary(heading, target.into_iter().chain([status]).collect()))
+        }
         _ => None,
     }
 }
@@ -208,6 +218,11 @@ fn legacy_card(tool: &str, output: &str, args: &Map<String, Value>, once_label: 
     if tool == "routine_propose" {
         let state = if text.starts_with("Still waiting") { "pending" } else if text.starts_with("The person declined") || text.starts_with("Not added:") { "declined" } else if text.starts_with("The person accepted") { "created" } else { return None; };
         return orchestration_card_of(tool, &json!({"state":state,"enabled":state == "created" && text.contains("switched on"),"name":args.get("name"),"cadence":args.get("schedule")}), once_label);
+    }
+    if tool == "role_propose" {
+        // The native server's own result words (it carries no marker), with the card's facts from the call's arguments.
+        let state = if text.starts_with("Still waiting") { "pending" } else if text.starts_with("The person declined") { "declined" } else if text.starts_with("The person said yes") { "failed" } else if ["Saved the ", "Removed the ", "Added the "].iter().any(|start| text.starts_with(start)) { "saved" } else { return None; };
+        return orchestration_card_of(tool, &json!({"state":state,"action":args.get("action"),"id":args.get("id"),"harness":args.get("harness"),"model":args.get("model")}), once_label);
     }
     None
 }

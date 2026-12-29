@@ -18,7 +18,7 @@ export const ORCH_CARD_MARKER = "awui-orchestration-card:";
 
 type ToolResult = Pick<ToolItem, "name" | "args" | "output" | "truncated">;
 type Obj = Record<string, unknown>;
-const TOOLS = new Set(["pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "routine_propose"]);
+const TOOLS = new Set(["pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "routine_propose", "role_propose"]);
 
 const object = (value: unknown): Obj | undefined => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Obj : undefined;
 const word = (value: unknown, max = 200): string | undefined => typeof value === "string" && value.trim() ? value.trim().replace(/\s+/g, " ").slice(0, max) : undefined;
@@ -122,6 +122,17 @@ export function orchestrationCardOf(tool: string, data: unknown): OrchCardSummar
       const cadence = object(record?.cadence);
       return { heading: word(record?.name, 80) ?? "Routine", facts: [cadence?.kind ? cadenceLabel(cadence as RoutineCadence) : "Proposed schedule", state === "created" ? `Approved: ${record?.enabled === true ? "enabled" : "disabled"}` : state === "declined" ? "Declined: nothing created" : state === "pending" ? "Waiting for approval" : limit(state, 120)] };
     }
+    case "role_propose": {
+      const state = word(record?.state, 40);
+      if (!state) return undefined;
+      const action = word(record?.action, 20) ?? "save";
+      const harness = word(record?.harness, 64);
+      const target = action === "save" && harness ? `${harness} · ${word(record?.model, 160) ?? "its default model"}` : undefined;
+      const done = action === "remove" ? "Removed from Settings" : action === "starters" ? "Added to Settings" : "Saved to Settings";
+      const status = state === "saved" ? done : state === "declined" ? "Declined: nothing changed" : state === "failed" ? "Approved, but not saved" : state === "pending" ? "Waiting for approval" : limit(state, 120);
+      const heading = action === "starters" ? "Starter roles" : `${action === "remove" ? "Remove role" : "Role"} ${word(record?.id, 64) ?? ""}`.trim();
+      return { heading, facts: target ? [target, status] : [status] };
+    }
     default: return undefined;
   }
 }
@@ -178,6 +189,11 @@ function legacyCard(tool: string, output: string, args: Obj): OrchCardSummary | 
     const state = text.startsWith("Still waiting") ? "pending" : text.startsWith("The person declined") || text.startsWith("Not added:") ? "declined" : text.startsWith("The person accepted") ? "created" : undefined;
     if (!state) return undefined;
     return orchestrationCardOf(tool, { state, ...(state === "created" ? { enabled: text.includes("switched on") } : {}), name: args.name, cadence: args.schedule });
+  }
+  if (tool === "role_propose") {
+    // The native server's own result words (it carries no marker), with the card's facts from the call's arguments.
+    const state = text.startsWith("Still waiting") ? "pending" : text.startsWith("The person declined") ? "declined" : text.startsWith("The person said yes") ? "failed" : /^(?:Saved|Removed|Added) the /.test(text) ? "saved" : undefined;
+    return state ? orchestrationCardOf(tool, { state, action: args.action, id: args.id, harness: args.harness, model: args.model }) : undefined;
   }
   return undefined;
 }

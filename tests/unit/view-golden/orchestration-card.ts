@@ -19,7 +19,9 @@ const toolInputs = [
   ["routine_propose", { name: "Lint", cadence: { kind: "daily", hour: 9, minute: 30 }, state: "declined" }],
   ["routine_propose", { name: "Check", cadence: { kind: "weekdays", hour: 10, minute: 0 }, state: "pending" }],
   ["routine_propose", { name: "Once", cadence: { kind: "once", at: 0 }, state: "created" }],
-  ["routine_propose", { proposalId: "x", state: "unexpected" }], ["other_tool", { any: true }], ["pr_read", null],
+  ["routine_propose", { proposalId: "x", state: "unexpected" }],
+  ["role_propose", { state: "saved", id: "oracle", harness: "codex", model: "gpt-6-astra" }], ["role_propose", { state: "pending", id: "oracle", harness: "pi" }],
+  ["role_propose", { state: "declined", action: "remove", id: "fixer" }], ["role_propose", { state: "saved", action: "starters" }], ["role_propose", { state: "failed", id: "x" }], ["role_propose", { proposalId: "x" }], ["other_tool", { any: true }], ["pr_read", null],
 ] as const;
 const texts = [
   "#42 A tighter orchestration tool catalogue (draft)\nOPEN main -> feature\nhttps://example.test/pull/42\nunit: success\nUI: failure",
@@ -45,6 +47,12 @@ for (const [name, output, args] of [
   ["ci_logs", "unit: [awui: 80 characters of log omitted] tail", "{}"],
   ["routine_propose", "The person accepted and switched it on.", JSON.stringify({ name: "Lint", schedule: { kind: "daily", hour: 9, minute: 0 } })],
   ["routine_propose", "Still waiting for a review.", JSON.stringify({ name: "Check", schedule: { kind: "weekdays", hour: 9, minute: 0 } })],
+  ["role_propose", "Saved the oracle role. It is in Settings → Agents and list_profiles now.", JSON.stringify({ id: "oracle", harness: "codex", model: "gpt-6-astra" })],
+  ["role_propose", "Added the starter roles. It is in Settings → Agents and list_profiles now.", JSON.stringify({ action: "starters" })],
+  ["role_propose", "The person declined; no role changed.", JSON.stringify({ action: "remove", id: "fixer" })],
+  ["role_propose", "The person said yes, but it could not be saved: no settings folder. No role changed.", JSON.stringify({ id: "x" })],
+  ["role_propose", "Still waiting for the person to answer the card.", JSON.stringify({ id: "oracle" })],
+  ["role_propose", "Something else entirely.", "{}"],
 ] as const) cases.push(["orchestrationCard", [{ ...item(name, output, args) }, onceLabel]]);
 cases.push(["orchestrationCard", [{ ...item("pr_read", texts[0] + "\n" + ORCH_CARD_MARKER + JSON.stringify({ unexpected: true })) }, onceLabel]]);
 const withOnceLabel = (card: ReturnType<typeof orchestrationCardOf>, once: string) => card && card.facts[0]?.startsWith("once at ") ? { ...card, facts: [`once at ${once}`, ...card.facts.slice(1)] } : card;
