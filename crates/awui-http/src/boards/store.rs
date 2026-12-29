@@ -136,6 +136,9 @@ impl BoardStore {
         make_private_dir(&self.dir)?;
         if !self.schema_file().exists(){atomic_write(&self.schema_file(),&pretty(json!({"version":BOARD_STORE_VERSION})))?;}Ok(())
     }
+    /// The older stores already folded into agents (`agents.rs`): kept beside bots.json, read on every role lookup.
+    pub fn read_imported(&self)->Result<std::collections::BTreeSet<String>,BoardError>{Ok(read_json(&self.dir.join("agents-imported.json"))?.and_then(|value|serde_json::from_value::<Vec<String>>(value["keys"].clone()).ok()).unwrap_or_default().into_iter().collect())}
+    pub fn save_imported(&self,keys:&std::collections::BTreeSet<String>)->Result<(),BoardError>{self.ensure_schema()?;atomic_write(&self.dir.join("agents-imported.json"),&pretty(json!({"keys":keys})))}
     pub fn save_bots(&self,bots:&[BotRecord])->Result<(),BoardError>{self.ensure_schema()?;atomic_write(&self.bots_file(),&pretty(json!({"bots":bots}))) }
     pub fn save_rooms_index(&self,rooms:&[RoomRecord])->Result<(),BoardError>{self.ensure_schema()?;let rows=rooms.iter().map(|room|json!({"id":room.id,"name":room.name,"archived":room.archived,"updatedAt":room.updated_at})).collect::<Vec<_>>();atomic_write(&self.rooms_file(),&pretty(json!({"rooms":rows}))) }
     pub fn save_room_config(&self,room:&RoomRecord)->Result<(),BoardError>{self.ensure_schema()?;let object=serde_json::to_value(room).unwrap_or(Value::Null);atomic_write(&self.config_file(&room.id)?,&pretty(object))}

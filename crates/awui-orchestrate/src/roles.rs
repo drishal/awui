@@ -32,6 +32,16 @@ pub struct RoleLimits {
     pub max_depth: Option<u32>,
 }
 
+/// An agent's role id: its name in lowercase, with every run of other characters one dash, so "Rust reviewer"
+/// is `rust-reviewer` and a role id already in that shape names itself.
+pub fn agent_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() { slug.push(c); } else if !slug.is_empty() && !slug.ends_with('-') { slug.push('-'); }
+    }
+    slug.trim_end_matches('-').chars().take(64).collect()
+}
+
 /// The subset UI and YAML may configure, as opposed to the execution-only request below.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -272,6 +282,14 @@ fn role_label(role: Option<&DelegationRole>) -> &str { role.map_or("direct", |ro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_name_slugs_to_its_role_id() {
+        assert_eq!(agent_slug("Rust reviewer"), "rust-reviewer");
+        assert_eq!(agent_slug("  Explorer!! v2 "), "explorer-v2");
+        assert_eq!(agent_slug("fixer"), "fixer");
+        assert_eq!(agent_slug("日本"), "");
+    }
 
     fn fixture() -> DelegationRole {
         RoleConfig { id: RoleId::parse("explorer").expect("id"), route: "Read-only inventories across many files.".into(), prompt: "Report facts and unknowns.".into(), access: Access::ReadOnly, isolation: Isolation::None, harness: Some(HarnessId::parse("pi").expect("harness")), model: Some("acme/good".into()), thinking_level: Some("low".into()), fallback_harness: None, limits: RoleLimits { max_per_task: Some(4), max_concurrent: Some(2), max_per_session: Some(12), max_depth: Some(1) } }

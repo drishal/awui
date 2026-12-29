@@ -988,7 +988,7 @@ export async function createApp(deps: AppDeps) {
     },
     // The shared agent profiles come from config.yml, read at each use, so a Settings
     // change lists them (and applies to a delegation) without a restart.
-    profiles: deps.configDir === undefined ? undefined : () => agentProfiles(userConfig()),
+    // Shared profiles are agents now (Board bots, folded in at startup), so the orchestrator lists and finds them as bots.
     modelCatalog,
     limits: orchestrationLimits,
     modelPolicy,
@@ -2525,10 +2525,14 @@ export async function createApp(deps: AppDeps) {
 
   // Agent presets (agent-presets.ts): atui's named harness + model + level bundles, shared by every client; the list is replaced whole.
   app.get("/api/presets", requireGrant("chat.read"), (_req, res) => {
-    res.json({ presets: agentPresets.list() });
+    // Presets are agents that are only a seat (shared/agents.ts); without Board rooms the older store still answers.
+    res.json({ presets: deps.boards ? deps.boards.presets() : agentPresets.list() });
   });
   app.put("/api/presets", requireGrant("chat.write"), async (req, res) => {
-    res.json({ presets: await agentPresets.replace(body(agentPresetsSchema, req).presets) });
+    const list = body(agentPresetsSchema, req).presets;
+    const names = new Set(list.map((preset) => preset.name.toLowerCase()));
+    if (names.size !== list.length) throw new ChatError(409, "name_taken", "Two presets have the same name");
+    res.json({ presets: deps.boards ? await deps.boards.replacePresets(list) : await agentPresets.replace(list) });
   });
 
   // The file viewer: one of the project's own files, read-only and bounded (file-view.ts).

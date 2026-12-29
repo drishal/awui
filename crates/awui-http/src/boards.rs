@@ -35,7 +35,56 @@ fn random_id(bytes: usize) -> String {
     out
 }
 
-/// A bot's profile as the dialog keeps it.
+/// What makes a bot an agent every surface shares (Team, rooms, delegation, starting a chat): the fields a
+/// delegation role had (protocol.ts's `agentDelegationShape`). Absent is the old bot: write access, no worktree,
+/// its own seat, no caps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDelegation {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub isolation: Option<String>,
+    /// Delegated, it runs on the delegating chat's harness and that harness's default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub follow_caller: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub fallback_harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub max_per_task: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub max_concurrent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub max_per_session: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub max_depth: Option<u32>,
+}
+
+impl AgentDelegation {
+    /// Apply the delegation keys a create or patch body named, checked as the TS schema checks them; null clears one.
+    pub fn apply(&mut self, patch: &serde_json::Map<String, Value>) -> Result<(), BoardError> {
+        fn text(patch: &serde_json::Map<String, Value>, key: &str, max: usize, allowed: Option<&[&str]>) -> Result<Option<Option<String>>, BoardError> {
+            let Some(value) = patch.get(key) else { return Ok(None) };
+            if value.is_null() { return Ok(Some(None)); }
+            let Some(text) = value.as_str().map(str::trim) else { return Err(invalid(&format!("{key}: must be a string"))) };
+            if text.chars().count() > max || allowed.is_some_and(|allowed| !allowed.contains(&text)) { return Err(invalid(&format!("{key}: not an accepted value"))); }
+            Ok(Some(Some(text.to_string())))
+        }
+        fn number(patch: &serde_json::Map<String, Value>, key: &str, min: u64, max: u64) -> Result<Option<Option<u32>>, BoardError> {
+            let Some(value) = patch.get(key) else { return Ok(None) };
+            if value.is_null() { return Ok(Some(None)); }
+            match value.as_u64() { Some(n) if (min..=max).contains(&n) => Ok(Some(Some(n as u32))), _ => Err(invalid(&format!("{key}: must be a whole number from {min} to {max}"))) }
+        }
+        if let Some(route) = text(patch, "route", 2_000, None)? { self.route = route.filter(|route| !route.is_empty()); }
+        if let Some(access) = text(patch, "access", 16, Some(&["read-only", "write"]))? { self.access = access; }
+        if let Some(isolation) = text(patch, "isolation", 16, Some(&["none", "worktree"]))? { self.isolation = isolation; }
+        if let Some(value) = patch.get("followCaller") { self.follow_caller = match value { Value::Null => None, Value::Bool(on) => Some(*on), _ => return Err(invalid("followCaller: must be true or false")) }; }
+        if let Some(fallback) = text(patch, "fallbackHarness", 64, None)? {
+            if fallback.as_deref().is_some_and(|id| awui_orchestrate::HarnessId::parse(id).is_err()) { return Err(invalid("fallbackHarness: not a harness id")); }
+            self.fallback_harness = fallback;
+        }
+        if let Some(n) = number(patch, "maxPerTask", 1, 64)? { self.max_per_task = n; }
+        if let Some(n) = number(patch, "maxConcurrent", 1, 64)? { self.max_concurrent = n; }
+        if let Some(n) = number(patch, "maxPerSession", 1, 500)? { self.max_per_session = n; }
+        if let Some(n) = number(patch, "maxDepth", 0, 4)? { self.max_depth = n; }
+        Ok(())
+    }
+}
+
+/// One agent: a Team bot, a room seat, a delegation role and a start-a-chat preset are all this record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BotRecord {
     pub id: String,
@@ -64,6 +113,8 @@ pub struct BotRecord {
     pub auto_accept_worklog: bool,
     #[serde(default = "default_tone")]
     pub tone: String,
+    #[serde(flatten)]
+    pub agent: AgentDelegation,
     #[serde(default = "default_revision")]
     pub revision: u32,
     #[serde(rename = "createdAt")]
@@ -628,6 +679,10 @@ impl Board {
         self.emit_room(room_id, json!({ "type": "request_resolved", "requestId": request_id, "outcome": outcome }));
     }
 
+    /// What `agents::import_legacy` already folded in; an in-memory board keeps none.
+    pub fn imported_agents(&self) -> std::collections::BTreeSet<String> { self.store.as_ref().and_then(|store| store.read_imported().ok()).unwrap_or_default() }
+    pub fn mark_imported(&self, keys: &std::collections::BTreeSet<String>) -> Result<(), BoardError> { match &self.store { Some(store) => { self.require_healthy()?; store.save_imported(keys) }, None => Ok(()) } }
+
     pub fn bots(&self) -> Vec<BotRecord> {
         self.bots
             .lock()
@@ -712,6 +767,7 @@ impl Board {
             memory_enabled: patch.get("memoryEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
             auto_accept_worklog: patch.get("autoAcceptWorklog").and_then(|v| v.as_bool()).unwrap_or(false),
             tone: patch.get("tone").and_then(|v| v.as_str()).unwrap_or("plain").to_string(),
+            agent: { let mut agent = AgentDelegation::default(); agent.apply(patch)?; agent },
             revision: 1,
             created_at: now_ms(),
             updated_at: now_ms(),
@@ -772,6 +828,9 @@ impl Board {
         if let Some(value) = patch.get("memoryEnabled").and_then(Value::as_bool) { bot.memory_enabled = value; }
         if let Some(value) = patch.get("autoAcceptWorklog").and_then(Value::as_bool) { bot.auto_accept_worklog = value; }
         if let Some(value) = patch.get("tone").and_then(Value::as_str) { bot.tone = value.to_string(); }
+        let mut agent = bot.agent.clone();
+        agent.apply(patch)?;
+        bot.agent = agent;
         bot.revision += 1;
         bot.updated_at = now_ms();
         let view = bot.clone();

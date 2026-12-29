@@ -1098,6 +1098,14 @@ pub fn build_app(
     prompts: SavedPrompts,
 ) -> (Router, AppState) {
     let state = AppState::new(options, invites, boards, prompts);
+    // Roles, shared profiles and presets are agents now (`agents.rs`): what the older stores still hold is folded in once.
+    if let Some(read) = state.user_config() {
+        let start = state.inner.options.adapters.first().map(|adapter| adapter.id().to_string()).unwrap_or_else(|| "pi".into());
+        let roles = read.config.orchestration.as_ref().map(|orch| orch.delegation_roles()).unwrap_or_default();
+        crate::agents::import_legacy(&state.boards(), &roles, &read.config.agent_profiles, &state.agent_presets(), &start);
+    } else {
+        crate::agents::import_legacy(&state.boards(), &[], &[], &state.agent_presets(), "pi");
+    }
     // A side chat's card is derived from its live child (a run, a pending question): the
     // parents' lists are re-read on a short clock, so a rail never says Running while the
     // child waits on the person, and a settle reaches the rail without a reload.
@@ -2565,17 +2573,16 @@ fn future_snooze(change: &crate::session_marks::MarkChange) -> Option<Response> 
     })
 }
 
-/// `GET /api/presets`: the named harness + model + level bundles every client shares.
+/// `GET /api/presets`: the agents that are only a seat (`agents::presets`), as Tern's presets.
 async fn list_presets(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let presets = state.agent_presets();
-    Json(json!({ "presets": presets })).into_response()
+    Json(json!({ "presets": crate::agents::presets(state.boards()) })).into_response()
 }
 
-/// `PUT /api/presets { presets }`: replace the list whole. Names are unique ignoring case and
-/// one line, at most 32 characters; at most 12 presets (the reference's bounds).
+/// `PUT /api/presets { presets }`: Tern's whole list, written as agents (`agents::replace_presets`). Names are unique
+/// ignoring case and one line, at most 32 characters; at most 12 presets (the reference's bounds).
 async fn replace_presets(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
@@ -2613,11 +2620,10 @@ async fn replace_presets(State(state): State<AppState>, req: Request) -> Respons
         }
         presets.push(preset);
     }
-    if let Ok(mut held) = state.inner.presets.lock() {
-        *held = presets.clone();
+    match crate::agents::replace_presets(state.boards(), &presets) {
+        Ok(presets) => Json(json!({ "presets": presets })).into_response(),
+        Err(error) => board_refusal(error),
     }
-    let _ = awui_core::state::write_json(&state.config().state_dir.join("agent-presets.json"), &json!({ "presets": presets })).await;
-    Json(json!({ "presets": presets })).into_response()
 }
 
 /// `POST /api/sessions/order { harnessId, workspaceId, ids }`: the sidebar's hand-made order
@@ -4850,8 +4856,7 @@ pub(crate) async fn answer_request(
     }
     if request_id.starts_with(crate::role_proposals::PREFIX) {
         if let Some(service)=state.orchestration() {
-            let file=awui_core::settings_edit::config_file(state.config().config_dir.as_deref());
-            if service.answer_role(&chat,&request_id,&answer,file.as_deref()).await {
+            if service.answer_role(&chat,&request_id,&answer).await {
                 return match chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref()) {
                     Ok(result)=>{let replay=chat.with_items(|items|items.iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string))).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
                     Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None),

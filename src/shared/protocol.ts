@@ -3430,7 +3430,8 @@ export const BOARD_MAX_ROLE_CHARS = 64;
 export const BOARD_HANDLE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 
 /** A reusable bot: one harness, one model, its own instructions. Credentials never appear here. */
-export interface BotProfile {
+/** One agent: a Team bot, a room seat, a delegation role and a start-a-chat preset are all this record. */
+export interface BotProfile extends AgentDelegation {
   id: string;
   name: string;
   harnessId: string;
@@ -3657,6 +3658,37 @@ export type RoomEvent =
   | { type: "room"; room: RoomInfo }
   | { type: "disposed"; reason: string };
 
+/**
+ * What makes a bot an agent every surface shares (Team, rooms, delegation, starting a chat): the fields a
+ * delegation role had. Absent reads as the old bot behaviour: write access, no worktree, its own seat, no caps.
+ */
+export const agentDelegationShape = {
+  /** When to use this agent, as a delegating chat reads it in list_profiles. */
+  route: z.string().trim().max(2_000).optional(),
+  access: z.enum(["read-only", "write"]).optional(),
+  isolation: z.enum(["none", "worktree"]).optional(),
+  /** Delegated, it runs on the delegating chat's harness and that harness's default model, not its own seat. */
+  followCaller: z.boolean().optional(),
+  fallbackHarness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).nullable().optional(),
+  maxPerTask: z.number().int().min(1).max(64).nullable().optional(),
+  maxConcurrent: z.number().int().min(1).max(64).nullable().optional(),
+  maxPerSession: z.number().int().min(1).max(500).nullable().optional(),
+  maxDepth: z.number().int().min(0).max(4).nullable().optional(),
+};
+
+/** The delegation half of an agent, as it reads on the wire. */
+export interface AgentDelegation {
+  route?: string;
+  access?: "read-only" | "write";
+  isolation?: "none" | "worktree";
+  followCaller?: boolean;
+  fallbackHarness?: string | null;
+  maxPerTask?: number | null;
+  maxConcurrent?: number | null;
+  maxPerSession?: number | null;
+  maxDepth?: number | null;
+}
+
 export const botCreateSchema = z
   .object({
     name: z.string().trim().min(1).max(BOARD_MAX_BOT_NAME_CHARS),
@@ -3674,6 +3706,7 @@ export const botCreateSchema = z
     memoryEnabled: z.boolean().optional(),
     autoAcceptWorklog: z.boolean().optional(),
     tone: z.enum(["plain", "warm", "terse"]).optional(),
+    ...agentDelegationShape,
   })
   .strict();
 export const botPatchSchema = z
@@ -3692,6 +3725,7 @@ export const botPatchSchema = z
     memoryEnabled: z.boolean().optional(),
     autoAcceptWorklog: z.boolean().optional(),
     tone: z.enum(["plain", "warm", "terse"]).optional(),
+    ...agentDelegationShape,
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "empty patch" });
 

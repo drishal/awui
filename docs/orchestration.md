@@ -217,10 +217,11 @@ without opening the chat (`$XDG_STATE_HOME/awui/agent-status.json`, the newest 5
 sessions, comments collapsed to one line and cut at 200 characters). It replaces the
 previous line, and a chat the harness has not named yet answers `no_session`.
 
-`list_profiles` lists the project's saved bot profiles and each harness at its actual fresh-chat
-default model, from the shared project model catalog. On the native server, use the exact
-`profile` id for a Team bot, `shared:<name>` for a shared profile or `preset:<name>` for a
-saved preset. Bot instructions go to the worker and stay out of the listing. To pick a model
+`list_profiles` lists the project's agents and each harness at its actual fresh-chat
+default model, from the shared project model catalog. An agent is one saved Team bot: its
+harness, model, level and permission mode, its instructions, and when to use it (see
+[Agents](#agents)). Every agent is a role named by its name in lowercase (`Rust reviewer` is
+`role:rust-reviewer`), so `role` takes that id and `profile` takes the agent's id or name. Bot instructions go to the worker and stay out of the listing. To pick a model
 directly, pass both fields, for example `{"harness":"codex","model":"gpt-6.3-astra"}`
 when Codex lists that key. A provider prefix can be omitted only for a unique match.
 Native `harnesses[].models` contains up to 64 keys, with defaults, favorites and custom
@@ -336,6 +337,28 @@ sees the first, and nothing is ever auto-answered. Credential-shaped text is ref
 reason that names the keychain, and never stored. Proposals persist in
 `bot-memory/proposals.json`; a reopened thread gets its pending cards back.
 
+## Agents
+
+Team bots, shared profiles, start-a-chat presets and delegation roles are one record: an
+agent, kept with the Team bots in the state folder (`boards/bots.json`) and edited in Settings →
+Agents or Team. Beside its seat (harness, model, level, permission mode, instructions) an agent
+may say when to use it (`route`), whether it may write (`access`), whether it works in its own
+worktree (`isolation`), whether it runs on the delegating chat's own harness (`followCaller`),
+a `fallbackHarness`, and its own caps (`maxPerTask`, `maxConcurrent`, `maxPerSession`,
+`maxDepth`). An agent with none of these is still a role: its route is its Team role, else its
+name, and it is read-only.
+
+config.yml's `orchestration.roles` and `agent_profiles` and the saved presets
+(`agent-presets.json`) are folded into agents once, at the first start that sees each one; a role
+with no harness follows the caller. What was folded in is remembered in
+`boards/agents-imported.json`, so an agent the person deletes stays deleted, a role added to
+config.yml later is folded in at the next start, and config.yml is never rewritten. A config.yml
+role that names the same id as an agent is shadowed by the agent.
+
+`GET`/`PUT /api/presets` (the terminal client's presets) is a view of the agents that are only a
+seat: no instructions, no route, in no room, the first twelve. A list written back creates and
+updates agents by name and deletes only the agents that view showed and the list left out.
+
 ## Role proposals
 
 `role_propose` is how a chat's agent asks for a delegation role to be saved, changed, or removed,
@@ -343,8 +366,9 @@ or for the four starter roles (explorer, oracle, designer, fixer: three read-onl
 writing in its own worktree, each on the delegating chat's own harness until one is picked). The
 person answers one card on the chat that asked: the change in Settings' own words and every
 instruction in full, with **Save** (or **Remove**, **Add**) and **Decline**. Nothing is written
-before that answer; the answer saves through the Settings writer into config.yml's
-`orchestration.roles`, checked again against the roles as they are by then, and the next
+before that answer; the answer saves the role as an [agent](#agents) (created, or updated when
+one of that name exists on the same harness; one on another harness is refused, since an agent
+keeps its harness, and one in a running room waits until the room is idle), and the next
 `list_profiles` names the role (`role:<id> · harness model · access · route`). The harness and the
 model are checked against the server's own list when the agent asks, so a misspelt key is refused
 at once (`unknown_harness`, `unknown_model`), and a role that would not pass Settings' check is
@@ -353,9 +377,7 @@ a hidden chat is refused `not_top_level`. The native awui-serve serves it; the N
 it as `unsupported`. An unanswered card is held in memory, so a restart expires it.
 
 The chat's tool card names the role, its harness and model, and where it stands (waiting for
-approval, saved, removed, declined, or approved but not saved). A Settings dialog that was open
-before the card's save cannot write over it: its save is refused `409 settings_conflict` and
-config.yml is left as it was. A `delegate_task` result names the model and the saved role that
+approval, saved, removed, declined, or approved but not saved). A `delegate_task` result names the model and the saved role that
 took the task.
 
 ## Routine proposals
@@ -711,7 +733,7 @@ orchestration:
 allowlist permits all models, an empty one none. Denial always wins. A bare harness resolves its
 actual default model through the catalog before it is judged. Both `delegate_task` and
 `resident_agent` answer `model_not_allowed` (403) with the bounded allowed alternatives before any
-chat is started. A named bot or shared profile is refused at use time, including a reopen after a
+chat is started. A named agent is refused at use time, including a reopen after a
 policy change, never silently swapped to another model. No per-model hint text is interpreted.
 
 

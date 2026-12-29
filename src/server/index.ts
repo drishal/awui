@@ -9,7 +9,7 @@ import { createApp, RECENT_SESSIONS_PER_HARNESS } from "./app.js";
 import { ChatManager } from "./chats/manager.js";
 import { ModelCatalog } from "./model-catalog.js";
 import { RoomManager } from "./boards/manager.js";
-import { ConfigError, loadConfig, migrateStateDir, orchestrationLimits, orchestrationModelPolicy } from "./config.js";
+import { agentProfiles, ConfigError, loadConfig, migrateStateDir, orchestrationLimits, orchestrationModelPolicy } from "./config.js";
 import type { OrchestrationLimits } from "./orchestration/limits.js";
 import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { liveOmpChildren } from "./harness/omp.js";
@@ -399,6 +399,11 @@ async function main(): Promise<void> {
     },
   });
   await boards.start();
+  // Roles, shared profiles and presets are agents now (shared/agents.ts): what the older stores still hold is folded in once.
+  {
+    const saved = readUserConfig(configDir())?.config;
+    await boards.importLegacy({ roles: saved?.orchestration?.roles ?? [], profiles: agentProfiles(saved), presets: agentPresets.list(), startHarness: registry.list()[0]?.id ?? "pi" });
+  }
   const lanUrls = config.host === "0.0.0.0" ? sampleLanHosts().ipv4.map((ip) => `http://${ip}:${config.port}/`) : [];
   const pairingUrls = [...lanUrls, ...config.allowedHosts.map((h) => `https://${h}/`)];
   const webDir = process.env.AWUI_WEB_DIR ?? (root === null ? null : path.join(root, "dist", "web"));

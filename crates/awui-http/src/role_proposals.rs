@@ -1,9 +1,10 @@
-//! `role_propose`: a chat's agent asks to save, change or remove a delegation role (or add the starters), the person
-//! answers one card, and only that answer writes config.yml, through the same writer and schema as Settings. The change
-//! is applied to the roles as they are when the person answers, so an edit made in Settings meanwhile is never lost.
+//! `role_propose`: a chat's agent asks to save, change or remove an agent's delegation role (or add the starters), the
+//! person answers one card, and only that answer writes the agent (`agents.rs`: a role is an agent, the Team bot record).
+//! The change is checked by the role validator when asked and applied to the agents as they are when the person answers,
+//! so an edit made in Settings or Team meanwhile is never lost.
 //! Only a chat the person started may ask: a delegated child, a bot's or room's chat, or a hidden one is refused, so a
 //! worker's output cannot install standing instructions without the person seeing the card in their own chat.
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use awui_harness::chats::Chat;
 use awui_orchestrate::{lifecycle::OrchestrationError, limits::OrchestrationLimits, roles::{DelegationRole, ModelCatalogue}, targets::Targets, tools::ToolOutput, HarnessId};
@@ -20,7 +21,7 @@ enum Change { Save { id: String, fields: Map<String, Value> }, Remove(String), S
 #[derive(Clone, Debug, PartialEq)]
 enum Outcome { Pending, Done(String), Declined, Failed(String) }
 
-struct Proposal { chat_id: String, change: Change, outcome: Outcome }
+struct Proposal { chat_id: String, harness: String, change: Change, outcome: Outcome }
 
 // shortcut: kept in memory, so a restart drops an unanswered card (its answer then reports it expired); persist like routine proposals if that bites.
 #[derive(Clone, Default)]
@@ -90,6 +91,52 @@ fn apply(change: &Change, mut roles: Vec<Value>, limits: &OrchestrationLimits) -
     Ok(roles)
 }
 
+/// An agent's name for a role id: `rust-reviewer` is "Rust reviewer", whose slug is the id again.
+fn agent_name(id: &str) -> String {
+    let words = id.replace('-', " ");
+    let mut chars = words.chars();
+    chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
+}
+
+/// Write one role (as `apply` left it) to its agent: patch the agent of that slug, or create one. A role without a
+/// harness follows the delegating chat's harness and is seated on the asking chat's. An agent keeps its harness.
+fn upsert(board: &crate::boards::Board, role: &Value, caller_harness: &str) -> Result<(), String> {
+    let id = role["id"].as_str().unwrap_or_default();
+    let harness = role["harness"].as_str();
+    let text = |key: &str| role.get(key).cloned().unwrap_or(Value::Null);
+    let patch = Map::from_iter([
+        ("route".to_string(), text("route")), ("instructions".to_string(), json!(role["prompt"].as_str().unwrap_or(""))),
+        ("model".to_string(), text("model")), ("thinkingLevel".to_string(), text("thinkingLevel")),
+        ("access".to_string(), json!(role["access"].as_str().unwrap_or("read-only"))), ("isolation".to_string(), json!(role["isolation"].as_str().unwrap_or("none"))),
+        ("followCaller".to_string(), json!(harness.is_none())),
+    ]);
+    match board.bots().into_iter().find(|bot| awui_orchestrate::roles::agent_slug(&bot.name) == id) {
+        Some(bot) => {
+            if let Some(harness) = harness && harness != bot.harness_id { return Err(format!("{} runs on {}, and an agent keeps its harness; propose a new name for one on {harness}", bot.name, bot.harness_id)) }
+            board.assert_bot_idle(&bot.id).and_then(|_| board.patch_bot(&bot.id, &patch)).map(|_| ()).map_err(|error| error.message)
+        }
+        None => board.create_bot(&agent_name(id), harness.unwrap_or(caller_harness), &patch).map(|_| ()).map_err(|error| error.message),
+    }
+}
+
+/// Carry out an approved change on the agents.
+fn write(change: &Change, after: &[Value], board: &crate::boards::Board, caller_harness: &str) -> Result<(), String> {
+    let role = |id: &str| after.iter().find(|role| role["id"] == id);
+    match change {
+        Change::Save { id, .. } => upsert(board, role(id).ok_or("the role vanished")?, caller_harness),
+        Change::Remove(id) => match board.bots().into_iter().find(|bot| awui_orchestrate::roles::agent_slug(&bot.name) == *id) {
+            Some(bot) => board.delete_bot(&bot.id).map_err(|error| error.message),
+            None => Err(format!("{id} is a config.yml role that is not an agent; remove it there")),
+        },
+        Change::Starters => {
+            for starter in awui_api::starter_roles() {
+                if let Some(role) = role(starter.id.as_str()) && !board.bots().iter().any(|bot| awui_orchestrate::roles::agent_slug(&bot.name) == starter.id.as_str()) { upsert(board, role, caller_harness)?; }
+            }
+            Ok(())
+        }
+    }
+}
+
 /// What the card says: the change in the words Settings uses, every instruction shown in full.
 fn card(change: &Change, before: &[Value], after: &[Value]) -> (String, String, Vec<String>) {
     let line = |role: &Value| {
@@ -135,14 +182,14 @@ impl RoleProposals {
         let after = apply(&change, before.clone(), limits).map_err(|reason| error("invalid_role", reason))?;
         let id = format!("{PREFIX}{}", &awui_harness::chats::uuid_v4().replace('-', "")[..16]);
         let (title, message, options) = card(&change, &before, &after);
-        self.proposals.lock().await.insert(id.clone(), Proposal { chat_id: chat.chat_id.clone(), change, outcome: Outcome::Pending });
+        self.proposals.lock().await.insert(id.clone(), Proposal { chat_id: chat.chat_id.clone(), harness: chat.harness_id.clone(), change, outcome: Outcome::Pending });
         chat.publish_orchestration_event(awui_harness::types::HarnessEvent::Request(awui_harness::types::InteractionRequest { id: id.clone(), kind: "select".into(), title: title.clone(), message: Some(message), options: Some(options), option_details: None, secret: None, created_at: now() }));
         let wait = arguments.get("waitMs").and_then(Value::as_u64).unwrap_or(MAX_WAIT_MS).min(MAX_WAIT_MS);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait);
         loop {
             let notified = self.wake.notified();
             match self.proposals.lock().await.get(&id).map(|proposal| proposal.outcome.clone()) {
-                Some(Outcome::Done(words)) => return Ok(ToolOutput { text: format!("{words}. It is in Settings → Agents and list_profiles now."), data: json!({ "proposalId": id, "state": "saved" }), truncated: false }),
+                Some(Outcome::Done(words)) => return Ok(ToolOutput { text: format!("{words}. It is in Settings → Agents, Team and list_profiles now."), data: json!({ "proposalId": id, "state": "saved" }), truncated: false }),
                 Some(Outcome::Declined) => return Ok(ToolOutput { text: "The person declined; no role changed.".into(), data: json!({ "proposalId": id, "state": "declined" }), truncated: false }),
                 Some(Outcome::Failed(reason)) => return Ok(ToolOutput { text: format!("The person said yes, but it could not be saved: {reason}. No role changed."), data: json!({ "proposalId": id, "state": "failed" }), truncated: false }),
                 _ => {}
@@ -154,7 +201,7 @@ impl RoleProposals {
     }
 
     /// The person's answer to a role card. Returns false for a card this does not own, so the route answers it as usual.
-    pub async fn answer(&self, chat: &Chat, request_id: &str, answer: &Value, roles: &[DelegationRole], limits: &OrchestrationLimits, config_file: Option<&Path>) -> bool {
+    pub async fn answer(&self, chat: &Chat, request_id: &str, answer: &Value, roles: &[DelegationRole], limits: &OrchestrationLimits, board: Option<&crate::boards::Board>) -> bool {
         if !request_id.starts_with(PREFIX) || !chat.pending_requests().iter().any(|request| request["id"] == request_id) { return false }
         let mut proposals = self.proposals.lock().await;
         let Some(proposal) = proposals.get_mut(request_id).filter(|proposal| proposal.chat_id == chat.chat_id && proposal.outcome == Outcome::Pending) else {
@@ -167,11 +214,7 @@ impl RoleProposals {
             proposal.outcome = Outcome::Declined;
             "Declined".to_string()
         } else {
-            let saved = apply(&proposal.change, roles_document(roles), limits).and_then(|after| {
-                let file = config_file.ok_or("this server runs without a settings folder")?;
-                let patch = Map::from_iter([("orchestrationRoles".to_string(), Value::Array(after))]);
-                awui_core::settings_edit::write_patch(file, &patch).map(|_| ()).map_err(|problem| problem.message)
-            });
+            let saved = apply(&proposal.change, roles_document(roles), limits).and_then(|after| write(&proposal.change, &after, board.ok_or("this server keeps no agents")?, &proposal.harness));
             match saved {
                 Ok(()) => {
                     let done = match &proposal.change { Change::Save { id, .. } => format!("Saved the {id} role"), Change::Remove(id) => format!("Removed the {id} role"), Change::Starters => "Added the starter roles".into() };

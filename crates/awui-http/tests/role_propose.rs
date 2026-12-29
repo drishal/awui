@@ -1,6 +1,7 @@
 #![cfg(unix)]
-//! `role_propose` over the real router: the card changes nothing until the person answers, the answer saves through
-//! the Settings writer into config.yml, list_profiles names the saved role at once, and a bot's chat may not ask.
+//! `role_propose` over the real router: the card changes nothing until the person answers, the answer saves the agent
+//! (config.yml is left alone), list_profiles names the saved role at once, and a bot's chat may not ask. A role still in
+//! config.yml becomes an agent once at startup.
 use std::{io::{Read, Write}, sync::Arc, time::{Duration, Instant}};
 use serde_json::{json, Value};
 
@@ -10,7 +11,7 @@ impl Drop for App { fn drop(&mut self) { self.handle.abort(); let _ = std::fs::r
 async fn start() -> App {
     let root = std::env::temp_dir().join(format!("awui-role-propose-{}", rand::random::<u64>()));
     for dir in ["home", "config"] { std::fs::create_dir_all(root.join(dir)).unwrap(); }
-    std::fs::write(root.join("config/config.yml"), "# My awui settings\norchestration:\n  maxDepth: 2\n").unwrap();
+    std::fs::write(root.join("config/config.yml"), "# My awui settings\norchestration:\n  maxDepth: 2\n  roles:\n    - id: scout\n      route: Look around first.\n      access: read-only\n").unwrap();
     let config_dir = root.join("config");
     let env = awui_core::config::Env::from_pairs(&[("HOST", "127.0.0.1"), ("PORT", "0"), ("HOME", root.join("home").to_str().unwrap()), ("AWUI_CONFIG_DIR", config_dir.to_str().unwrap()), ("AWUI_STATE_DIR", root.join("state").to_str().unwrap()), ("AWUI_HARNESSES", "fake"), ("AWUI_HERDR", "0")]);
     let config = awui_core::config::load_config(&env, None).unwrap();
@@ -77,37 +78,53 @@ async fn answer(app: &App, card: &Value, value: &str) -> Value {
 }
 
 fn config(app: &App) -> String { std::fs::read_to_string(app.root.join("config/config.yml")).unwrap() }
+async fn agents(app: &App) -> Vec<Value> { request(app, "GET", "/api/bots", None, None).await.1.as_array().cloned().unwrap_or_default() }
+async fn agent(app: &App, name: &str) -> Option<Value> { agents(app).await.into_iter().find(|agent| agent["name"] == name) }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_saved_role_reaches_config_and_list_profiles_only_after_the_person_says_yes() {
+async fn a_saved_role_becomes_an_agent_and_reaches_list_profiles_only_after_the_person_says_yes() {
     let app = Arc::new(start().await);
     let token = token_of(&app, 0);
+    let scout = agent(&app, "Scout").await.expect("config.yml's role is an agent");
+    assert_eq!((scout["route"].as_str(), scout["access"].as_str(), scout["followCaller"].as_bool()), (Some("Look around first."), Some("read-only"), Some(true)), "{scout}");
     let pending = propose(&app, &token, json!({"id":"oracle","route":"Hard design calls.","prompt":"Rank the risks.","harness":"fake-b"}));
     let card = wait_card(&app).await;
     assert_eq!(card["title"], "Save the oracle role?");
     assert!(card["message"].as_str().unwrap().contains("oracle: fake-b · its default model, read-only"), "{card}");
-    assert!(!config(&app).contains("oracle"), "nothing is written before the answer");
+    assert!(agent(&app, "Oracle").await.is_none(), "nothing is written before the answer");
     let outcome = answer(&app, &card, "Save").await;
     assert_eq!(outcome["outcome"], "Saved the oracle role", "{outcome}");
     let (_, reply) = pending.await.unwrap();
     assert_eq!(reply["data"]["state"], "saved", "{reply}");
-    let saved = config(&app);
-    assert!(saved.contains("id: oracle") && saved.contains("# My awui settings") && saved.contains("maxDepth: 2"), "{saved}");
+    let oracle = agent(&app, "Oracle").await.expect("saved as an agent");
+    assert_eq!((oracle["harnessId"].as_str(), oracle["instructions"].as_str(), oracle["followCaller"].as_bool()), (Some("fake-b"), Some("Rank the risks."), Some(false)), "{oracle}");
+    assert!(!config(&app).contains("oracle"), "config.yml is not where agents live");
     let (_, listed) = request(&app, "POST", "/api/orchestration/call", Some(json!({"tool":"list_profiles","args":{}})), Some(&token)).await;
-    assert!(listed["text"].as_str().unwrap_or_default().contains("role:oracle · fake-b default model · read-only"), "{listed}");
+    let text = listed["text"].as_str().unwrap_or_default();
+    assert!(text.contains("role:oracle · fake-b default model · read-only") && text.contains("role:scout · your own harness · read-only"), "{listed}");
+    assert!(!text.contains("· Oracle ·"), "an agent is listed once, as its role: {text}");
 
     // Declined changes nothing; starters add only the free ids, the fixer in its own worktree.
     let pending = propose(&app, &token, json!({"action":"remove","id":"oracle"}));
     let card = wait_card(&app).await;
     assert_eq!(answer(&app, &card, "Decline").await["outcome"], "Declined");
     assert_eq!(pending.await.unwrap().1["data"]["state"], "declined");
-    assert!(config(&app).contains("id: oracle"));
+    assert!(agent(&app, "Oracle").await.is_some());
     let pending = propose(&app, &token, json!({"action":"starters"}));
     let card = wait_card(&app).await;
     assert_eq!(answer(&app, &card, "Add").await["outcome"], "Added the starter roles");
     pending.await.unwrap();
-    let saved = config(&app);
-    assert!(saved.contains("id: fixer") && saved.contains("isolation: worktree") && saved.matches("id: oracle").count() == 1, "{saved}");
+    let all = agents(&app).await;
+    let fixer = all.iter().find(|agent| agent["name"] == "Fixer").expect("the fixer");
+    assert_eq!((fixer["isolation"].as_str(), fixer["harnessId"].as_str()), (Some("worktree"), Some("fake")), "seated on the asking chat's harness: {fixer}");
+    assert_eq!(all.iter().filter(|agent| agent["name"] == "Oracle").count(), 1, "an existing agent is never doubled");
+
+    // Removing an agent's role removes the agent.
+    let pending = propose(&app, &token, json!({"action":"remove","id":"oracle"}));
+    let card = wait_card(&app).await;
+    assert_eq!(answer(&app, &card, "Remove").await["outcome"], "Removed the oracle role");
+    pending.await.unwrap();
+    assert!(agent(&app, "Oracle").await.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -123,5 +140,5 @@ async fn refusals_come_back_at_once_and_a_bots_chat_may_not_ask() {
     let (status, refusal) = request(&app, "POST", "/api/orchestration/call", Some(json!({"tool":"role_propose","args":{"action":"starters"}})), Some(&token_of(&app, 1))).await;
     assert_eq!(refusal["code"], "not_top_level", "{refusal}");
     assert_eq!(status, 403);
-    assert!(!config(&app).contains("roles:"));
+    assert!(agent(&app, "Explorer").await.is_none());
 }

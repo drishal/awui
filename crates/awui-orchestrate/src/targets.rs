@@ -379,6 +379,12 @@ impl Targets {
         });
         profiles.chain(self.harnesses.iter().map(HarnessRow::line)).collect()
     }
+    /// `lines`, less the profiles a saved role already lists: an agent is a role and a profile at once, listed once.
+    pub fn lines_except(&self, roles: &[crate::roles::DelegationRole]) -> Vec<String> {
+        let listed = |row: &ProfileRow| row.bot().is_some() && roles.iter().any(|role| role.id.as_str() == crate::roles::agent_slug(&row.name));
+        let shown = Self { profiles: self.profiles.iter().filter(|row| !listed(row)).cloned().collect(), ..self.clone() };
+        shown.lines()
+    }
     pub fn data(&self) -> serde_json::Value {
         let harnesses = self
             .harnesses

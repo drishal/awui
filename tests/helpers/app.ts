@@ -21,6 +21,7 @@ import type { InteractionRequest, PushNote } from "../../src/shared/protocol.js"
 import { ThemeStore } from "../../src/server/theme.js";
 import { ThemeLibrary } from "../../src/server/theme-library.js";
 import { readUserConfig, THEMES_DIR, uiSettings } from "../../src/server/user-config.js";
+import { agentProfiles } from "../../src/server/config.js";
 import { Workspaces } from "../../src/server/workspaces.js";
 import { SessionMarks } from "../../src/server/session-marks.js";
 import { TerminalManager } from "../../src/server/terminal.js";
@@ -170,6 +171,10 @@ export async function makeTestApp(options: {
     },
   });
   await boards.start();
+  {
+    const saved = options.configDir ? readUserConfig(options.configDir)?.config : undefined;
+    await boards.importLegacy({ roles: saved?.orchestration?.roles ?? [], profiles: agentProfiles(saved), presets: [], startHarness: registry.list()[0]?.id ?? "fake" });
+  }
   // The app's own notifier: a test reads the notes a chat's news raised (an approval, a finished run).
   const notifier = Notifier.inMemory();
   const app = await createApp({

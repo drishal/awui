@@ -408,7 +408,15 @@ impl OrchestrationService {
         Ok(ToolOutput { text: answer.text, data: json!({ "items": answer.items, "truncated": answer.truncated }), truncated: answer.truncated })
     }
     pub fn configure_operations(&self,operations:crate::operations::Operations){*self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner())=Some(operations);}
-    pub fn settings(&self) -> (OrchestrationLimits, Vec<DelegationRole>) { (self.inner.settings)() }
+    /// The limits, and the roles delegation offers: every agent (`agents.rs`), then config.yml's roles not yet folded in.
+    pub fn settings(&self) -> (OrchestrationLimits, Vec<DelegationRole>) {
+        let (limits, legacy) = (self.inner.settings)();
+        let Some(state) = self.inner.app.get().and_then(|get| get()) else { return (limits, legacy) };
+        let boards = state.boards();
+        let adapters = self.local_adapters();
+        let roles = crate::agents::roles(&boards.bots(), legacy, &boards.imported_agents(), &limits, |id| adapters.iter().any(|adapter| adapter.id() == id && adapter.capabilities().read_only_harness));
+        (limits, roles)
+    }
     pub fn base_url(&self) -> &str { &self.inner.base_url }
     pub fn enabled(&self) -> bool { self.settings().0.enabled }
     pub fn catalogue_file(&self) -> &Path { &self.inner.catalogue }
@@ -1024,10 +1032,11 @@ impl OrchestrationService {
         let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));
         Ok(self.inner.proposals.get_or_init(||crate::proposal_tools::Proposals::new(root,operations.board)))
     }
-    /// A person's answer to a `role_propose` card: saved through the Settings writer, against the roles as they are now.
-    pub async fn answer_role(&self,chat:&Chat,request_id:&str,answer:&Value,config_file:Option<&std::path::Path>)->bool{
+    /// A person's answer to a `role_propose` card: written to the agents, against the roles as they are now.
+    pub async fn answer_role(&self,chat:&Chat,request_id:&str,answer:&Value)->bool{
         let (limits,roles)=self.settings();
-        self.inner.roles.answer(chat,request_id,answer,&roles,&limits,config_file).await
+        let state=self.inner.app.get().and_then(|get|get());
+        self.inner.roles.answer(chat,request_id,answer,&roles,&limits,state.as_ref().map(|state|state.boards())).await
     }
     pub async fn answer_proposal(&self,chat:Arc<Chat>,request_id:&str,answer:&Value)->bool {match self.proposals(){Ok(proposals)=>proposals.answer(chat,request_id,answer).await,Err(_)=>false}}
     /// A record becomes a normal request only on the worker's own chat.

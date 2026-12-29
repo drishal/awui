@@ -16,7 +16,10 @@ import {
   BOARD_QUEUE_MAX,
   BOARD_TURN_WALL_CLOCK_MS,
   type AboutYou,
+  type AgentPreset,
+  type AgentProfileSettings,
   type BoardUsage,
+  type DelegationRoleSettings,
   type BotMemory,
   type MemoryChange,
   type MemoryRowOp,
@@ -46,6 +49,8 @@ import { BotSessionPoolImpl } from "./sessions.js";
 import { BotMemoryStore, type MemoryProposal, type RowOpResult } from "./bot-memory.js";
 import { noteRoom } from "../overview-events.js";
 import { PinnedPages } from "../pinned-pages.js";
+import { isObj, readJson, writeJson } from "../state-file.js";
+import { agentNameOf, agentSlug, presetAgents, presetOf } from "../../shared/agents.js";
 import type {
   BoardDeps,
   BoardManager,
@@ -66,6 +71,13 @@ import type {
   StoredRoom,
   StoredRoomIndexEntry,
 } from "./types.js";
+
+const AGENT_FIELDS = ["route", "access", "isolation", "followCaller", "fallbackHarness", "maxPerTask", "maxConcurrent", "maxPerSession", "maxDepth"] as const;
+
+/** The delegation fields a create or patch named: what makes a bot an agent (protocol.ts's `agentDelegationShape`). */
+function agentFields(input: BotCreateInput | BotPatchInput): Partial<StoredBot> {
+  return Object.fromEntries(AGENT_FIELDS.filter((key) => input[key] !== undefined).map((key) => [key, input[key]]));
+}
 
 const MAX_PAGE = 100_000;
 const MAX_EXPORT_CHARS = 2_000_000;
@@ -641,11 +653,18 @@ export class RoomManager implements BoardManager {
     // Dispatching is the Awui harness's own exception (a read-only thread that may delegate): on any other
     // harness the flag would do nothing, so saying yes is refused rather than stored as a lie.
     if (input.dispatcher === true && adapter.id !== "awui") throw new ChatError(422, "unsupported_setting", `Only an Awui bot can be a dispatcher; ${adapter.displayName} has its own tools`);
+    const bot = await this.addBot({ ...input, harnessId: adapter.id });
+    return { ...bot, memoryBytes: await this.memory.bytesFor(bot.id, bot.memoryEnabled !== false) };
+  }
+
+  /** A new bot saved as given, past createBot's checks (or for agents folded in from the older stores, unchecked). */
+  private async addBot(input: BotCreateInput): Promise<StoredBot> {
+    if (this.bots.size >= BOARD_MAX_BOTS) throw new ChatError(409, "too_many_bots", `At most ${BOARD_MAX_BOTS} bot profiles are kept`);
     const now = Date.now();
     const bot: StoredBot = {
       id: randomUUID(),
       name: input.name,
-      harnessId: adapter.id,
+      harnessId: input.harnessId,
       model: input.model ?? null,
       thinkingLevel: input.thinkingLevel ?? null,
       instructions: input.instructions ?? "",
@@ -659,13 +678,88 @@ export class RoomManager implements BoardManager {
       memoryEnabled: input.memoryEnabled ?? true,
       autoAcceptWorklog: input.autoAcceptWorklog ?? false,
       tone: input.tone ?? "plain",
+      ...agentFields(input),
       revision: 1,
       createdAt: now,
       updatedAt: now,
     };
     await this.store.saveBots([...this.bots.values(), bot]);
     this.bots.set(bot.id, bot);
-    return { ...bot, memoryBytes: await this.memory.bytesFor(bot.id, bot.memoryEnabled !== false) };
+    return bot;
+  }
+
+  // ---- agents (shared/agents.ts): roles, shared profiles and presets are bots ----
+
+  private get importedFile(): string {
+    return path.join(this.deps.stateDir, "boards", "agents-imported.json");
+  }
+
+  /**
+   * Fold config.yml's roles and shared profiles and the saved presets into agents, once each (crates/awui-http's
+   * agents.rs does the same). config.yml is never rewritten: what was folded in is remembered beside bots.json, so a
+   * deleted agent stays deleted and a role added later is folded in at the next start. Returns the names added.
+   */
+  async importLegacy(legacy: { roles: DelegationRoleSettings[]; profiles: AgentProfileSettings[]; presets: AgentPreset[]; startHarness: string }): Promise<string[]> {
+    const raw = await readJson(this.importedFile);
+    const keys = new Set<string>(isObj(raw) && Array.isArray(raw.keys) ? raw.keys.filter((key): key is string => typeof key === "string") : []);
+    const before = keys.size;
+    const added: string[] = [];
+    const take = async (key: string, input: BotCreateInput) => {
+      if (keys.has(key)) return;
+      if (![...this.bots.values()].some((bot) => agentSlug(bot.name) === agentSlug(input.name))) {
+        try {
+          await this.addBot(input);
+          added.push(input.name);
+        } catch (error) {
+          this.deps.log?.(`${input.name} was not folded in: ${errorMessage(error)}`);
+          return;
+        }
+      }
+      keys.add(key);
+    };
+    for (const role of legacy.roles) {
+      await take(`role:${role.id}`, {
+        name: agentNameOf(role.id), harnessId: role.harness ?? legacy.startHarness, model: role.model ?? null, thinkingLevel: role.thinkingLevel ?? null, instructions: role.prompt ?? "",
+        route: role.route, access: role.access ?? "read-only", isolation: role.isolation ?? "none", followCaller: !role.harness, fallbackHarness: role.fallbackHarness ?? null,
+        maxPerTask: role.maxPerTask ?? null, maxConcurrent: role.maxConcurrent ?? null, maxPerSession: role.maxPerSession ?? null, maxDepth: role.maxDepth ?? null,
+      });
+    }
+    for (const profile of legacy.profiles) {
+      await take(`profile:${profile.name}`, { name: profile.name, harnessId: profile.harness, model: profile.model, thinkingLevel: profile.thinking, permissionMode: profile.permissionMode, ...(profile.note ? { route: profile.note } : {}) });
+    }
+    for (const preset of legacy.presets) {
+      await take(`preset:${preset.name}`, { name: preset.name, harnessId: preset.harnessId, model: preset.model ?? null, thinkingLevel: preset.thinkingLevel ?? null, permissionMode: preset.permissionMode ?? null });
+    }
+    if (keys.size !== before) await writeJson(this.importedFile, { keys: [...keys].sort() });
+    return added;
+  }
+
+  private seated(): Set<string> {
+    return new Set([...this.rooms.values()].flatMap((room) => room.members.map((member) => member.botId)));
+  }
+
+  /** The agents that are only a seat, as Tern's presets. */
+  presets(): AgentPreset[] {
+    return presetAgents([...this.bots.values()], this.seated()).map(presetOf);
+  }
+
+  /**
+   * Tern's whole preset list, written as agents: each name is created or brought up to date (a bare agent may change
+   * harness, as a preset could; any other agent keeps its own), and a preset that was in the view and is gone is deleted.
+   */
+  async replacePresets(list: AgentPreset[]): Promise<AgentPreset[]> {
+    const view = presetAgents([...this.bots.values()], this.seated());
+    for (const preset of list) {
+      const seat = { model: preset.model ?? null, thinkingLevel: preset.thinkingLevel ?? null, permissionMode: preset.permissionMode ?? null };
+      const bot = [...this.bots.values()].find((b) => b.name.toLowerCase() === preset.name.toLowerCase());
+      if (bot?.harnessId === preset.harnessId) await this.patchBot(bot.id, seat);
+      else if (bot && view.some((shown) => shown.id === bot.id)) {
+        await this.deleteBot(bot.id);
+        await this.createBot({ name: preset.name, harnessId: preset.harnessId, ...seat });
+      } else if (!bot) await this.createBot({ name: preset.name, harnessId: preset.harnessId, ...seat });
+    }
+    for (const gone of view) if (!list.some((preset) => preset.name.toLowerCase() === gone.name.toLowerCase())) await this.deleteBot(gone.id);
+    return this.presets();
   }
 
   /** Rooms whose memberships use this profile and have a run in flight. */
@@ -708,6 +802,7 @@ export class RoomManager implements BoardManager {
       ...(input.memoryEnabled !== undefined ? { memoryEnabled: input.memoryEnabled } : {}),
       ...(input.autoAcceptWorklog !== undefined ? { autoAcceptWorklog: input.autoAcceptWorklog } : {}),
       ...(input.tone !== undefined ? { tone: input.tone } : {}),
+      ...agentFields(input),
       revision: bot.revision + 1,
       updatedAt: Date.now(),
     };

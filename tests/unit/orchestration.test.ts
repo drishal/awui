@@ -745,7 +745,7 @@ describe("thread_read", () => {
     expect(refused.body.code).toBe("model_not_allowed");
   });
 
-  it("lists shared profiles and applies the chosen model and thinking to its child", async () => {
+  it("folds a shared profile into an agent, lists it once, and applies its model and thinking to its child", async () => {
     const folder = tempDir("awui-shared-profiles-");
     mkdirSync(folder, { recursive: true });
     const profile = "agent_profiles:\n  - name: Review team\n    harness: fake\n    model: fake/slow\n    thinking: high\n    note: Careful reviewer, changes only after evidence.\n";
@@ -756,7 +756,10 @@ describe("thread_read", () => {
     const answer = await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id });
     const own = t.manager.get(answer.body.chatId);
     const listed = await call(agent, tokenOf(t, own.chatId), "list_profiles", {});
-    expect(listed.body.data.profiles.find((p: { id: string }) => p.id === "shared:Review team")).toMatchObject({ model: "fake/slow", thinkingLevel: "high" });
+    const seats = listed.body.data.profiles.filter((p: { name: string }) => p.name === "Review team");
+    expect(seats).toHaveLength(1);
+    expect(seats[0]).toMatchObject({ model: "fake/slow", thinkingLevel: "high" });
+    expect(seats[0].id.startsWith("shared:")).toBe(false);
     await waitUntil(() => own.snapshot().config.permissionMode === "default");
     const started = await call(agent, tokenOf(t, own.chatId), "delegate_task", { brief: "review this shared profile", profile: "Review team", title: "Shared profile test" });
     expect(started.status, JSON.stringify(started.body)).toBe(200);

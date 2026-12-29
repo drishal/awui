@@ -109,43 +109,7 @@ impl OrchestrationService {
                     .position(|id| id == &bot.id)
                     .unwrap_or(usize::MAX)
             });
-            for profile in settings.agent_profiles {
-                let Ok(harness_id) = HarnessId::parse(&profile.harness) else {
-                    continue;
-                };
-                targets.profiles.push(ProfileRow {
-                    id: format!("shared:{}", profile.name),
-                    name: profile.name,
-                    harness_id,
-                    model: profile.model,
-                    thinking_level: profile.thinking,
-                    permission_mode: profile.permission_mode,
-                    role: None,
-                    note: profile.note,
-                    preferred: false,
-                    instructions: String::new(),
-                });
-            }
-            for preset in state.agent_presets() {
-                let field = |key: &str| preset[key].as_str().map(str::to_owned);
-                let Some(name) = field("name") else { continue };
-                let Some(harness_id) = field("harnessId").and_then(|id| HarnessId::parse(id).ok())
-                else {
-                    continue;
-                };
-                targets.profiles.push(ProfileRow {
-                    id: format!("preset:{name}"),
-                    name,
-                    harness_id,
-                    model: field("model"),
-                    thinking_level: field("thinkingLevel"),
-                    permission_mode: field("permissionMode"),
-                    role: None,
-                    note: None,
-                    preferred: false,
-                    instructions: String::new(),
-                });
-            }
+            // Shared profiles and presets are agents now (`agents.rs` folds them in at startup), listed with the bots above.
         }
         let off = &settings.harnesses_off;
         let folders = [folder];

@@ -443,7 +443,8 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                     role: args.role.clone(), access: Some(args.access.unwrap_or(context.caller_launch.access)), computer: args.computer, folder: args.folder, ..base
                 }
             } else {
-                let role = args.role.clone().map(|role| RoleId::parse(role).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
+                // A role names an agent by its name too ("Rust reviewer"), so it is read as the agent's slug.
+                let role = args.role.clone().map(|role| RoleId::parse(match crate::roles::agent_slug(&role) { slug if slug.is_empty() => role, slug => slug }).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
                 let ask = Ask { harness: args.harness.as_deref(), profile: args.profile.as_deref(), model: args.model.as_deref(), thinking_level: args.thinking_level.as_deref(), permission_mode: args.permission_mode.as_deref() };
                 // A saved role says who does the work; anything named beside it is refused below. Without one this is a direct choice.
                 let named = [ask.harness, ask.profile, ask.model, ask.thinking_level, ask.permission_mode].iter().any(Option::is_some);
@@ -461,6 +462,8 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                 if context.caller_kind == OrchCallerKind::ReadOnlyPermission && spec.access == crate::Access::Write { return Err(OrchestrationError::new("caller_read_only", "This chat is in a plan or read-only mode, so it can only start read-only work: pass access \"read-only\"")); }
                 let permission_mode = choice.as_ref().and_then(|choice| choice.permission_mode.clone());
                 if args.permission_mode.is_some() && spec.access == crate::Access::ReadOnly && !is_read_only_permission_mode(permission_mode.as_deref()) { return Err(OrchestrationError::new("invalid_request", "A read-only child keeps its harness's read-only mode; leave permissionMode out")); }
+                // A saved role that is an agent keeps that agent's identity on the task (its spend caps, its Team rows).
+                let agent = (saved_role && choice.is_none()).then(|| spec.role.as_str()).and_then(|id| context.targets.profiles.iter().find(|row| row.bot().is_some() && crate::roles::agent_slug(&row.name) == id)).map(|row| row.id.clone());
                 let profile = choice.and_then(|choice| choice.profile);
                 let brief = match &profile {
                     Some(profile) if !profile.instructions.trim().is_empty() => format!("You are {}{}. Your standing instructions:\n{}\n\nThe task:\n{}", profile.name, profile.role.as_ref().map_or(String::new(), |role| format!(", {role}")), profile.instructions.trim(), spec.brief),
@@ -471,11 +474,11 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                     title: base.title.clone().or_else(|| crate::first_line(&args.brief, 120)),
                     brief, harness: Some(spec.harness.clone()), model: spec.model.clone(), thinking_level: spec.thinking_level.clone(),
                     role: args.role.clone().or_else(|| profile.as_ref().and_then(|profile| profile.role.clone())).or_else(|| Some(spec.role.to_string())), access: Some(spec.access), isolation: isolation.or(Some(spec.isolation)),
-                    permission_mode: permission_mode.filter(|_| spec.access == crate::Access::Write), profile: profile.map(|profile| profile.id),
+                    permission_mode: permission_mode.filter(|_| spec.access == crate::Access::Write), profile: profile.map(|profile| profile.id).or(agent),
                     workspace_path: args.workspace_id.as_deref().map(|id| context.targets.project(id).map(|project| project.path.clone())).transpose()?, ..base
                 }
             };
-            let quota = args.role.as_deref().and_then(|name| context.roles.iter().find(|role| role.id.as_str() == name));
+            let quota = args.role.as_deref().and_then(|name| context.roles.iter().find(|role| role.id.as_str() == crate::roles::agent_slug(name)));
             engine.admit(&context.caller, quota, request.client_request_id.as_ref())?;
             let started = engine.spawn(context.caller.clone(), &request).await?;
             if !started.deduplicated { engine.save().await?; }
@@ -542,7 +545,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             let remaining_tasks = context.limits.max_live_tasks.saturating_sub(engine.status(&context.caller).iter().filter(|task| task.state.is_live()).count() as u32);
             let mut lines = context.roles.iter().map(role_line).collect::<Vec<_>>();
             if context.targets.harnesses.is_empty() { lines.push(format!("- harness:{} · its own default model", context.caller_launch.harness)); }
-            lines.extend(context.targets.lines());
+            lines.extend(context.targets.lines_except(&context.roles));
             let mut text = format!("{} to delegate to.\n{}{}", lines.len() + context.computers.len().min(32), lines.join("\n"), computer_profiles(context));
             if context.targets.name_projects && !context.targets.projects.is_empty() {
                 text.push_str(&format!("\nProjects you may pass as workspaceId:\n{}", context.targets.projects.iter().map(|project| format!("- {} · {}", project.id, project.name)).collect::<Vec<_>>().join("\n")));

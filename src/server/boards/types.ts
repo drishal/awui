@@ -17,7 +17,10 @@ import type {
   roomCreateSchema,
   roomMessageSchema,
   roomPatchSchema,
+  AgentPreset,
+  AgentProfileSettings,
   BoardUsage,
+  DelegationRoleSettings,
   AboutYou,
   BotMemory,
   BotProfile,
@@ -307,6 +310,12 @@ export interface BoardManager {
   start(): Promise<void>;
   /** Stop every scheduler and dispose room chats; runs before ChatManager.shutdown. */
   shutdown(): Promise<void>;
+  /** Fold config.yml's roles and shared profiles and the saved presets into agents, once each; the names added. */
+  importLegacy(legacy: { roles: DelegationRoleSettings[]; profiles: AgentProfileSettings[]; presets: AgentPreset[]; startHarness: string }): Promise<string[]>;
+  /** The agents that are only a seat, as Tern's presets (shared/agents.ts). */
+  presets(): AgentPreset[];
+  /** Tern's whole preset list written as agents: created, brought up to date, and those dropped from the view deleted. */
+  replacePresets(list: AgentPreset[]): Promise<AgentPreset[]>;
 
   /** One profile by id (a chat started as it); a missing one is a 404 `no_bot`. Memory bytes ride along for the size chip. */
   getBot(id: string): Promise<BotProfile>;

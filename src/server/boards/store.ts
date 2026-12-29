@@ -8,7 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { ChatError, errorMessage } from "../chats/chat.js";
-import { BOARD_MAX_PREFERRED_BOTS, type BoardUsage, type ChatItem, type RoomRecord } from "../../shared/protocol.js";
+import { BOARD_MAX_PREFERRED_BOTS, agentDelegationShape, type BoardUsage, type ChatItem, type RoomRecord } from "../../shared/protocol.js";
 import type {
   BoardStore,
   BoardStoreContents,
@@ -56,6 +56,8 @@ const botSchema = z.object({
   memoryEnabled: z.boolean().default(true),
   autoAcceptWorklog: z.boolean().default(false),
   tone: z.enum(["plain", "warm", "terse"]).default("plain"),
+  /** Added with the agents merge: absent in older stores, where a bot was never a delegation role. */
+  ...agentDelegationShape,
   revision: z.number().int().min(1),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),

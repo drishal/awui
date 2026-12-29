@@ -50,6 +50,7 @@ pub mod normalizer;
 pub mod page_routes;
 pub(crate) mod operations;
 pub(crate) mod proposal_tools;
+pub mod agents;
 pub(crate) mod role_proposals;
 pub(crate) mod pr_tools;
 pub(crate) mod review_tools;
