@@ -517,6 +517,8 @@ struct Core {
     picked: Option<String>,
     turns: u64,
     running: bool,
+    /// An ordinary prompt is submitted and its turn has not started: the next start is its own, not a queued follow-up's.
+    own_start: bool,
     streamed: String,
     /// The status line this chat currently shows, so an equal repeat is not re-published.
     status: Option<String>,
@@ -545,6 +547,7 @@ impl Default for Core {
             picked: None,
             turns: 0,
             running: false,
+            own_start: false,
             streamed: String::new(),
             status: None,
             queue: (Vec::new(), Vec::new()),
@@ -690,7 +693,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 refs.push(json!({"type":"image","id":id,"mimeType":mime}));
             }
         }
-        match self.request("prompt.submit", json!({ "session_id": id, "text": text })) {
+        match self.submit_turn(json!({ "session_id": id, "text": text })) {
             Ok(_) => self.emit(HarnessEvent::UserMessage { text, image_count: Some(refs.len() as u32), images: refs, source, interjected: false }),
             Err(error) => {
                 self.notice(NoticeLevel::Error, error.message);
@@ -811,6 +814,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 core.running = running;
                 busy = running && !was;
                 settled = !running && was;
+                if settled { core.own_start = false }
             }
         }
         if let Some(usage) = info.get("usage") { self.note_context(usage) }
@@ -870,9 +874,11 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
     }
 
     fn emit_queue(&self) {
-        // emit checks disposed under the same lock: never hold it while creating the event.
-        let queue = self.core.lock().ok().map(|core| (core.queue.0.clone(), core.queue.1.clone()));
-        if let Some((steering, follow_up)) = queue { self.emit(HarnessEvent::Queue { steering, follow_up }) }
+        // Sent under the lock the queue is read with, not through `emit` (which takes it again): a turn starting on the
+        // reader's thread could otherwise empty the queue between the two, and the older list would land last and stay.
+        let Ok(core) = self.core.lock() else { return };
+        if core.disposed { return }
+        let _ = self.events.send(HarnessEvent::Queue { steering: core.queue.0.clone(), follow_up: core.queue.1.clone() });
     }
 
     // ---- gateway events ------------------------------------------------------------------------
@@ -882,8 +888,8 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
         let payload = params.get("payload").filter(|payload| payload.is_object()).cloned().unwrap_or(json!({}));
         match kind.as_str() {
             "message.start" => {
-                if let Ok(mut core) = self.core.lock() { core.running = true }
-                self.start_follow_up();
+                let own = self.core.lock().is_ok_and(|mut core| { core.running = true; std::mem::take(&mut core.own_start) });
+                if !own { self.start_follow_up() }
                 self.emit(HarnessEvent::Busy);
                 let model = self.core.lock().ok().and_then(|core| core.info.get("model").and_then(Value::as_str).map(str::to_string));
                 self.emit(HarnessEvent::AssistantStart { model });
@@ -951,7 +957,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 if let Some(usage) = payload.get("usage") { self.note_context(usage) }
                 let (text, thinking) = split_reasoning_block(&str_of(payload.get("text")), &str_of(payload.get("reasoning")));
                 let usage = step;
-                if let Ok(mut core) = self.core.lock() { core.turns += 1; core.running = false }
+                if let Ok(mut core) = self.core.lock() { core.turns += 1; core.running = false; core.own_start = false }
                 self.emit(HarnessEvent::AssistantEnd { text, thinking, error, usage });
                 self.status_line(None);
                 self.emit(HarnessEvent::Settled);
@@ -1136,6 +1142,14 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
 
     // ---- prompts and commands ------------------------------------------------------------------
 
+    /// Submit a prompt that opens a turn now. A follow-up can be listed before that turn's start is read, and must not be taken by it.
+    fn submit_turn(&self, params: Value) -> Result<Value, RpcError> {
+        if let Ok(mut core) = self.core.lock() { core.own_start = !core.running && core.queue.1.is_empty() }
+        let result = self.request("prompt.submit", params);
+        if result.is_err() && let Ok(mut core) = self.core.lock() { core.own_start = false }
+        result
+    }
+
     fn prompt_queued(&self, text: String) {
         if let Ok(mut core) = self.core.lock() {
             core.queue.1.push(text.clone());
@@ -1192,7 +1206,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
         let kind = str_of(result.get("type"));
         let message = str_of(result.get("message"));
         if (kind != "send" && kind != "skill") || message.is_empty() { return false }
-        if let Err(error) = self.request("prompt.submit", json!({ "session_id": id, "text": message })) {
+        if let Err(error) = self.submit_turn(json!({ "session_id": id, "text": message })) {
             self.fail_prompt(error.message);
             return true;
         }
@@ -1275,7 +1289,7 @@ impl LiveChat for HermesChat {
             self.slash(&id, text.trim());
             return;
         }
-        match self.request("prompt.submit", json!({ "session_id": id, "text": text })) {
+        match self.submit_turn(json!({ "session_id": id, "text": text })) {
             Ok(_) => self.emit(HarnessEvent::UserMessage { text, image_count: None, images: Vec::new(), source: None, interjected: false }),
             Err(error) => {
                 self.notice(NoticeLevel::Error, error.message);
@@ -1426,7 +1440,7 @@ impl LiveChat for HermesChat {
             None => params["truncate_before_user_ordinal"] = json!(turn.saturating_sub(1)),
         }
         if turn == 1 { params["confirm_empty_truncate"] = json!(true) }
-        match self.request("prompt.submit", params) {
+        match self.submit_turn(params) {
             Ok(_) => {
                 if let Ok(mut core) = self.core.lock() { core.shown_prompts.truncate(turn.saturating_sub(1) as usize) }
                 self.emit(HarnessEvent::UserMessage { text, image_count: (!images.is_empty()).then_some(images.len() as u32), images, source: None, interjected: false });
@@ -2364,7 +2378,7 @@ impl LiveChat for ChatHolder {
             chat.slash(&id, text.trim());
             return;
         }
-        match chat.request("prompt.submit", json!({ "session_id": id, "text": text })) {
+        match chat.submit_turn(json!({ "session_id": id, "text": text })) {
             Ok(_) => chat.emit(HarnessEvent::UserMessage { text, image_count: None, images: Vec::new(), source, interjected: false }),
             Err(error) => {
                 chat.notice(NoticeLevel::Error, error.message);
@@ -2714,6 +2728,36 @@ mod tests {
         chat.on_event(&json!({ "type": "session.info", "payload": { "running": false } }));
         assert_eq!(chat.core.lock().unwrap().turns, 1);
         assert!(!chat.core.lock().unwrap().running);
+    }
+
+    /// A follow-up is listed by the sender's thread and taken by the reader's: the last list sent is always the queue as it is.
+    #[test]
+    fn a_turn_starting_while_its_follow_up_is_listed_leaves_no_phantom() {
+        for _ in 0..2_000 {
+            let (events, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let chat = HermesChat {
+                link: Mutex::new(None),
+                core: Mutex::new(Core::default()),
+                ready: Arc::new((Mutex::new(false), Condvar::new())),
+                events,
+                adapter: Arc::new(HermesAdapter::new()),
+                deferred: false,
+            };
+            {
+                let mut core = chat.core.lock().unwrap();
+                core.queue.1.push("next".to_string());
+                core.queued_images.push(Vec::new());
+            }
+            std::thread::scope(|scope| {
+                scope.spawn(|| chat.emit_queue());
+                scope.spawn(|| chat.start_follow_up());
+            });
+            let mut last = None;
+            while let Ok(event) = sent.try_recv() {
+                if let HarnessEvent::Queue { follow_up, .. } = event { last = Some(follow_up) }
+            }
+            assert_eq!(last, Some(Vec::new()));
+        }
     }
 
     #[test]
@@ -3106,6 +3150,23 @@ mod tests {
         assert!(chat.send_mode("and then this", "followUp").await.is_ok());
         assert!(wait_for(&chat, || chat.items().iter().any(|item| item.get("text").and_then(Value::as_str) == Some("hermes says and then this")), 15_000));
         assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000));
+        assert_eq!(chat.snapshot()["queue"], json!({ "steering": [], "followUp": [] }));
+        chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_follow_up_queued_before_the_turn_starts_waits_for_its_own() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-late-start");
+        scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        chat.send("latestart");
+        assert!(wait_for(&chat, || chat.items().iter().any(|item| item["kind"] == "user"), 15_000));
+        assert!(chat.send_mode("and then this", "followUp").await.is_ok());
+        assert!(wait_for(&chat, || chat.items().iter().any(|item| item["text"] == "hermes says and then this"), 15_000));
+        assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000));
+        let rows: Vec<Value> = chat.items().iter().filter(|item| item["kind"] == "user" || item["kind"] == "assistant").map(|item| item["text"].clone()).collect();
+        assert_eq!(json!(rows), json!(["latestart", "hermes says latestart", "and then this", "hermes says and then this"]));
         assert_eq!(chat.snapshot()["queue"], json!({ "steering": [], "followUp": [] }));
         chat.dispose("test");
     }

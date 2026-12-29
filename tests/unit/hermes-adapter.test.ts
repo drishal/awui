@@ -274,6 +274,18 @@ describe("hermes adapter (scripted gateway)", () => {
     await until(() => chat.status === "idle");
   });
 
+  it("keeps a follow-up queued before the first turn starts for its own turn", async () => {
+    const { chat } = await openChat();
+    await chat.send("latestart", "normal");
+    await chat.send("and then this", "followUp");
+    await until(() => chat.snapshot().items.some((i) => i.kind === "assistant" && i.text === "hermes says and then this"));
+    await until(() => chat.status === "idle");
+    expect(chat.snapshot().items.flatMap((i) => (i.kind === "user" || i.kind === "assistant" ? [i.text] : []))).toEqual([
+      "latestart", "hermes says latestart", "and then this", "hermes says and then this",
+    ]);
+    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
+  });
+
   it("asks a chat's own gateway for its models instead of starting a probe", async () => {
     const { chat } = await openChat();
     const before = JSON.parse(readFileSync(state, "utf8")).spawns.length;

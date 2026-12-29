@@ -731,6 +731,8 @@ class HermesLiveChat implements LiveChat {
   private pickedKey: string | null = null;
   private turns = 0;
   private running = false;
+  /** An ordinary prompt is submitted and its turn has not started: the next start is its own, not a queued follow-up's. */
+  private ownStart = false;
   private disposed = false;
   /**
    * What waits behind the running turn: a follow-up Hermes runs as the next turn. A steer is not
@@ -901,6 +903,7 @@ class HermesLiveChat implements LiveChat {
     if (this.running && !wasRunning) this.emit({ type: "busy" });
     // A turn that ends without `message.complete` (reclaimed session, crash) still settles the UI.
     if (!this.running && wasRunning) {
+      this.ownStart = false;
       this.statusLine("");
       this.emit({ type: "settled" });
     }
@@ -953,7 +956,8 @@ class HermesLiveChat implements LiveChat {
         // the same settle message.complete already made, not a second one.
         this.running = true;
         // A follow-up runs as its own turn: its user row belongs here, before this turn's answer.
-        this.startFollowUp();
+        if (!this.ownStart) this.startFollowUp();
+        this.ownStart = false;
         this.emit({ type: "busy" });
         this.emit({ type: "assistant_start", ...(str(this.info.model) ? { model: str(this.info.model) } : {}) });
         break;
@@ -1027,6 +1031,7 @@ class HermesLiveChat implements LiveChat {
           ...(step ? { usage: step } : {}),
         });
         this.running = false;
+        this.ownStart = false;
         this.statusLine("");
         this.emit({ type: "settled" });
         break;
@@ -1330,9 +1335,20 @@ class HermesLiveChat implements LiveChat {
     // `queued` says "run after this turn", which Hermes never turns into a live correction. Without it a
     // submit during a run follows the gateway's own `display.busy_input_mode` (redirect, by default).
     if (queued) return this.queuedPrompt(id, text, images.length);
-    await this.live.request("prompt.submit", { session_id: id, text });
+    await this.submitTurn({ session_id: id, text });
     // The gateway never echoes the user row, so the manager learns about it here.
     this.emit({ type: "user_message", text, ...(images.length > 0 ? { imageCount: images.length } : {}) });
+  }
+
+  /** Submit a prompt that opens a turn now. A follow-up can be listed before that turn's start is read, and must not be taken by it. */
+  private async submitTurn(params: Obj): Promise<void> {
+    this.ownStart = !this.running && this.queue.followUp.length === 0;
+    try {
+      await this.live.request("prompt.submit", params);
+    } catch (error) {
+      this.ownStart = false;
+      throw error;
+    }
   }
 
   /**
@@ -1374,7 +1390,7 @@ class HermesLiveChat implements LiveChat {
       await this.live.request("image.attach_bytes", { session_id: id, content_base64: image.data, filename: `pasted.${image.mimeType.split("/")[1] ?? "png"}` });
     }
     const rowId = num(target.row_id);
-    await this.live.request("prompt.submit", {
+    await this.submitTurn({
       session_id: id,
       text,
       confirm_truncate: true,
@@ -1419,7 +1435,7 @@ class HermesLiveChat implements LiveChat {
     const type = str(result?.type);
     const message = str(result?.message);
     if ((type !== "send" && type !== "skill") || !message) return false;
-    await this.live.request("prompt.submit", { session_id: id, text: message });
+    await this.submitTurn({ session_id: id, text: message });
     this.emit({ type: "user_message", text: message });
     const notice = str(result?.notice);
     if (notice) this.emit({ type: "notice", level: "info", text: notice, ambient: false });

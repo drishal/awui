@@ -105,6 +105,8 @@ async function runPrompt(text) {
 async function runTurn(text) {
   aborted = false;
   const sessionId = runtimeId;
+  // Accepted, but its start has not been announced when the next prompt is queued behind it.
+  if (/\blatestart\b/.test(text)) await new Promise((resolve) => { release = resolve; setTimeout(resolve, 3000); });
   event("session.info", { model, provider, reasoning_effort: effort, running: true, title, stored_session_id: storedId });
   event("message.start", undefined, sessionId);
   event("thinking.delta", { text: "(´･_･`) musing..." }, sessionId);
