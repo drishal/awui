@@ -374,7 +374,9 @@ model are checked against the server's own list when the agent asks, so a misspe
 at once (`unknown_harness`, `unknown_model`), and a role that would not pass Settings' check is
 refused `invalid_role`. Only a chat a person started may ask: a delegated child, a bot's thread, or
 a hidden chat is refused `not_top_level`. The native awui-serve serves it; the Node server refuses
-it as `unsupported`. An unanswered card is held in memory, so a restart expires it.
+it as `unsupported`. An unanswered card is kept in the state folder
+(`orchestration/role-proposals.json`, the newest 32) and raised again when its chat's session reopens,
+so a restart does not lose it; the agent that asked hears the answer only if it is still waiting.
 
 The chat's tool card names the role, its harness and model, and where it stands (waiting for
 approval, saved, removed, declined, or approved but not saved). A `delegate_task` result names the model and the saved role that

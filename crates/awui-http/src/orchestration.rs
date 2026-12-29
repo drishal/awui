@@ -268,7 +268,7 @@ impl OrchestrationService {
             review: OnceLock::new(),
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
-            roles: Default::default(),
+            roles: crate::role_proposals::RoleProposals::open(state_dir.join("orchestration").join("role-proposals.json")),
             memory:OnceLock::new(),
             host, router, app: OnceLock::new(), computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), book_hook:Mutex::new(None), web:Mutex::new(None), log,
         });
@@ -1099,6 +1099,7 @@ impl OrchestrationService {
         let bot=chat.bot_identity().and_then(|(id,_,_)|self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).as_ref().and_then(|ops|ops.board.bot(&id)));
         if let Ok(memory)=self.memory_tools(){memory.restore(chat,bot).await;}
         if let Ok(proposals)=self.proposals(){proposals.restore(chat).await;}
+        self.inner.roles.restore(chat).await;
     }
     fn reviews(&self) -> Result<&crate::review_tools::ReviewTools,OrchestrationError> {
         let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Reviews are not wired on this server"))?;

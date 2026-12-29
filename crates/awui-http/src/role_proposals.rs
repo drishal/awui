@@ -1,31 +1,44 @@
 //! `role_propose`: a chat's agent asks to save, change or remove an agent's delegation role (or add the starters), the
 //! person answers one card, and only that answer writes the agent (`agents.rs`: a role is an agent, the Team bot record).
 //! The change is checked by the role validator when asked and applied to the agents as they are when the person answers,
-//! so an edit made in Settings or Team meanwhile is never lost.
+//! so an edit made in Settings or Team meanwhile is never lost. A card still waiting is kept in the state folder
+//! (`orchestration/role-proposals.json`) and raised again when its session reopens, so a restart does not lose it.
 //! Only a chat the person started may ask: a delegated child, a bot's or room's chat, or a hidden one is refused, so a
 //! worker's output cannot install standing instructions without the person seeing the card in their own chat.
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use awui_harness::chats::Chat;
 use awui_orchestrate::{lifecycle::OrchestrationError, limits::OrchestrationLimits, roles::{DelegationRole, ModelCatalogue}, targets::Targets, tools::ToolOutput, HarnessId};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::{Mutex, Notify};
 
 /// A role card's request id. awui mints it, so the answer route can tell it from a question the harness asked.
 pub const PREFIX: &str = "role-";
 const MAX_WAIT_MS: u64 = 300_000;
+/// Waiting cards kept across a restart; the oldest go first past it.
+const MAX_KEPT: usize = 32;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "lowercase")]
 enum Change { Save { id: String, fields: Map<String, Value> }, Remove(String), Starters }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Outcome { Pending, Done(String), Declined, Failed(String) }
 
-struct Proposal { chat_id: String, harness: String, change: Change, outcome: Outcome }
+/// What a waiting card needs to be raised again and answered after a restart: its chat by session, the change, the card.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Card { chat_id: String, session_id: Option<String>, harness: String, change: Change, title: String, message: String, options: Vec<String>, created_at: i64 }
 
-// shortcut: kept in memory, so a restart drops an unanswered card (its answer then reports it expired); persist like routine proposals if that bites.
+struct Proposal { card: Card, outcome: Outcome }
+
+impl Proposal {
+    fn owned_by(&self, chat: &Chat) -> bool { self.card.chat_id == chat.chat_id || (self.card.session_id.is_some() && self.card.session_id == chat.session_id()) }
+}
+
 #[derive(Clone, Default)]
-pub struct RoleProposals { proposals: Arc<Mutex<HashMap<String, Proposal>>>, wake: Arc<Notify> }
+pub struct RoleProposals { proposals: Arc<Mutex<HashMap<String, Proposal>>>, wake: Arc<Notify>, file: Option<PathBuf> }
 
 fn error(code: &str, message: impl Into<String>) -> OrchestrationError { OrchestrationError::new(code, message.into()) }
 fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64) }
@@ -163,6 +176,33 @@ fn card(change: &Change, before: &[Value], after: &[Value]) -> (String, String, 
 }
 
 impl RoleProposals {
+    /// The proposals kept in `file`, every one still waiting. A missing or unreadable file starts empty.
+    pub fn open(file: PathBuf) -> Self {
+        let kept: HashMap<String, Card> = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let proposals = kept.into_iter().map(|(id, card)| (id, Proposal { card, outcome: Outcome::Pending })).collect();
+        Self { proposals: Arc::new(Mutex::new(proposals)), wake: Arc::default(), file: Some(file) }
+    }
+
+    /// Write the waiting cards, newest `MAX_KEPT`; answered ones live only until their tool call hears the outcome.
+    fn keep(&self, proposals: &HashMap<String, Proposal>) {
+        let Some(file) = &self.file else { return };
+        let mut waiting: Vec<(&String, &Card)> = proposals.iter().filter(|(_, proposal)| proposal.outcome == Outcome::Pending).map(|(id, proposal)| (id, &proposal.card)).collect();
+        waiting.sort_by_key(|(_, card)| std::cmp::Reverse(card.created_at));
+        let kept: HashMap<&String, &Card> = waiting.into_iter().take(MAX_KEPT).collect();
+        if let Err(problem) = awui_core::state::write_json_sync(file, &kept) { eprintln!("awui role proposals: {problem}"); }
+    }
+
+    /// Raise again the cards still waiting on this chat's session, after a restart or a reopen.
+    pub async fn restore(&self, chat: &Arc<Chat>) {
+        let mut proposals = self.proposals.lock().await;
+        for (id, proposal) in proposals.iter_mut().filter(|(_, proposal)| proposal.outcome == Outcome::Pending) {
+            if !proposal.owned_by(chat) || chat.pending_requests().iter().any(|request| request["id"] == id.as_str()) { continue }
+            proposal.card.chat_id = chat.chat_id.clone();
+            let card = &proposal.card;
+            chat.publish_orchestration_event(awui_harness::types::HarnessEvent::Request(awui_harness::types::InteractionRequest { id: id.clone(), kind: "select".into(), title: card.title.clone(), message: Some(card.message.clone()), options: Some(card.options.clone()), option_details: None, secret: None, created_at: card.created_at }));
+        }
+    }
+
     /// Check the change now (so the agent hears a refusal at once), raise the card, and wait for the person's answer.
     pub async fn propose(&self, chat: Arc<Chat>, arguments: Value, roles: &[DelegationRole], limits: &OrchestrationLimits, targets: &Targets, depth: u32) -> Result<ToolOutput, OrchestrationError> {
         if depth > 0 || chat.lineage().is_some() || chat.bot_identity().is_some() || chat.is_hidden() {
@@ -182,8 +222,13 @@ impl RoleProposals {
         let after = apply(&change, before.clone(), limits).map_err(|reason| error("invalid_role", reason))?;
         let id = format!("{PREFIX}{}", &awui_harness::chats::uuid_v4().replace('-', "")[..16]);
         let (title, message, options) = card(&change, &before, &after);
-        self.proposals.lock().await.insert(id.clone(), Proposal { chat_id: chat.chat_id.clone(), harness: chat.harness_id.clone(), change, outcome: Outcome::Pending });
-        chat.publish_orchestration_event(awui_harness::types::HarnessEvent::Request(awui_harness::types::InteractionRequest { id: id.clone(), kind: "select".into(), title: title.clone(), message: Some(message), options: Some(options), option_details: None, secret: None, created_at: now() }));
+        let created_at = now();
+        {
+            let mut proposals = self.proposals.lock().await;
+            proposals.insert(id.clone(), Proposal { card: Card { chat_id: chat.chat_id.clone(), session_id: chat.session_id(), harness: chat.harness_id.clone(), change, title: title.clone(), message: message.clone(), options: options.clone(), created_at }, outcome: Outcome::Pending });
+            self.keep(&proposals);
+        }
+        chat.publish_orchestration_event(awui_harness::types::HarnessEvent::Request(awui_harness::types::InteractionRequest { id: id.clone(), kind: "select".into(), title: title.clone(), message: Some(message), options: Some(options), option_details: None, secret: None, created_at }));
         let wait = arguments.get("waitMs").and_then(Value::as_u64).unwrap_or(MAX_WAIT_MS).min(MAX_WAIT_MS);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait);
         loop {
@@ -204,7 +249,7 @@ impl RoleProposals {
     pub async fn answer(&self, chat: &Chat, request_id: &str, answer: &Value, roles: &[DelegationRole], limits: &OrchestrationLimits, board: Option<&crate::boards::Board>) -> bool {
         if !request_id.starts_with(PREFIX) || !chat.pending_requests().iter().any(|request| request["id"] == request_id) { return false }
         let mut proposals = self.proposals.lock().await;
-        let Some(proposal) = proposals.get_mut(request_id).filter(|proposal| proposal.chat_id == chat.chat_id && proposal.outcome == Outcome::Pending) else {
+        let Some(proposal) = proposals.get_mut(request_id).filter(|proposal| proposal.owned_by(chat) && proposal.outcome == Outcome::Pending) else {
             drop(proposals);
             chat.settle_orchestration_request(request_id, "Expired: ask again");
             return true;
@@ -214,10 +259,10 @@ impl RoleProposals {
             proposal.outcome = Outcome::Declined;
             "Declined".to_string()
         } else {
-            let saved = apply(&proposal.change, roles_document(roles), limits).and_then(|after| write(&proposal.change, &after, board.ok_or("this server keeps no agents")?, &proposal.harness));
+            let saved = apply(&proposal.card.change, roles_document(roles), limits).and_then(|after| write(&proposal.card.change, &after, board.ok_or("this server keeps no agents")?, &proposal.card.harness));
             match saved {
                 Ok(()) => {
-                    let done = match &proposal.change { Change::Save { id, .. } => format!("Saved the {id} role"), Change::Remove(id) => format!("Removed the {id} role"), Change::Starters => "Added the starter roles".into() };
+                    let done = match &proposal.card.change { Change::Save { id, .. } => format!("Saved the {id} role"), Change::Remove(id) => format!("Removed the {id} role"), Change::Starters => "Added the starter roles".into() };
                     proposal.outcome = Outcome::Done(done.clone());
                     done
                 }
@@ -227,6 +272,7 @@ impl RoleProposals {
                 }
             }
         };
+        self.keep(&proposals);
         drop(proposals);
         chat.settle_orchestration_request(request_id, &words);
         self.wake.notify_waiters();
@@ -251,6 +297,23 @@ mod tests {
         let change = change_of(&json!({"id":"oracle","route":"Hard calls.","harness":"codex","model":"gpt-6.3-astra"})).unwrap();
         let after = apply(&change, roles(), &limits).unwrap();
         assert_eq!((after[1]["model"].as_str(), after[1]["access"].as_str()), (Some("gpt-6.3-astra"), Some("read-only")));
+    }
+
+    #[test]
+    fn a_waiting_card_survives_a_restart_and_an_answered_one_does_not() {
+        let file = std::env::temp_dir().join(format!("awui-role-proposals-{}.json", rand::random::<u64>()));
+        let store = RoleProposals::open(file.clone());
+        let card = |created_at| Card { chat_id: "chat".into(), session_id: Some("native".into()), harness: "fake".into(), change: Change::Remove("scout".into()), title: "Remove the scout role?".into(), message: "m".into(), options: vec!["Remove".into(), "Decline".into()], created_at };
+        let mut proposals = HashMap::new();
+        proposals.insert("role-a".to_string(), Proposal { card: card(1), outcome: Outcome::Pending });
+        proposals.insert("role-b".to_string(), Proposal { card: card(2), outcome: Outcome::Declined });
+        store.keep(&proposals);
+        let reopened = RoleProposals::open(file.clone());
+        let kept = reopened.proposals.try_lock().unwrap();
+        assert_eq!(kept.keys().collect::<Vec<_>>(), vec!["role-a"]);
+        assert_eq!(kept["role-a"].card, card(1));
+        assert_eq!(kept["role-a"].outcome, Outcome::Pending);
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
