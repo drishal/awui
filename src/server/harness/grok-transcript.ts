@@ -356,9 +356,12 @@ function subagentFold(update: Obj, kind: "subagent_spawned" | "subagent_finished
   };
 }
 
-/** The update object inside a `session/update` or `_x.ai/session/update` frame, or null. */
+/** ACP's own update, and the names Grok's extension sends the rest under: 2.0.31 ends a turn and a child in a `session_notification`, a command in a `task_completed`. */
+const UPDATE_METHODS = new Set<unknown>(["session/update", "_x.ai/session/update", "_x.ai/session_notification", "_x.ai/task_completed"]);
+
+/** The update object inside one of those frames, or null. */
 export function updateOf(frame: Obj): Obj | null {
-  if (frame.method !== "session/update" && frame.method !== "_x.ai/session/update") return null;
+  if (!UPDATE_METHODS.has(frame.method)) return null;
   const params = isObj(frame.params) ? frame.params : null;
   if (!params) return null;
   if (isObj(params.update)) return params.update;

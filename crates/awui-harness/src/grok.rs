@@ -907,7 +907,7 @@ impl Adapter for GrokAdapter {
         state.client.fold_frames(move |event| {
             let native = folding.native_id.lock().unwrap().clone();
             match event {
-                In::Notify { method, params } if method == "session/update" || method == "_x.ai/session/update" => {
+                In::Notify { method, params } => {
                     let outer = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
                     if outer.is_empty() || outer == native || !folding.accepting.load(Ordering::SeqCst) {
                         if let Some(update) = grok_transcript::update_of(&json!({"method":method,"params":&params})) { folding.on_update(update, prompt_of(&params, update)); }
@@ -915,7 +915,6 @@ impl Adapter for GrokAdapter {
                 }
                 In::Request { id, method, params } if method == "session/request_permission" => permission(&folding,id,&params),
                 In::Request { id, method, .. } => folding.client.refuse(&id,&method),
-                _ => {}
             }
         });
         let tool_env = options.tool_env.unwrap_or_default();
@@ -1019,14 +1018,10 @@ async fn drive(adapter: GrokAdapter, state: Arc<GrokState>, mut updates: Unbound
     loop {
         let Some(incoming) = updates.recv().await else { break };
         match incoming {
-            In::Notify { method, params } if method == "session/update" || method == "_x.ai/session/update" => {
-                // The synchronous reader already folded this update in wire order.
-                let _ = (method, params);
-            }
-            In::Notify { method, params } if method == "_x.ai/session/setup" || method == "_x.ai/mcp/servers_updated" => { let _ = (method, params); }
+            // The synchronous reader already folded every update in wire order.
+            In::Notify { .. } => {}
             In::Request { id, method, params } if method == "session/request_permission" => { let _ = (id, method, params); },
             In::Request { id, method, .. } => state.client.refuse(&id, &method),
-            _ => {}
         }
     }
     if !state.disposed.load(Ordering::SeqCst) {

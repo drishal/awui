@@ -136,6 +136,9 @@ function writeSummary() {
 }
 
 /** One session/update on the wire, and the same line in the session's jsonl unless `keep` is false (a replay). */
+/** The updates Grok 2.0.31 sends under its extension's own names (recorded); the rest are ACP's `session/update`. */
+const EXTENSION = { turn_completed: "_x.ai/session_notification", subagent_spawned: "_x.ai/session_notification", subagent_finished: "_x.ai/session_notification", task_completed: "_x.ai/task_completed" };
+
 /** `promptId` is Grok's own id of the prompt an answer's words belong to, on the frame's `_meta`. */
 function send(update, keep = true, promptId) {
   // The store is the record, so it is durable before the client is told the update happened:
@@ -145,7 +148,7 @@ function send(update, keep = true, promptId) {
     const line = { timestamp: Math.floor(Date.now() / 1000), method: "session/update", params: { update } };
     appendFileSync(path.join(sessionDir, "updates.jsonl"), `${JSON.stringify(line)}\n`);
   }
-  notify("session/update", { sessionId, update, ...(promptId ? { _meta: { promptId } } : {}) });
+  notify(EXTENSION[update.sessionUpdate] ?? "session/update", { sessionId, update, ...(promptId ? { _meta: { promptId } } : {}) });
 }
 
 function startSession(id, params) {

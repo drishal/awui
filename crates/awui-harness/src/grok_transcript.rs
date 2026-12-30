@@ -243,9 +243,10 @@ pub fn fold_session_update(update: &Value, at: i64) -> GrokFold {
     }
 }
 
-/// Both Grok's ACP method and its x.ai extension name yield the same nested update.
+/// ACP's own method and the names Grok's extension sends the rest under yield the same nested update: 2.0.31 ends a
+/// turn and a child in a `session_notification`, a command in a `task_completed`.
 pub fn update_of(frame: &Value) -> Option<&Value> {
-    if !matches!(frame.get("method").and_then(Value::as_str),Some("session/update" | "_x.ai/session/update")) { return None }
+    if !matches!(frame.get("method").and_then(Value::as_str),Some("session/update" | "_x.ai/session/update" | "_x.ai/session_notification" | "_x.ai/task_completed")) { return None }
     let params = frame.get("params")?;
     params.get("update").filter(|update|update.is_object()).or_else(||params.get("sessionUpdate").filter(|update|update.is_string()).map(|_|params))
 }

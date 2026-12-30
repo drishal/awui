@@ -247,6 +247,8 @@ class GrokLiveChat implements LiveChat {
   /** Background commands that ended while idle: shown when the turn they start does. */
   private readonly endedJobs: BackgroundJob[] = [];
   private promptRpc: Promise<unknown> | null = null;
+  /** Prompts whose request was answered, by Grok's id, while their `turn_completed` is still to come. */
+  private readonly answeredPrompts = new Set<string>();
   private assistantOpen = false;
   private readonly openTools = new Set<string>();
   /** Which spawn_subagent call each child belongs to, including ones loaded from the file. */
@@ -367,8 +369,9 @@ class GrokLiveChat implements LiveChat {
     if (method === "_x.ai/session/setup" || method === "_x.ai/mcp/servers_updated") return;
     const update = updateOf(frame);
     if (update) {
-      // During session/load Grok replays the conversation; history() already read it.
-      if (this.accepting) this.onUpdate(update);
+      // During session/load Grok replays the conversation; history() already read it. A child's own session is not this chat.
+      const session = isObj(frame.params) ? str(frame.params.sessionId) : "";
+      if (this.accepting && (!session || session === this.sessionId)) this.onUpdate(update);
       return;
     }
     if (method === "session/request_permission") {
@@ -442,7 +445,8 @@ class GrokLiveChat implements LiveChat {
         this.usage = addTurn(this.usage, fold.usage, this.incomplete);
         // turn_completed: the harness's own end of the turn. The prompt RPC's answer
         // is the other path here and may never arrive; completeTurn is idempotent.
-        if (fold.turnEnded) this.completeTurn();
+        // It can also come after that answer, with the next prompt already running: not that one's end.
+        if (fold.turnEnded && !this.answeredPrompts.delete(str(update.prompt_id))) this.completeTurn();
         return;
       case "context":
         this.reading.report(fold.used, fold.size, this.model);
@@ -568,8 +572,16 @@ class GrokLiveChat implements LiveChat {
     }
     this.promptRpc = result;
     void result.then(
-      () => this.completeTurn(),
-      (error: unknown) => this.failTurn(error),
+      // An answer that comes after `turn_completed` closed its turn must not close the next one.
+      (answer) => {
+        if (this.promptRpc !== result) return;
+        const id = isObj(answer._meta) ? str(answer._meta.promptId) : "";
+        if (id) this.answeredPrompts.add(id);
+        this.completeTurn();
+      },
+      (error: unknown) => {
+        if (this.promptRpc === result) this.failTurn(error);
+      },
     );
     this.emit({ type: "user_message", text, ...(images?.length ? { imageCount: images.length } : {}) });
     this.emit({ type: "busy" });
