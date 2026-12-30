@@ -33,6 +33,8 @@ pub const TOOL: Glyph = Glyph { stroke: "M9.75 2.25a3.25 3.25 0 00-3.4 4.4L2.25 
 pub const AGENTS: Glyph = Glyph { stroke: "M3.75 5a2.25 2.25 0 1 0 4.5 0a2.25 2.25 0 1 0 -4.5 0M1.75 13.5c.4-2.4 2.1-3.75 4.25-3.75s3.85 1.35 4.25 3.75M9.5 5.75a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0M11.5 9.6c1.6.2 2.5 1.3 2.75 3", fill: "" };
 /// `IconSpark`.
 pub const SPARK: Glyph = Glyph { stroke: "M8 1.75v3M8 11.25v3M1.75 8h3M11.25 8h3M3.6 3.6l2 2M10.4 10.4l2 2M12.4 3.6l-2 2M5.6 10.4l-2 2", fill: "" };
+/// `IconStar`.
+pub const STAR: Glyph = Glyph { stroke: "M8 1.9l1.85 3.85 4.2.55-3.1 2.95.8 4.2L8 11.4l-3.75 2.05.8-4.2-3.1-2.95 4.2-.55z", fill: "" };
 /// `IconChevronUp`.
 pub const CHEVRON_UP: Glyph = Glyph { stroke: "m4 10 4-4 4 4", fill: "" };
 /// `IconChevronDown`.

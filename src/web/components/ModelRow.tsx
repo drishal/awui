@@ -1,13 +1,13 @@
 // The model picker's rows and the strip under them. A row is columns, not a run of text: the family's mark, the name,
-// the strongest reasoning level, whether it reads images, the row's own controls, the check. Every row has every
-// column, so the same fact is at the same place all the way down the list; the id and the full level list are said once,
+// the strongest reasoning level, whether it reads images. The check, or a favorite's star, follows the name, and the
+// row's own controls take the last two columns while it is pointed at, so no column is kept empty for them. So the same fact is at the same place all the way down the list; the id and the full level list are said once,
 // for the row under the highlight, in the strip at the foot.
 //
 // A row is memoised: a catalogue has 150 of them, and moving the highlight must redraw two.
 import { memo, type CSSProperties, type RefObject } from "react";
 import type { ModelInfo } from "../../shared/protocol.js";
 import { levelTitle } from "../config-summary.js";
-import { IconCheck, IconEye, IconEyeOff, IconGauge, IconImage, IconSpark, IconX } from "../icons.js";
+import { IconCheck, IconEye, IconEyeOff, IconGauge, IconImage, IconStar, IconX } from "../icons.js";
 import { capabilityLines } from "../model-capabilities.js";
 import { levelWord, modelMark, nameParts } from "../model-rows.js";
 import { HarnessMark } from "./HarnessMark.js";
@@ -88,6 +88,14 @@ export const ModelRow = memo(function ModelRow({
             ))}
             {score ? <span className="model-cap">{score}</span> : null}
           </span>
+        ) : current ? (
+          <span className="model-check">
+            <IconCheck size={14} />
+          </span>
+        ) : model.favorite && !hidden ? (
+          <span className="model-starred" aria-hidden="true">
+            <IconStar size={12} />
+          </span>
         ) : null}
       </span>
       {kind === "add" ? (
@@ -125,7 +133,7 @@ export const ModelRow = memo(function ModelRow({
                 acts.current.favorite(model);
               }}
             >
-              <IconSpark size={13} />
+              <IconStar size={13} />
             </button>
           )}
           {kind === "compare" ? null : (
@@ -146,7 +154,7 @@ export const ModelRow = memo(function ModelRow({
           )}
         </span>
       ) : null}
-      <span className="model-check">{current ? <IconCheck size={14} /> : null}</span>
+      {kind === "compare" ? <span className="model-check">{current ? <IconCheck size={14} /> : null}</span> : null}
     </div>
   );
 });

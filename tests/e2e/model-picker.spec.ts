@@ -21,6 +21,11 @@ test("every row keeps the same columns, and one highlight follows the keys and t
   expect(new Set(lefts.map((l) => l.join())).size).toBe(1);
   const rights = await panel.locator(".model-tag").evaluateAll((tags) => tags.map((tag) => Math.round(tag.getBoundingClientRect().right)));
   expect(new Set(rights).size).toBe(1);
+  // Nothing is kept free after the facts: only the vision mark's own column and the row's padding follow the level.
+  const edge = await panel.getByRole("option").first().evaluate((row) => Math.round(row.getBoundingClientRect().right));
+  expect(edge - rights[0]!).toBeLessThanOrEqual(44);
+  const heights = await panel.getByRole("option").evaluateAll((rows) => rows.map((row) => Math.round(row.getBoundingClientRect().height)));
+  expect(new Set(heights).size, "a row is one line").toBe(1);
 
   const search = panel.getByRole("combobox", { name: "Search models" });
   /** How far the highlight's box is from the active row's. */

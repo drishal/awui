@@ -6,7 +6,7 @@
 //! Pure shaping lives in `sections` (one tested function: prefs over the list, search ranking, the
 //! Favorites/Recent/Hidden groups and the Add-a-model row); the elements here only draw that answer.
 //! Geometry follows `model-panel.css`: a 440 px popover above the chip whose rows are columns (the family's mark, the
-//! name, the strongest level, vision or Hide, the check or the star), 38 px each, under one highlight that glides between
+//! name with its check or star, the strongest level or Hide, vision or the star's button), 38 px each, under one highlight that glides between
 //! them; the agent list is 420 px with its name over a description. The panel pours out of its chip (`picker_pour.rs`).
 
 use awui_client::{AgentInfo, ModelInfo};
@@ -847,8 +847,8 @@ fn family_mark(t: &Theme, name: &str, index: usize) -> El {
 type FavDragRow = (usize, std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>);
 
 /// One model row, as columns so the same fact is at the same place all the way down: the family's mark, the name, the
-/// strongest level, whether it reads images, and the check. Hide and the star take the last two places while the row is
-/// the active one. The id and the full level range are said once, in the strip at the foot.
+/// strongest level, and whether it reads images. The check, or a favorite's star, follows the name; Hide and the star's
+/// button take the last two places while the row is the active one. The id and the full level range are said once, in the strip at the foot.
 fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, from: Option<&str>, unique: bool, fav: Option<FavDragRow>, score: Option<&str>) -> El {
     let t = &s.theme;
     let key = model.key.clone();
@@ -897,9 +897,11 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
             move |s: &mut State| choose(s, &key)
         })
         .child(family_mark(t, &name, index).opacity(if hidden { 0.55 } else { 1.0 }));
+    // A favorite's star is filled as well as tinted.
+    let star_glyph = Glyph { fill: if favorite { icons::STAR.stroke } else { "" }, ..icons::STAR };
     let star = |shown: bool| {
         let key = key.clone();
-        row_action(&format!("model-fav-{index}"), icons::SPARK, &format!("{} {name}", if favorite { "Unfavorite" } else { "Favorite" }), if favorite { t.accent } else { t.muted }, shown, move |s: &mut State| save_pref(s, PrefEdit::Favorite, &key))
+        row_action(&format!("model-fav-{index}"), star_glyph, &format!("{} {name}", if favorite { "Unfavorite" } else { "Favorite" }), if favorite { t.accent } else { t.muted }, shown, move |s: &mut State| save_pref(s, PrefEdit::Favorite, &key))
     };
     let check = || icon("model-check", icons::CHECK, 14.0, t.accent);
     if compare {
@@ -915,12 +917,18 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
         r = r.child(title.shrink())
             .child(text("Not listed by the harness: it is sent as typed").font(quiet).color(t.muted).truncate().grow(1.0).shrink_by(1000.0).min_w(0.0));
     } else {
+        if current { title = title.child(check().shrink_by(0.0)); }
+        else if favorite && !hidden {
+            title = title.child(icon("model-starred", star_glyph, 12.0, t.accent).shrink_by(0.0).opacity(if is_active { 0.0 } else { 1.0 }).opacity_motion(theme::HOVER));
+        }
         r = r.child(title.grow(1.0));
         // The ceiling, not the level in force (that one is on the chip), so assistive tech hears it in full.
+        let mut third = row().min_w(24.0).h(24.0).shrink_by(0.0).center_y().justify_end();
         let word = model_rows::level_word(model);
         if !word.is_empty() {
             let full = model.levels.last().map(|l| level_title(l)).unwrap_or_default();
-            r = r.child(text(word).font(quiet).color(t.muted).shrink_by(0.0).label(format!("Reasoning up to {full}")));
+            third = third.child(text(word).font(quiet).color(t.muted).shrink_by(0.0).label(format!("Reasoning up to {full}"))
+                .opacity(if is_active && !hidden { 0.0 } else { 1.0 }).opacity_motion(theme::HOVER));
         }
         let shown = is_active || hidden;
         let hide = {
@@ -931,11 +939,13 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
         };
         let mut fourth = slot();
         if model.vision == Some(true) && !shown { fourth = fourth.child(icon("model-sees", icons::IMAGE, 14.0, t.muted).opacity(0.75)); }
-        r = r.child(fourth.child(hide.absolute(0.0, 0.0)));
-        let mut fifth = slot();
-        if current && (hidden || !is_active) { fifth = fifth.child(check()); }
-        if !hidden { fifth = fifth.child(star(is_active || (favorite && !current)).absolute(0.0, 0.0)); }
-        r = r.child(fifth);
+        // A hidden row has no star, and its Show is always there: it leaves the level in view.
+        if hidden { fourth = fourth.child(hide.absolute(0.0, 0.0)); }
+        else {
+            third = third.child(hide.pin(None, Some(0.0), Some(0.0), None));
+            fourth = fourth.child(star(is_active).absolute(0.0, 0.0));
+        }
+        r = r.child(third).child(fourth);
     }
     // A favourite row drags to reorder: lifted it follows the pointer with a card face and float
     // shadow, passed rows step aside on the spring, and the drop commits the saved order.
@@ -1330,17 +1340,10 @@ pub(crate) fn save_pref(s: &mut State, edit: PrefEdit, key: &str) {
     std::thread::spawn(move || {
         let result = client.save_settings(&serde_json::json!({ "modelPrefs": { "harness": harness, "favorites": next.favorites, "hidden": next.hidden, "custom": next.custom } }))
             .map_err(|e| e.to_string())
-            .and_then(|saved| {
-                // The reply's modelPrefs is the typed `values.modelPrefs` map; an older server
-                // that only carries it in the extra bag still answers through the fallback.
-                let value = if !saved.values.model_prefs.is_empty() {
-                    serde_json::to_value(&saved.values.model_prefs).map_err(|e| e.to_string())?
-                } else {
-                    saved.values.extra.get("modelPrefs").cloned().unwrap_or_default()
-                };
-                let map = serde_json::from_value::<std::collections::BTreeMap<String, ModelPrefs>>(value).map_err(|e| e.to_string())?;
-                Ok(map)
-            });
+            // An empty map is an answer too: the last favorite was taken off and nothing else is set.
+            .and_then(|saved| saved.values.model_prefs.into_iter()
+                .map(|(id, prefs)| serde_json::from_value::<ModelPrefs>(prefs).map(|prefs| (id, prefs)).map_err(|e| e.to_string()))
+                .collect());
         let _ = tx.send(result);
     });
     refocus_search(s);

@@ -335,3 +335,34 @@ fn a_favourite_drop_saves_the_exact_model_prefs_order_over_loopback() {
     let body: serde_json::Value = serde_json::from_str(&request[split..]).expect("JSON body");
     assert_eq!(body, serde_json::json!({ "modelPrefs": { "harness": "pi", "favorites": expected, "hidden": [], "custom": [] } }), "the exact modelPrefs patch the web sends");
 }
+
+#[test]
+fn taking_off_the_last_favourite_is_saved_and_shown() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        read_request(&mut socket);
+        // The server leaves out a harness with nothing set, so its answer is an empty map.
+        let mut server = serde_json::to_value(crate::settings_ui::sample_draft().view().server).unwrap();
+        server["values"]["modelPrefs"] = serde_json::json!({});
+        let body = serde_json::to_string(&server).unwrap();
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+    });
+    let mut s = picker_state(false);
+    s.base = Some(base);
+    s.settings_kicked = true;
+    let only = ModelPrefs { favorites: vec![FAV_A.into()], hidden: vec![], custom: vec![] };
+    s.start.model_prefs.insert("pi".into(), only.clone());
+    s.model_prefs.insert("pi".into(), only);
+    let mut rt = picker_runtime(s, false);
+    rt.update(|s, _| crate::picker_ui::save_pref(s, crate::picker_ui::PrefEdit::Favorite, FAV_A));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while rt.state.prefs_rx.is_some() && Instant::now() < deadline {
+        rt.update(|s, tx| { crate::poll(s, 0.016, tx); });
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    server.join().expect("fixture server finished");
+    assert_eq!(rt.state.picker.as_ref().and_then(|p| p.prefs_error.clone()), None);
+    assert!(favorites(&rt.state).is_empty(), "the star is off");
+}
