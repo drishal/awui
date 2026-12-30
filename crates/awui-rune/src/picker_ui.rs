@@ -366,7 +366,7 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     if rows.is_empty() {
         let place = if filter == "all" { String::new() } else { format!(" in {}", filters[chosen].label) };
         let mut empty = col().key("model-empty").w_full().px(15.0).py(18.0).gap(10.0).items_start()
-            .child(text(format!("No models match “{}”{place}", picker.query.text.trim())).font(theme::small()).color(t.muted).wrap_anywhere());
+            .child(text(if picker.query.text.trim().is_empty() { format!("No models{place}") } else { format!("No models match “{}”{place}", picker.query.text.trim()) }).font(theme::small()).color(t.muted).wrap_anywhere());
         if filter != "all" {
             empty = empty.child(crate::ui::small_action(t, "model-search-all", "Search all models", crate::ui::SmallTone::Neutral, true, None)
                 .on_press(|s: &mut State| pick_filter(s, "all")));

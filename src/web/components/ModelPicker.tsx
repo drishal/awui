@@ -690,7 +690,7 @@ export function ModelPicker({
                   ))}
               {rows.length === 0 ? (
                 <div className="model-empty">
-                  <p>No models match “{query}”{filterId === "all" ? "" : ` in ${filters[chosen]!.label}`}</p>
+                  <p>{query.trim() ? `No models match “${query}”` : "No models"}{filterId === "all" ? "" : ` in ${filters[chosen]!.label}`}</p>
                   {filterId === "all" ? null : (
                     <button
                       type="button"
