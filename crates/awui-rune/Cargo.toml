@@ -10,9 +10,9 @@ publish = false
 description = "awui's native client: the same chat, sidebar and composer as the web UI, drawn on Rune"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", features = ["tooling"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", features = ["markdown"] }
-rune-motion = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", features = ["tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", features = ["markdown", "mermaid"] }
+rune-motion = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
 # Decodes the harness marks (small embedded PNGs) into the alpha masks the session rows tint; already in Rune's own tree.
 png = "0.18"
 # The transcript's and composer's pictures: PNG, JPEG, GIF and WebP decode inside `image_store`.
@@ -23,11 +23,11 @@ base64 = "0.22"
 # Dictation capture: microphone input on its own thread (PCM -> WAV in memory); no other audio API is added.
 cpal = "0.18"
 # The code and diff engines sit behind `code_ui`, the only module that names this crate's types.
-opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "990ce89a6a615c017e76714a9612e4e5ae9bcf53" }
+opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "4edbedb75051e94fd7de4d3650682fdf3726dce9" }
 # One pinned Ghostty VT engine serves both terminal emulation and input encoding; its Rust API is unreleased.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c" }
 # `opencode-ui` is not awui's design system: only its public `Pal` type crosses this seam.
-opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "990ce89a6a615c017e76714a9612e4e5ae9bcf53" }
+opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "4edbedb75051e94fd7de4d3650682fdf3726dce9" }
 # One view reads a real server (--live): its JSON, and nothing else. The crate is a demo, so
 # The view model and live chat are shared with other native clients; the demo adds only JSON beside them.
 serde_json = "1"

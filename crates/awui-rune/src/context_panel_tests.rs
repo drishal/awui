@@ -103,6 +103,9 @@ fn phone_context_is_a_sheet_and_desktop_context_is_an_intrinsic_column() {
     rt.touch(9, rune::TouchPhase::Ended, x, y + 20.0, 0.066);
     rt.frame(0.067);
     assert!(rt.state.ctx_sheet, "a short swipe leaves the sheet open");
+    // The sheet is still springing back, so the second swipe starts where its handle is now.
+    let grip = by_key(&rt.elements(), "context-sheet-grip").rect;
+    let y = grip[1] + grip[3] / 2.0;
     rt.touch(10, rune::TouchPhase::Started, x, y, 0.1);
     rt.touch(10, rune::TouchPhase::Moved, x, y + 130.0, 0.133);
     rt.touch(10, rune::TouchPhase::Ended, x, y + 130.0, 0.166);
