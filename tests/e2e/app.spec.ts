@@ -1308,9 +1308,12 @@ test("the model picker opens as a bottom sheet on phones", async ({ page }) => {
   const dialog = page.getByRole("dialog", { name: "Choose a model" });
   await expect(dialog).toBeInViewport();
   await expect(dialog).toHaveAttribute("data-morph", "");
-  const box = (await dialog.boundingBox()) as { x: number; y: number; width: number; height: number };
-  expect(box.x).toBeLessThanOrEqual(9);
-  expect(box.x + box.width).toBeGreaterThanOrEqual(381);
+  // Its place at rest: the morph is still growing it from the chip when the attribute lands.
+  await expect(async () => {
+    const box = (await dialog.boundingBox()) as { x: number; y: number; width: number; height: number };
+    expect(box.x).toBeLessThanOrEqual(9);
+    expect(box.x + box.width).toBeGreaterThanOrEqual(381);
+  }).toPass({ timeout: 5_000 });
   await dialog.getByRole("option", { name: /GLM-5\.3-Flash/ }).click();
   await expect(page.getByTestId("config-chip")).toContainText("GLM-5.3-Flash");
 });
