@@ -1645,7 +1645,7 @@ export async function createApp(deps: AppDeps) {
       voiceMode: voiceModeOf(voiceConfig()),
       ...(speaks(voiceConfig()) ? { voiceSpeak: true as const } : {}),
       // What an older terminal client may rely on: `/btw` and `/side` exist here.
-      features: { sideChats: true },
+      features: { sideChats: true, sideChatPick: true },
     };
     res.json(payload);
   });
@@ -4606,13 +4606,14 @@ export async function createApp(deps: AppDeps) {
   });
 
   /**
-   * Start a side chat for one question, in the parent's own harness: a native fork of a settled
-   * parent, a portable seed where the adapter can write one, or a bounded first prompt. Each
-   * attempt falls through to the next mode in the same adapter, never to another harness: a
-   * parent that cannot answer in its own harness is an error the person can act on. The record
-   * is taken before the chat opens, so a crash cannot leave a child that looks ordinary.
+   * Start a side chat for one question, in the parent's own harness unless the person picked
+   * another: a native fork of a settled parent (same harness only), a portable seed where the
+   * adapter can write one, or a bounded first prompt. Each attempt falls through to the next mode
+   * in the same adapter, never to another harness: one that cannot answer is an error the person
+   * can act on. The record is taken before the chat opens, so a crash cannot leave a child that
+   * looks ordinary.
    */
-  const startSideChat = async (chat: Chat, input: { question: string; turn?: number }): Promise<{ started: Chat; record: SideChatRecord }> => {
+  const startSideChat = async (chat: Chat, input: { question: string; turn?: number; harnessId?: string; model?: string; thinkingLevel?: string }): Promise<{ started: Chat; record: SideChatRecord }> => {
     const turns = chat.userTurns();
     if (turns.length === 0) throw new ChatError(400, "no_turn", "Send a message first.");
     if (input.turn !== undefined && input.turn > turns.length) throw new ChatError(400, "no_turn", `This chat has ${turns.length} turn${turns.length === 1 ? "" : "s"}`);
@@ -4624,17 +4625,22 @@ export async function createApp(deps: AppDeps) {
     if (limit) {
       throw new ChatError(409, "side_limit", limit === "total" ? `This server is at its limit of ${MAX_SIDE_CHATS} side chats in total; discard one first` : `This chat is at its limit of ${MAX_SIDE_CHATS_PER_PARENT} side chats; discard one first`);
     }
-    const adapter = chat.adapter;
+    const foreign = input.harnessId !== undefined && input.harnessId !== chat.adapter.id;
+    const adapter = foreign ? await availableAdapter(input.harnessId as string) : chat.adapter;
     const workspace = chat.workspace;
+    const problem = foreign ? adapter.workspaceProblem(workspace.path) : null;
+    if (problem) throw new ChatError(422, "workspace_unsupported", problem);
+    if (input.model !== undefined && !adapter.capabilities.supportsModelSelection) throw new ChatError(400, "unsupported", `${adapter.displayName} does not let a model be chosen`);
+    if (input.thinkingLevel !== undefined && !adapter.capabilities.supportsThinkingLevel) throw new ChatError(400, "unsupported", `${adapter.displayName} has no thinking levels`);
     const snap = chat.snapshot();
     const busy = chat.status !== "idle" && chat.status !== "error";
     // Ask about this turn reads exactly that turn: no later turn, and no snapshot of a run in progress.
     const cut = input.turn !== undefined ? sideCutThrough(snap.items, input.turn) : sideCut(snap.items, { busy, runStartedAt: chat.runStartedAt });
     if (cut.throughTurn === 0) throw new ChatError(400, "no_turn", "That turn has nothing to ask about");
     // A record read in this harness says "continued from another harness" only when it was.
-    const seed = toSeed(snap.items.slice(0, cut.itemCount), { sameHarness: true });
+    const seed = toSeed(snap.items.slice(0, cut.itemCount), { sameHarness: !foreign });
     // One snapshot of the run in progress, taken once: the side chat is never subscribed to the parent.
-    const digest = input.turn === undefined && busy ? sideDigest(snap.items, cut, { from: adapter.displayName }) : null;
+    const digest = input.turn === undefined && busy ? sideDigest(snap.items, cut, { from: chat.adapter.displayName }) : null;
     // Read-only is true only where this harness can enforce it; elsewhere the badge says prompt-only.
     const readOnly = adapter.capabilities.supportsReadOnlyOpen === true;
     const title = sideTitle(input.question);
@@ -4663,18 +4669,31 @@ export async function createApp(deps: AppDeps) {
      * What a fresh chat needs to answer as the parent would: its model, thinking level, and
      * primary agent where this harness takes them. Never a permission mode (S8): a side chat
      * starts in the harness's own default, and the mode it reports is shown where it is labelled.
+     * Another harness knows none of the parent's names, and a picked model brings its own level.
      */
     const copySettings = async (fresh: Chat): Promise<void> => {
+      if (foreign) return;
       const caps = adapter.capabilities;
       const patch: ConfigPatch = {};
-      if (caps.supportsModelSelection && snap.config.model) patch.model = snap.config.model;
-      if (caps.supportsThinkingLevel && snap.config.thinkingLevel) patch.thinkingLevel = snap.config.thinkingLevel;
+      if (caps.supportsModelSelection && snap.config.model && input.model === undefined) patch.model = snap.config.model;
+      if (caps.supportsThinkingLevel && snap.config.thinkingLevel && input.model === undefined && input.thinkingLevel === undefined) patch.thinkingLevel = snap.config.thinkingLevel;
       if (caps.supportsAgentSelection && snap.config.agent) patch.agent = snap.config.agent;
       if (Object.keys(patch).length > 0) await fresh.setConfig(patch).catch(() => undefined);
     };
+    /** The person's own pick, before the question is sent: a refusal is theirs to see, never an answer from another model. */
+    const applyPick = async (fresh: Chat): Promise<void> => {
+      try {
+        // One at a time: a level belongs to the model it is set on.
+        if (input.model !== undefined) await fresh.setConfig({ model: input.model });
+        if (input.thinkingLevel !== undefined) await fresh.setConfig({ thinkingLevel: input.thinkingLevel });
+      } catch (error) {
+        await fresh.dispose("The side chat's settings were refused").catch(() => undefined);
+        throw new ChatError(422, "side_config_rejected", `${adapter.displayName} refused that choice: ${errorMessage(error)}`);
+      }
+    };
     // fork → seed → brief, each skipped when it cannot carry what the parent has (S9).
     const modes: SideChatContextMode[] = [
-      ...(adapter.capabilities.supportsFork && chat.nativeId !== null && !busy ? (["fork"] as const) : []),
+      ...(!foreign && adapter.capabilities.supportsFork && chat.nativeId !== null && !busy ? (["fork"] as const) : []),
       ...(adapter.capabilities.supportsHandoff && !isEmptySeed(seed) ? (["seed"] as const) : []),
       "brief",
     ];
@@ -4689,6 +4708,7 @@ export async function createApp(deps: AppDeps) {
           await sideChats.add(record);
           // A fork keeps its native configuration; read-only is re-applied exactly as on any resume.
           const started = await manager.resume(adapter, workspace, forked.nativeId, undefined, { side: attachmentOf(record), ...(parentBot ? { bot: parentBot } : {}) });
+          await applyPick(started);
           if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
           await started.send(input.question, "normal").catch(() => undefined);
           return { started, record };
@@ -4698,6 +4718,7 @@ export async function createApp(deps: AppDeps) {
           const live = await adapter.seedChat({ cwd: workspace.path, seed, ...(readOnly ? { readOnly: true } : {}) });
           const started = await manager.seedOpen(adapter, workspace, live, { side: attachmentOf(record), ...(parentBot ? { bot: parentBot } : {}) });
           await copySettings(started);
+          await applyPick(started);
           if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
           // The seed carries the settled turns; the question comes with the run in progress when there is one.
           await started.send(digest ? `${digest}\n\n${input.question}` : input.question, "normal").catch(() => undefined);
@@ -4705,13 +4726,16 @@ export async function createApp(deps: AppDeps) {
         }
         const started = await manager.create(adapter, workspace, undefined, { side: attachmentOf(record), readOnly, ...(parentBot ? { bot: parentBot } : {}) });
         await copySettings(started);
+        await applyPick(started);
         if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
-        await started.send(sideBriefPrompt(seed, { from: adapter.displayName, project: workspace.name, question: input.question, digest }), "normal").catch(() => undefined);
+        await started.send(sideBriefPrompt(seed, { from: chat.adapter.displayName, project: workspace.name, question: input.question, digest }), "normal").catch(() => undefined);
         return { started, record };
       } catch (error) {
         // A session this attempt made is hidden by discarding its record; a failed fork made none.
         failure = error;
         await sideChats.discard(record.id).catch(() => undefined);
+        // Another way of carrying the context would meet the same refusal.
+        if (error instanceof ChatError && error.code === "side_config_rejected") throw error;
       }
     }
     throw new ChatError(502, "side_start_failed", `${adapter.displayName} could not start a side chat: ${errorMessage(failure)}`);
@@ -4739,7 +4763,8 @@ export async function createApp(deps: AppDeps) {
 
   /**
    * A side chat: a question asked beside this chat, in a chat of its own so the main one is never
-   * touched. Four bodies: a question (a new chat, optionally about one turn), a side id (open
+   * touched. Three bodies: a question (a new chat, optionally about one turn, and
+   * optionally in a harness, model and level the person picked), a side id (open
    * that one), or nothing (open the latest). Every other combination is refused. The child is
    * hidden from every session list, given none of awui's tools, and linked to this chat by the
    * native session that outlives its chat id.
@@ -4751,6 +4776,7 @@ export async function createApp(deps: AppDeps) {
     const input = body(sideThreadSchema, req);
     if (input.question === undefined) {
       if (input.turn !== undefined) throw new ChatError(400, "bad_side_body", "A turn needs a question: ask one, or name the side chat to open");
+      if (input.harnessId !== undefined || input.model !== undefined || input.thinkingLevel !== undefined) throw new ChatError(400, "bad_side_body", "A harness, model or level goes with a new question");
       if (!chat.sessionId) throw new ChatError(409, "parent_not_saved", "Try again when the parent session is ready.");
       const named = input.sideId !== undefined ? sideChats.get(input.sideId) : sideChats.of(chat.sessionId)[0];
       const record = named && named.parentSessionId === chat.sessionId ? named : undefined;
@@ -4760,7 +4786,13 @@ export async function createApp(deps: AppDeps) {
       return;
     }
     if (input.sideId !== undefined) throw new ChatError(400, "bad_side_body", "Ask a question, or open a side chat by its id, not both");
-    const { started, record } = await startSideChat(chat, { question: input.question, ...(input.turn !== undefined ? { turn: input.turn } : {}) });
+    const { started, record } = await startSideChat(chat, {
+      question: input.question,
+      ...(input.turn !== undefined ? { turn: input.turn } : {}),
+      ...(input.harnessId !== undefined ? { harnessId: input.harnessId } : {}),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
+    });
     await sideChats.opened(record.id).catch(() => undefined);
     announceSideChats(record.parentSessionId);
     res.status(201).json({ snapshot: started.snapshot(), readOnly: record.readOnly, side: sideChats.summary(record, started.chatId), reused: false } satisfies SideThreadResult);

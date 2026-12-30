@@ -1,6 +1,6 @@
 // Side chats: a question asked beside one chat, answered in a child that every session list
 // keeps out, gets none of awui's own tools, and is started in the parent's own harness (a
-// fork, a seed, or a bounded brief). The cut, the live snapshot, and the brief are pure; the
+// fork, a seed, or a bounded brief) unless another was picked. The cut, the live snapshot, and the brief are pure; the
 // route is driven against fake harnesses in the capability shapes the matrix turns on.
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatItem, ChatSnapshot, SideChatList, SideThreadResult } from "../../src/shared/protocol.js";
@@ -610,5 +610,46 @@ describe("a side chat's news", () => {
     await until(() => (t as TestApp).sideChats.get(quiet.side.id)?.lastStatus === "done");
     expect((t as TestApp).notifier.since(from).filter((note) => note.kind === "done")).toEqual([]);
     expect((t as TestApp).manager.get(chat.chatId).snapshot().items.filter((i) => i.kind === "request")).toEqual([]);
+  });
+});
+
+describe("a side chat asked with its own harness, model and level", () => {
+  it("starts in the picked harness with a portable copy, that harness's read-only, and the pick applied", async () => {
+    t = await makeTestApp({ extraHarnesses: [promptOnly()] });
+    const { agent, chat } = await asked();
+    const opened = await agent.post(`/api/chats/${chat.chatId}/side`).send({ question: "Second view?", harnessId: "no-ro", model: "acme/gpt-5.5", thinkingLevel: "high" });
+    expect(opened.status).toBe(201);
+    const result = opened.body as SideThreadResult;
+    expect(result.snapshot.harnessId).toBe("no-ro");
+    // A foreign harness is never forked into, and its own declaration says what read-only means there.
+    expect(result.side.contextMode).toBe("seed");
+    expect(result.readOnly).toBe(false);
+    expect(result.snapshot.config).toMatchObject({ model: "acme/gpt-5.5", thinkingLevel: "high" });
+    // It is still this chat's, and opens again where it was started.
+    const again = (await agent.post(`/api/chats/${chat.chatId}/side`).send({ sideId: result.side.id })).body as SideThreadResult;
+    expect(again.snapshot.chatId).toBe(result.snapshot.chatId);
+  });
+
+  it("changes only the model in the parent's own harness, and still forks", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const result = (await agent.post(`/api/chats/${chat.chatId}/side`).send({ question: "Cheaper?", harnessId: "fake", model: "acme/gpt-5.5" })).body as SideThreadResult;
+    expect(result.side.contextMode).toBe("fork");
+    expect(result.snapshot.config.model).toBe("acme/gpt-5.5");
+  });
+
+  it("refuses a pick the harness will not take, with nothing asked, left open, or recorded", async () => {
+    t = await makeTestApp({ extraHarnesses: [briefOnly()] });
+    const { agent, chat } = await asked();
+    const before = (t as TestApp).manager.list().length;
+    for (const harnessId of ["fake", "brief-only"]) {
+      const refused = await agent.post(`/api/chats/${chat.chatId}/side`).send({ question: "Q?", harnessId, model: "no/such" });
+      expect(refused.status).toBe(422);
+      expect(refused.body.code).toBe("side_config_rejected");
+    }
+    expect((t as TestApp).manager.list().length).toBe(before);
+    expect((await agent.post(`/api/chats/${chat.chatId}/side`).send({ question: "Q?", harnessId: "nope" })).status).toBe(404);
+    expect((await agent.post(`/api/chats/${chat.chatId}/side`).send({ model: "acme/gpt-5.5" })).body.code).toBe("bad_side_body");
+    expect((t as TestApp).sideChats.of((t as TestApp).manager.get(chat.chatId).sessionId!)).toEqual([]);
   });
 });

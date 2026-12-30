@@ -2022,7 +2022,7 @@ async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
         "startHarness": harness_views(&state).into_iter().find(|harness|harness["enabled"]!=false&&harness["available"]==true).and_then(|harness|harness["id"].as_str().map(str::to_string)),
         "pairing": { "urls": pairing },
         "limits": { "maxMessageChars": MAX_MESSAGE_CHARS },
-        "features": { "sideChats": true },
+        "features": { "sideChats": true, "sideChatPick": true },
     });
     let mut body = body;
     if let Some(mode) = crate::voice::voice_mode(crate::voice::config(&state).as_ref()) {
@@ -7934,11 +7934,7 @@ async fn perform_handoff(
         let model = body.get("model").and_then(Value::as_str);
         let thinking = fallback_offer.and_then(|offer| offer.entry.thinking.as_deref());
         if model.is_none() && thinking.is_none() { return Ok(()); }
-        // A copied session opens like a resumed one: until its harness is up the chat is starting and refuses a model.
-        let opened = tokio::time::Instant::now() + OPEN_WAIT;
-        while fresh.status() == awui_harness::chats::Status::Starting && tokio::time::Instant::now() < opened {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        fresh.opened(OPEN_WAIT).await;
         if let Some(model) = model {
             let selected = fresh.set_config(&json!({ "model": model }));
             if fallback_offer.is_some() { selected?; }
@@ -10236,7 +10232,8 @@ async fn list_side_chats(State(state): State<AppState>, axum::extract::Path(id):
     Json(json!({ "sideChats": list })).into_response()
 }
 
-/// `POST /api/chats/{id}/side {question?, turn?, sideId?}`: ask beside this chat, or reopen one.
+/// `POST /api/chats/{id}/side {question?, turn?, sideId?, harnessId?, model?, thinkingLevel?}`: ask beside this
+/// chat, or reopen one. A new question may name who answers it; anything unnamed is the parent's own.
 async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
@@ -10255,7 +10252,17 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     let question = body.get("question").and_then(Value::as_str).filter(|text| !text.trim().is_empty());
     let side_id = body.get("sideId").and_then(Value::as_str).filter(|text| !text.is_empty());
     let turn = body.get("turn").and_then(Value::as_i64);
+    for (key, most) in [("harnessId", 64), ("model", 512), ("thinkingLevel", 64)] {
+        if body.get(key).is_some_and(|value| !value.as_str().is_some_and(|text| (key == "thinkingLevel" || !text.is_empty()) && text.encode_utf16().count() <= most)) {
+            return error_response(StatusCode::BAD_REQUEST, "invalid_request", &format!("{key}: must be 1 to {most} characters"), None);
+        }
+    }
+    let pick = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_string);
+    let (picked_harness, picked_model, picked_level) = (pick("harnessId"), pick("model"), pick("thinkingLevel"));
     if question.is_none() {
+        if picked_harness.is_some() || picked_model.is_some() || picked_level.is_some() {
+            return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "A harness, model or level goes with a new question", None);
+        }
         if turn.is_some() {
             return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "A turn needs a question: ask one, or name the side chat to open", None);
         }
@@ -10295,15 +10302,35 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
         let message = if problem == "parent" { "This chat already has its newest side chats; discard one to ask another" } else { "The server holds its newest side chats; discard one to ask another" };
         return error_response(StatusCode::CONFLICT, "side_limit", message, None);
     }
-    let Some(adapter) = state.adapter_for(&chat.harness_id) else {
+    let Some(parent_adapter) = state.adapter_for(&chat.harness_id) else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "The chat's harness is not available", None);
     };
     let workspace = match state.workspaces().get(&chat.workspace.id).await {
         Ok(workspace) => workspace,
         Err(error) => return workspace_refusal(error),
     };
+    let foreign = picked_harness.filter(|harness| *harness != chat.harness_id);
+    let adapter = match &foreign {
+        Some(harness) => match crate::session_discovery::available_adapter(&state, harness).await {
+            Ok(adapter) => adapter,
+            Err(response) => return response,
+        },
+        None => parent_adapter.clone(),
+    };
+    let foreign = foreign.is_some();
+    if foreign && let Some(problem) = crate::session_discovery::workspace_problem(&state, adapter.as_ref(), &workspace.path) {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, "workspace_unsupported", &problem, None);
+    }
+    if picked_model.is_some() && !adapter.capabilities().supports_model_selection {
+        return error_response(StatusCode::BAD_REQUEST, "unsupported", &format!("{} does not let a model be chosen", adapter.display_name()), None);
+    }
+    if picked_level.is_some() && !adapter.capabilities().supports_thinking_level {
+        return error_response(StatusCode::BAD_REQUEST, "unsupported", &format!("{} has no thinking levels", adapter.display_name()), None);
+    }
     let question_text = question.unwrap_or("").trim().to_string();
-    let question_text: String = question_text.chars().take(8000).collect();
+    if question_text.encode_utf16().count() > 2000 {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "question: must be at most 2000 characters", None);
+    }
     let read_only = adapter.capabilities().supports_read_only_open;
     let created_at = epoch_ms();
     let record_id = awui_harness::chats::uuid_v4();
@@ -10320,9 +10347,9 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
         if let Some(last)=last {cut.truncate(last);through_turn=turns.saturating_sub(1) as i64;}
     }
     if through_turn==0{return error_response(StatusCode::BAD_REQUEST,"no_turn","That turn has nothing to ask about",None);}
-    let seed=awui_harness::handoff::seed_with_same_harness(&cut,Some(chat.title()),chat.snapshot().get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),None,None,false,true);
+    let seed=awui_harness::handoff::seed_with_same_harness(&cut,Some(chat.title()),chat.snapshot().get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),None,None,false,!foreign);
     let busy=!matches!(chat.status(),awui_harness::chats::Status::Idle|awui_harness::chats::Status::Error);
-    let mode=if adapter.capabilities().supports_fork&&!busy&&!parent_native.is_empty(){"fork"}else if adapter.capabilities().supports_handoff&&!seed.is_empty(){"seed"}else{"brief"};
+    let mode=if !foreign&&adapter.capabilities().supports_fork&&!busy&&!parent_native.is_empty(){"fork"}else if adapter.capabilities().supports_handoff&&!seed.is_empty(){"seed"}else{"brief"};
 
     let mut actual_mode=mode;
     let mut child=None;
@@ -10346,20 +10373,34 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
         id: record_id.clone(),parent_session_id:parent_session.clone(),read_only,context_mode:actual_mode.to_string(),anchor_turn:turn,through_turn,created_at,
     });
     let record = crate::side_chats::SideChatRecord {
-        id: record_id.clone(),parent_session_id:parent_session.clone(),parent_workspace_id:chat.workspace.id.clone(),session_id:child.session_id().unwrap_or_default(),harness_id:chat.harness_id.clone(),workspace_id:chat.workspace.id.clone(),title:question_text.chars().take(80).collect(),anchor_turn:turn,through_turn,context_mode:actual_mode.to_string(),read_only,tool_activity:false,last_status:"running".into(),interrupted:false,created_at,updated_at:created_at,last_opened_at:created_at,
+        id: record_id.clone(),parent_session_id:parent_session.clone(),parent_workspace_id:chat.workspace.id.clone(),session_id:child.session_id().unwrap_or_default(),harness_id:adapter.id().to_string(),workspace_id:chat.workspace.id.clone(),title:question_text.chars().take(80).collect(),anchor_turn:turn,through_turn,context_mode:actual_mode.to_string(),read_only,tool_activity:false,last_status:"running".into(),interrupted:false,created_at,updated_at:created_at,last_opened_at:created_at,
     };
     state.side_chats().add(record.clone());
     state.invalidate_sessions();
+    // Another harness knows none of the parent's names, and a picked model brings its own level.
     let config=chat.config_json();let capabilities=adapter.capabilities();let mut patch=serde_json::Map::new();
-    if capabilities.supports_model_selection && let Some(value)=config.get("model").cloned(){patch.insert("model".into(),value);}
-    if capabilities.supports_thinking_level && let Some(value)=config.get("thinkingLevel").cloned(){patch.insert("thinkingLevel".into(),value);}
-    if capabilities.supports_agent_selection && let Some(value)=config.get("agent").cloned(){patch.insert("agent".into(),value);}
+    let copied=|key:&str|config.get(key).filter(|_|!foreign).cloned();
+    if capabilities.supports_model_selection && picked_model.is_none() && let Some(value)=copied("model"){patch.insert("model".into(),value);}
+    if capabilities.supports_thinking_level && picked_model.is_none() && picked_level.is_none() && let Some(value)=copied("thinkingLevel"){patch.insert("thinkingLevel".into(),value);}
+    if capabilities.supports_agent_selection && let Some(value)=copied("agent"){patch.insert("agent".into(),value);}
+    if !patch.is_empty()||picked_model.is_some()||picked_level.is_some(){child.opened(OPEN_WAIT).await;}
     if !patch.is_empty(){let _=child.set_config(&Value::Object(patch));}
+    // The person's own pick goes before the question: a refusal is theirs to see, never an answer from another model.
+    // One at a time: a level belongs to the model it is set on.
+    for (key,value) in [("model",picked_model),("thinkingLevel",picked_level)] {
+        let Some(value)=value else{continue};
+        if child.set_config(&json!({key:value})).is_err() {
+            discard_record(&state,&record);
+            return error_response(StatusCode::UNPROCESSABLE_ENTITY,"side_config_rejected",&format!("{} refused that choice: {value}",adapter.display_name()),None);
+        }
+    }
     let actual_mode=child.side_meta().map(|meta|meta.context_mode).unwrap_or_else(||actual_mode.to_string());
-    let prompt=if actual_mode=="fork"||actual_mode=="seed"{question_text}else{
-        let digest=if busy{chat.with_items(|items|awui_harness::handoff::side_digest(items.get(cut.len()..).unwrap_or_default(),adapter.display_name()))}else{None};
-        let contextual=awui_harness::handoff::side_brief(&seed,adapter.display_name(),&chat.workspace.name,&question_text,digest.as_deref());
-        if read_only{contextual}else{format!("{}\n\n{contextual}",awui_harness::handoff::SIDE_READ_ONLY_LINE)}
+    let digest=if busy&&turn.is_none(){chat.with_items(|items|awui_harness::handoff::side_digest(items.get(cut.len()..).unwrap_or_default(),parent_adapter.display_name()))}else{None};
+    let prompt=match (actual_mode.as_str(),&digest){
+        ("brief",_)=>awui_harness::handoff::side_brief(&seed,parent_adapter.display_name(),&chat.workspace.name,&question_text,digest.as_deref()),
+        // The seed carries the settled turns; the question comes with the run in progress when there is one.
+        ("seed",Some(digest))=>format!("{digest}\n\n{question_text}"),
+        _=>question_text,
     };
     child.send(&prompt);
     let _ = child.rename(&record.title);

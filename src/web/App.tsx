@@ -126,6 +126,7 @@ import { useHeaderOrder } from "./header-order.js";
 import { PaneResizer } from "./components/PaneResizer.js";
 import { HeaderTools } from "./components/HeaderTools.js";
 import { useSessions } from "./sessions.js";
+import type { SidePickBody } from "./side-pick.js";
 import { useSidebarLayout } from "./sidebar-layout.js";
 import { writeSidebarView } from "./sidebar-view.js";
 import { forgetWorkspace, load, rememberWorkspace, save } from "./storage.js";
@@ -595,7 +596,8 @@ export function App() {
   const [opinions, setOpinions] = useState<SecondOpinion[]>([]);
   const [opinionTurn, setOpinionTurn] = useState<number | null>(null);
   /** The turn a side thread's question is being asked about, while its sheet is open. */
-  const [sideThreadTurn, setSideThreadTurn] = useState<number | null>(null);
+  /** The side-question form: about one turn, or (null) the conversation as it stands. */
+  const [sideForm, setSideForm] = useState<{ turn: number | null } | null>(null);
 
   const newChatAction = useRef<() => void>(() => {});
   useEffect(() => {
@@ -2486,17 +2488,17 @@ export function App() {
     showBeside(result.snapshot);
   };
 
-  /** Ask a side question about a turn: the answer arrives in a chat of its own, opened beside this one. */
-  const askSideThread = async (question: string) => {
-    if (!chat || sideThreadTurn === null) return;
-    const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { turn: sideThreadTurn, question }, idempotencyKey: idempotencyKey() });
-    setSideThreadTurn(null);
+  /** Ask the form's side question: the answer arrives in a chat of its own, opened beside this one. */
+  const askSideThread = async (question: string, pick: SidePickBody) => {
+    if (!chat || sideForm === null) return;
+    const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { ...(sideForm.turn !== null ? { turn: sideForm.turn } : {}), question, ...pick }, idempotencyKey: idempotencyKey() });
+    setSideForm(null);
     showBeside(result.snapshot);
   };
 
   /**
    * `/btw [question]` and `/side [question]`: a new side chat in the parent's own harness, or the
-   * most recently used one when the command has no question. It opens beside this chat on a wide
+   * most recently used one when the command has no question (none yet: the form asks for one). It opens beside this chat on a wide
    * window and in a new tab on a narrow one; the parent keeps running either way.
    */
   const sideAsk = async (command: { name: "btw" | "side"; arg: string }): Promise<boolean> => {
@@ -2511,6 +2513,10 @@ export function App() {
       showBeside(result.snapshot);
       return true;
     } catch (e) {
+      if (e instanceof ApiError && e.code === "no_side_thread") {
+        setSideForm({ turn: null });
+        return true;
+      }
       fail(e);
       return false;
     }
@@ -2694,6 +2700,7 @@ export function App() {
       });
       // The chat on screen has a find of its own, and its key was the one binding no palette row named.
       items.push({ id: "find", section: "Chat", label: "Find in this chat", hint: shortcutHint("find"), keys: true, keywords: "search conversation transcript", disabled: hasTurns ? undefined : "Nothing to find yet", run: () => setFindAsk({ query: "", nonce: Date.now(), sessionId: chat.sessionId ?? "", chatId: chat.chatId }) });
+      if (!chat.side) items.push({ id: "side", section: "Chat", label: "New side chat…", keywords: "btw side question ask beside model", disabled: hasTurns ? undefined : "Send a message first", run: () => setSideForm({ turn: null }) });
       items.push({ id: "export", section: "Chat", label: "Export as Markdown", disabled: hasTurns ? undefined : "Nothing to export yet", run: exportChat });
       items.push({ id: "close", section: "Chat", label: isBusy(chat.status) ? "Stop and close chat" : "Close chat", run: () => void closeChat() });
     }
@@ -3138,6 +3145,7 @@ export function App() {
     onClose: closeContext,
     onOpenChat: (id) => void openChatById(id),
     onSide: (side) => void openSide(side),
+    onNewSide: () => setSideForm({ turn: null }),
     onCancelTask: (task) => void cancelDelegated(task),
     onReview: () => setReviewOpen(true),
     onRace: (raceId) => setRacesOpen({ raceId }),
@@ -3802,7 +3810,7 @@ export function App() {
                   onOpenChat={(chatId) => void openChatById(chatId)}
                   onRaiseBudget={(action) => setBotEditor({ botId: action.botId ?? null, focus: "budgets" })}
                   onBringBack={(chatId) => void bringBack(chatId)}
-                  onSideThread={(through) => setSideThreadTurn(through)}
+                  onSideThread={(through) => setSideForm({ turn: through })}
                   onReview={() => setReviewOpen(true)}
                   onActiveChapter={setActiveChapter}
                   chapterJump={chapterJump}
@@ -4122,7 +4130,7 @@ export function App() {
         />
         </GuardedSuspense>
       ) : null}
-      {sideThreadTurn !== null && chat ? <GuardedSuspense what="Side thread" fallback={<Loader label="Opening the side thread…" overlay />}><SideThreadDialog turn={sideThreadTurn} enforcedReadOnly={chat.capabilities.supportsReadOnlyOpen === true} onSubmit={askSideThread} onClose={() => setSideThreadTurn(null)} /></GuardedSuspense> : null}
+      {sideForm !== null && chat ? <GuardedSuspense what="Side thread" fallback={<Loader label="Opening the side thread…" overlay />}><SideThreadDialog key={chat.chatId} turn={sideForm.turn} chat={chat} harnesses={offered} onSubmit={askSideThread} onClose={() => setSideForm(null)} /></GuardedSuspense> : null}
       {opinionTurn !== null && chat ? (
         <GuardedSuspense what="Second opinion" fallback={<Loader label="Opening the second opinion…" overlay />}>
         <SecondOpinionDialog

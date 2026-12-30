@@ -853,6 +853,11 @@ export const sideThreadSchema = z
     question: z.string().trim().min(1).max(MAX_OPINION_ASK_CHARS).optional(),
     /** A side chat of this parent, by its durable id; exclusive with a turn and a question. */
     sideId: z.string().min(1).max(64).optional(),
+    /** Who answers a new question: another harness than the parent's. The chat's text then goes to it, so only a person's pick sets it. */
+    harnessId: z.string().min(1).max(64).optional(),
+    /** The model and level a new side chat starts on; absent copies the parent's (or, in another harness, takes its default). An empty level is the model's own. */
+    model: z.string().min(1).max(512).optional(),
+    thinkingLevel: z.string().max(64).optional(),
   })
   .strict();
 
@@ -1796,7 +1801,7 @@ export interface Bootstrap {
    * What this server can do that a client of an older server must not assume it can. Absent means
    * an old server: the terminal clients then hide the commands it would refuse.
    */
-  features?: { sideChats?: true };
+  features?: { sideChats?: true; /** A new side chat may name its harness, model and level. */ sideChatPick?: true };
 }
 
 export const VOICE_MAX_SECONDS = 300;

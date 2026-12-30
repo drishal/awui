@@ -152,7 +152,7 @@ fn assistant_model(items: &[Value]) -> Option<String> {
 
 /// The harness's own workspace refusal, when it has one. Today only omp refuses a folder: it
 /// switches to a temp dir when asked to work in the home directory itself.
-fn workspace_problem(state: &AppState, adapter: &dyn Adapter, path: &str) -> Option<String> {
+pub(crate) fn workspace_problem(state: &AppState, adapter: &dyn Adapter, path: &str) -> Option<String> {
     let base = awui_core::user_config::instance_base_of(adapter.id()).unwrap_or_else(|| adapter.id());
     if base == "omp" && same_folder(Path::new(path), &state.config().home) {
         return Some(
@@ -178,7 +178,7 @@ fn status_available(state: &AppState, id: &str) -> bool {
 
 /// The adapter a route may use: the harness must exist, and it must be available now. A
 /// harness that is installed but blocked is a 422 carrying the reason, as the reference says.
-async fn available_adapter(state: &AppState, id: &str) -> Result<Arc<dyn Adapter>, Response> {
+pub(crate) async fn available_adapter(state: &AppState, id: &str) -> Result<Arc<dyn Adapter>, Response> {
     let Some(status) = state.harness_now(id).await else {
         return Err(error_response(
             StatusCode::NOT_FOUND,

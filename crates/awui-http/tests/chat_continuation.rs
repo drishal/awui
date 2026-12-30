@@ -12,7 +12,7 @@ async fn fixture(orchestration:bool)->App{
     let root=std::env::temp_dir().join(format!("awui-continuation-{}",rand::random::<u64>()));let project=root.join("project");std::fs::create_dir_all(&project).unwrap();
     let env=Env::from_pairs(&[("HOST","127.0.0.1"),("HOME",root.to_str().unwrap()),("AWUI_CONFIG_DIR",""),("AWUI_STATE_DIR",root.join("state").to_str().unwrap()),("WORKSPACE_ROOTS",root.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0")]);
     let config=load_config(&env,None).unwrap();let chats=Arc::new(Chats::new());chats.set_self();
-    let adapters:Vec<Arc<dyn Adapter>>=vec![Arc::new(FakeAdapter::default()),Arc::new(FakeAdapter::new(Some("fake-b"),Some("Fake B"))),Arc::new(FakeAdapter::new(Some("fake-copy"),Some("Fake Copy"))),Arc::new(FakeAdapter::new(Some("fake-brief"),Some("Fake Brief"))),Arc::new(FakeAdapter::new(Some("fake-no-seed"),Some("Fake No Seed")))];
+    let adapters:Vec<Arc<dyn Adapter>>=vec![Arc::new(FakeAdapter::default()),Arc::new(FakeAdapter::new(Some("fake-b"),Some("Fake B"))),Arc::new(FakeAdapter::new(Some("fake-copy"),Some("Fake Copy"))),Arc::new(FakeAdapter::new(Some("fake-prompt-only"),Some("Fake Prompt Only"))),Arc::new(FakeAdapter::new(Some("fake-brief"),Some("Fake Brief"))),Arc::new(FakeAdapter::new(Some("fake-no-seed"),Some("Fake No Seed")))];
     let (workspaces,_)=Workspaces::create(&[root.clone()],project.clone()).await;
     let service=if orchestration{Some(awui_http::orchestration::OrchestrationService::open(chats.clone(),adapters.clone(),&config.state_dir,5097,Arc::new(||(Default::default(),Vec::new())),Arc::new(|_|{})).await.unwrap())}else{None};
     let runner=||awui_core::github::Runner::new("gh","git");
@@ -154,6 +154,27 @@ async fn a_native_handover_blocks_restart_until_the_explicit_reclaim(){
     let(status,restarted)=call(&app.base,"POST",&format!("/api/chats/{id}/restart"),None).await;assert_eq!(status,200,"{restarted}");assert_eq!(restarted["sessionId"],source["sessionId"]);assert_eq!(app.state.chats().live_for("fake",source["sessionId"].as_str().unwrap().trim_start_matches("fake:")).unwrap().chat_id,restarted["chatId"]);
 }
 fn state_handover(app:&App,session:&str){app.state.handovers().set(session,"fake --resume native");}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_side_question_takes_a_picked_harness_model_and_level(){
+    let app=fixture(false).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"base conversation").await;let route=format!("/api/chats/{id}/side");
+    // Another harness gets a portable copy, never a fork, and its own word on read-only.
+    let(status,side)=call(&app.base,"POST",&route,Some(json!({"question":"Second view?","harnessId":"fake-prompt-only","model":"fake/slow","thinkingLevel":"high"}))).await;assert_eq!(status,201,"{side}");
+    assert_eq!(side["snapshot"]["harnessId"],"fake-prompt-only");assert_eq!(side["side"]["contextMode"],"seed");assert_eq!(side["readOnly"],false);
+    let child=side["snapshot"]["chatId"].as_str().unwrap();settle(&app,child).await;
+    let config=app.state.chats().get(child).unwrap().config_json();assert_eq!((&config["model"],&config["thinkingLevel"]),(&json!("fake/slow"),&json!("high")));
+    let(status,reopened)=call(&app.base,"POST",&route,Some(json!({"sideId":side["side"]["id"]}))).await;assert_eq!(status,200,"{reopened}");assert_eq!(reopened["snapshot"]["harnessId"],"fake-prompt-only");
+    // It cannot enforce read-only, so a follow-up asks for it again, once.
+    let before=app.state.chats().get(child).unwrap().items().len();send(&app,child,"and then?").await;settle(&app,child).await;
+    let said=app.state.chats().get(child).unwrap().items()[before..].iter().filter(|item|item["kind"]=="assistant").map(|item|item.to_string()).collect::<String>();
+    assert_eq!(said.matches(awui_harness::handoff::SIDE_READ_ONLY_LINE).count(),1,"{said}");
+    // The parent's own harness still forks, on the picked model.
+    let(status,own)=call(&app.base,"POST",&route,Some(json!({"question":"Cheaper?","harnessId":"fake","model":"fake/slow"}))).await;assert_eq!(status,201,"{own}");assert_eq!(own["side"]["contextMode"],"fork");assert_eq!(own["snapshot"]["config"]["model"],"fake/slow");
+    // A refused pick is an error with nothing recorded, never an answer from another model.
+    let(status,refused)=call(&app.base,"POST",&route,Some(json!({"question":"Gone?","model":"fake/gone"}))).await;assert_eq!(status,422,"{refused}");assert_eq!(refused["code"],"side_config_rejected");
+    for (body,code) in [(json!({"question":"Q","harnessId":"nope"}),"unknown_harness"),(json!({"model":"fake/slow"}),"bad_side_body"),(json!({"question":"Q","model":7}),"invalid_request"),(json!({"question":"q".repeat(2001)}),"invalid_request")]{let(status,answer)=call(&app.base,"POST",&route,Some(body)).await;assert!(status>=400);assert_eq!(answer["code"],code,"{answer}");}
+    let(_,listed)=call(&app.base,"GET",&route,None).await;assert_eq!(listed["sideChats"].as_array().unwrap().len(),2,"{listed}");
+}
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn a_side_question_is_read_only_forked_reopened_and_discarded(){

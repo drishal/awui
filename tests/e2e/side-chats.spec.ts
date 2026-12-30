@@ -169,6 +169,34 @@ test("Ask about this turn makes a row with that turn's scope", async ({ page }) 
   await expect(parentPrompts(page)).toHaveCount(2);
 });
 
+test("a new side chat picks who answers: another harness and model, and says where the text goes", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  // With no side chat to reopen, a bare /btw asks for the question instead of failing.
+  await command(page, "/btw");
+  const dialog = page.getByRole("dialog", { name: "New side chat" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /Fake Echo/ })).toBeVisible();
+  await expect(dialog).not.toContainText("goes to");
+  await dialog.getByRole("button", { name: /Agent for this side chat/ }).click();
+  await page.getByRole("option", { name: /Fake B/ }).click();
+  await expect(dialog).toContainText("This conversation's text goes to Fake B.");
+  await dialog.getByRole("button", { name: /Model/ }).click();
+  await page.getByRole("option", { name: /Fake Slow/ }).first().click();
+  const calls = watchChatRequests(page);
+  await dialog.getByLabel("Side question").fill("a second view?");
+  await dialog.getByLabel("Side question").press("Enter");
+  await expect(sidePane(page).getByRole("heading", { name: "a second view?" })).toBeVisible();
+  await expect(sidePane(page).locator(".badge-harness")).toHaveText("Fake B");
+  const asked = JSON.parse(calls.find((call) => call.path.endsWith("/side"))?.body ?? "{}") as Record<string, unknown>;
+  expect(asked).toMatchObject({ harnessId: "fake-b", model: "fake/slow" });
+  await expect(parentPrompts(page)).toHaveCount(1);
+  // The rail offers another one beside the rows it lists.
+  await openContext(page);
+  await sideSection(page).getByRole("button", { name: "New side chat" }).click();
+  await expect(dialog).toBeVisible();
+});
+
 test("a side approval shows Needs attention in the rail, and the row opens it", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);

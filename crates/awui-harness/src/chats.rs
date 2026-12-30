@@ -750,6 +750,15 @@ impl Chat {
         }
     }
 
+    /// Wait for a chat that is still opening (a copied session opens like a resumed one): until its harness is up it
+    /// refuses a model or level as busy. Returns at `limit` whatever the state.
+    pub async fn opened(&self, limit: std::time::Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while self.status() == Status::Starting && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     pub fn session_id(&self) -> Option<String> {
         self.state
             .lock()
@@ -964,6 +973,8 @@ impl Chat {
         let capabilities = &self.capabilities;
         let status = self.status();
         let running = status == Status::Running;
+        let asked = if matches!(mode, "steer" | "followUp") { self.ask_read_only(text) } else { text.to_string() };
+        let text = asked.as_str();
         match mode {
             "steer" => {
                 if !capabilities.supports_steer {
@@ -2477,13 +2488,22 @@ impl Chat {
         Some(row)
     }
 
+    /// A prompt-only side chat asks for read-only with every prompt (a steer and a queued one alike): its harness has
+    /// no mode to enforce it. Said once, however many ways the prompt came through.
+    fn ask_read_only(&self, text: &str) -> String {
+        let line = crate::handoff::SIDE_READ_ONLY_LINE;
+        if self.side_meta().is_none_or(|side| side.read_only) || text.starts_with(line) || is_slash_command(text.trim()) { return text.to_string(); }
+        format!("{line}\n\n{text}")
+    }
+
     /// The prompt with the earlier notes it should carry: once, then again after a compaction or
     /// a cut took them away. Never for a slash command, for work the server does itself, or
     /// beside another chat that has them already.
     fn with_recall(&self, text: &str) -> String {
+        if self.side_id().is_some() { return self.ask_read_only(text); }
         let Some(recall) = &self.recall else { return text.to_string() };
         if self.state.lock().ok().and_then(|state| state.recalled_in.clone()).is_some() { return text.to_string(); }
-        if self.is_owned() || self.side_id().is_some() || self.has_purpose() { return text.to_string(); }
+        if self.is_owned() || self.has_purpose() { return text.to_string(); }
         let visible = awui_core::envelope::visible_of_envelope(text);
         let words = visible.trim();
         if words.is_empty() || is_slash_command(words) { return text.to_string(); }

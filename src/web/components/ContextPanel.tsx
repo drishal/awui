@@ -9,7 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ChatSnapshot, DelegatedTaskView, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
 import { save, load } from "../storage.js";
 import { motionOff } from "../morph.js";
-import { IconAgents, IconArrowRight, IconChat, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning, IconX } from "../icons.js";
+import { IconAgents, IconArrowRight, IconChat, IconPlus, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning, IconX } from "../icons.js";
 import { chapters, type ChapterMark } from "../chapters.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
 import { buildTurns } from "../turns.js";
@@ -27,6 +27,8 @@ export interface ContextActions {
   onOpenChat: (chatId: string) => void;
   /** Open one side chat of this chat, through the parent-scoped route that keeps it hidden. */
   onSide: (side: SideChatSummary) => void;
+  /** Ask a new side question, picking who answers it. */
+  onNewSide: () => void;
   onCancelTask: (task: DelegatedTaskView) => void;
   onReview: (thread?: ReviewThread) => void;
   onRace: (raceId: string | null) => void;
@@ -84,7 +86,7 @@ function ChapterMarkView({ mark }: { mark: ChapterMark }) {
   );
 }
 
-export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, mode, onClose, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents, part, given, shownJobs }: Props) {
+export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, mode, onClose, onOpenChat, onSide, onNewSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents, part, given, shownJobs }: Props) {
   // Activity changes groups and badges, not whether the surface covers the work beside it.
   const panelRef = useRef<HTMLElement | null>(null);
   // but a person's later fold of it stays put. An explicit saved fold has the same precedence.
@@ -283,6 +285,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
             return <ContextRow key={side.id} icon={<IconChat size={13} />} title={side.title || "Side chat"} meta={side.interrupted ? "Stopped when awui restarted." : side.readOnly ? "Read-only" : "Prompt-only"} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label={`Open ${side.title || "side chat"}`} onClick={() => onSide(side)}><IconArrowRight size={13} /></ContextRowButton>} />;
           })}
         </ContextList>
+        <button type="button" className="context-foot-button" onClick={onNewSide}><IconPlus size={12} />New side chat</button>
       </ContextGroup> : null}
 
       {hasQuestions ? <ContextGroup id="questions" summary={chat.pending[0]?.kind === "confirm"

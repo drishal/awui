@@ -197,6 +197,7 @@ fn fake_capabilities(id: &str) -> Capabilities {
     // Both stand-ins resume from their session file in the reference; Fake B is the one the
     // suite switches to for its missing features, this among them.
     caps.supports_resume_command = id != "fake-b";
+    if id == "fake-prompt-only" { caps.supports_read_only_open = false; }
     if matches!(id,"fake-brief"|"fake-no-seed") { caps.supports_fork = false; caps.supports_handoff = false; }
     if id == "awui" {
         caps.read_only_harness = true;
