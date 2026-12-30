@@ -75,6 +75,7 @@ src/web/styles/` finds a class's rules.
 | A pane beside the chat | `usePane`, `PaneResizer.tsx` | `side-pane.css` |
 | A harness's mark or colour | `HarnessMark.tsx`, `--harness` via `harnessColor()` | `tokens.css` |
 | A save, copy, or confirm answer | `SaveButton.tsx`, `CopyButton.tsx`, `ConfirmButton.tsx`, `HoldButton.tsx` | `controls.css` |
+| A refresh glyph that spins while it asks | `RefreshButton.tsx` (the Git view's and the context figure's) | `controls.css`, `composer.css` |
 | A notice | the toast stack (`toast-stack.ts`) | `toasts.css` |
 | A spinner or progress | `Loader.tsx`, `WorkingRing.tsx` | `loader.css` |
 | A part that may fail to draw or to load (a lazy dialog, a pane, a turn) | `CrashGuard`, or `GuardedSuspense` in place of `Suspense` (`CrashGuard.tsx`): a card in that part's place, the rest of the page untouched | `crash.css` |

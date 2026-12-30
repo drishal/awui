@@ -36,6 +36,10 @@
   min-height: 20px;
   margin-bottom: 10px;
 }
+/* The hero's title has its refresh right after it: what stands beside that head is another column. */
+.usage-head-tight { justify-content: flex-start; }
+.usage-head-tight > .icon-btn { margin-left: -8px; }
+@media (pointer: coarse) { .usage-head-tight > .icon-btn { margin-left: -16px; } }
 .usage-eyebrow {
   color: var(--muted-text);
   font-size: var(--label-size);

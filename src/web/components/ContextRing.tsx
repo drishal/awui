@@ -25,6 +25,7 @@ import { sparkline, SPARK_H, SPARK_W } from "../sparkline.js";
 import { type DraftSize, draftRow, draftSize, draftWarning } from "../token-estimate.js";
 import { buildTurns, type Turn } from "../turns.js";
 import { ContextList, ContextRow } from "./ContextRows.js";
+import { RefreshButton } from "./RefreshButton.js";
 import { Dialog } from "./Dialog.js";
 import { IconChevronRight, Spinner } from "../icons.js";
 import { TimingView } from "./TimingView.js";
@@ -98,6 +99,7 @@ function UsageBody({
   history,
   compacting,
   compacted,
+  onRefresh,
   onShowMore,
 }: {
   context: ContextUsage;
@@ -107,6 +109,8 @@ function UsageBody({
   history: ContextPoint[];
   compacting: boolean;
   compacted: boolean;
+  /** Asks the harness for the figure again (and its models, whose windows it is measured against). */
+  onRefresh: () => Promise<void>;
   /** The compact view's foot: opens the full dialog. */
   onShowMore?: (() => void) | undefined;
 }) {
@@ -138,7 +142,10 @@ function UsageBody({
             </strong>{" "}
             {looked ? looked.label : "of context used"}
           </span>
-          <span className="usage-value">{context.tokens !== null ? `${compact(context.tokens)} / ${compact(context.window)}` : compact(context.window)}</span>
+          <span className="usage-head-end">
+            <span className="usage-value">{context.tokens !== null ? `${compact(context.tokens)} / ${compact(context.window)}` : compact(context.window)}</span>
+            <RefreshButton onRefresh={onRefresh} size={14} label="Refresh context" />
+          </span>
         </div>
         {spark ? (
           <svg className="usage-spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} width={SPARK_W} height={SPARK_H} role="img" aria-label={spark.label} data-testid="context-sparkline">
@@ -261,6 +268,7 @@ function DetailsBody({
   compacting,
   compacted,
   turn,
+  onRefresh,
   workspace,
 }: {
   context: ContextUsage;
@@ -274,6 +282,7 @@ function DetailsBody({
   compacted: boolean;
   /** The latest turn of the chat, for its waterfall; null where there is none (or none with times). */
   turn: Turn | null;
+  onRefresh: () => Promise<void>;
   workspace: string;
 }) {
   const pct = Math.max(0, Math.min(100, context.percent ?? 0));
@@ -317,6 +326,7 @@ function DetailsBody({
                   Compacted ✓
                 </span>
               ) : null}
+              <RefreshButton onRefresh={onRefresh} size={14} label="Refresh context" />
             </div>
             <div className="usage-figure">
               <strong className="usage-big" data-testid="context-headline">
@@ -609,15 +619,15 @@ export function ContextUsageSection(props: UsageSectionProps) {
   );
 }
 
-interface UsageSectionProps { context: ContextUsage; usage: SessionUsage | null; delegated: DelegatedTaskView[]; canCompact: boolean; history: ContextPoint[]; compacting: boolean; timing: { items: ChatItem[]; status: ChatStatus; workspace: string } }
+interface UsageSectionProps { context: ContextUsage; usage: SessionUsage | null; delegated: DelegatedTaskView[]; canCompact: boolean; history: ContextPoint[]; compacting: boolean; timing: { items: ChatItem[]; status: ChatStatus; workspace: string }; onRefresh: () => Promise<void> }
 
 /** The full view without its dialog. */
-function UsageReport({ context, usage, delegated, canCompact, history, compacting, timing }: UsageSectionProps) {
+function UsageReport({ context, usage, delegated, canCompact, history, compacting, timing, onRefresh }: UsageSectionProps) {
   const { items, status, workspace } = timing;
   const turn = useMemo(() => buildTurns(items, status).at(-1) ?? null, [items, status]);
   return (
     <div className="usage-details usage-section-inline">
-      <DetailsBody context={context} usage={usage} delegated={delegated} draft={null} canCompact={canCompact} history={history} compacting={compacting} compacted={false} turn={turn} workspace={workspace} />
+      <DetailsBody context={context} usage={usage} delegated={delegated} draft={null} canCompact={canCompact} history={history} compacting={compacting} compacted={false} turn={turn} onRefresh={onRefresh} workspace={workspace} />
     </div>
   );
 }
@@ -633,6 +643,7 @@ function ContextDetails({
   compacting,
   compacted,
   timing,
+  onRefresh,
   onClose,
   focusTarget,
 }: {
@@ -645,6 +656,7 @@ function ContextDetails({
   compacting: boolean;
   compacted: boolean;
   timing: { items: ChatItem[]; status: ChatStatus; workspace: string } | null;
+  onRefresh: () => Promise<void>;
   onClose: () => void;
   focusTarget?: () => HTMLElement | null;
 }) {
@@ -657,7 +669,7 @@ function ContextDetails({
   }, [items, status]);
   return (
     <Dialog title="Context, usage, and timing" onClose={onClose} focusTarget={focusTarget} className="usage-details">
-      <DetailsBody context={context} usage={usage} delegated={delegated} draft={draft} canCompact={canCompact} history={history} compacting={compacting} compacted={compacted} turn={turn} workspace={timing?.workspace ?? ""} />
+      <DetailsBody context={context} usage={usage} delegated={delegated} draft={draft} canCompact={canCompact} history={history} compacting={compacting} compacted={compacted} turn={turn} onRefresh={onRefresh} workspace={timing?.workspace ?? ""} />
     </Dialog>
   );
 }
@@ -672,6 +684,7 @@ export function ContextRing({
   history,
   compacting,
   timing,
+  onRefresh,
   header = false,
 }: {
   context: ContextUsage | null;
@@ -684,6 +697,7 @@ export function ContextRing({
   compacting: boolean;
   /** The chat's items and status, for the full view's turn timing; null where there is no chat to time. */
   timing: { items: ChatItem[]; status: ChatStatus; workspace: string } | null;
+  onRefresh: () => Promise<void>;
   /** A header invocation keeps its own control mounted for both the fallback and the usage dialog. */
   header?: boolean;
 }) {
@@ -771,7 +785,7 @@ export function ContextRing({
   const pct = context.percent === null ? 0 : Math.max(0, Math.min(100, context.percent));
   const tone = contextTone(pct);
   const detail = context.percent === null ? "Open context and model usage" : `${compacting ? "Compacting context. " : ""}Context used: ${Math.round(pct)}% of ${compact(context.window)}${context.tokens !== null ? ` · ${compact(context.tokens)} tokens used` : ""}`;
-  const peek = { context, usage, draft: size, canCompact, history, compacting, compacted };
+  const peek = { context, usage, draft: size, canCompact, history, compacting, compacted, onRefresh };
   return (
     <div className="context-ring-wrap" ref={wrap}>
       {figure}

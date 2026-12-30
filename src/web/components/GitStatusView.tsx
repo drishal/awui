@@ -10,10 +10,11 @@ import { GROUP_LABEL, branchWords, commitWords, countsLine, groupFiles, OPERATIO
 import { ago } from "../turns.js";
 import { useNow, useSheetClose } from "../hooks.js";
 import { POUR_BACK_MS, usePourStart, useSheetPour } from "../sheet-pour.js";
-import { IconBranch, IconCheck, IconChevronDown, IconChevronRight, IconDirenv, IconRefresh, IconX } from "../icons.js";
+import { IconBranch, IconCheck, IconChevronDown, IconChevronRight, IconDirenv, IconX } from "../icons.js";
 import { Collapse } from "./Collapse.js";
 import { DiffBadge, DiffView } from "./ToolBody.js";
 import { Dot } from "./Dot.js";
+import { RefreshButton } from "./RefreshButton.js";
 
 function Sync({ git }: { git: GitStatus }) {
   if (!git.upstream) return <span className="git-sync is-none">not pushed</span>;
@@ -277,25 +278,6 @@ function GitBody({ chatId, git, onRefresh, now }: { chatId: string; git: GitStat
         {git.more > 0 ? <p className="muted git-more">and {git.more} more files</p> : null}
       </div>
     </>
-  );
-}
-
-function RefreshButton({ onRefresh, size = 15 }: { onRefresh: () => Promise<void>; size?: number }) {
-  const [refreshing, setRefreshing] = useState(false);
-  return (
-    <button
-      type="button"
-      className="icon-btn"
-      aria-label="Refresh"
-      title="Refresh"
-      disabled={refreshing}
-      onClick={() => {
-        setRefreshing(true);
-        void onRefresh().finally(() => setRefreshing(false));
-      }}
-    >
-      <IconRefresh size={size} />
-    </button>
   );
 }
 

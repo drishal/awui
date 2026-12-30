@@ -815,6 +815,8 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
         if let Ok(mut core) = self.core.lock() {
             core.context = Some(json!({ "tokens": used, "window": max, "percent": percent }));
         }
+        // A model switch and a turn's end both send this on their own, after the call they belong to was answered.
+        self.emit(HarnessEvent::ContextChanged);
     }
 
     fn apply_info(&self, info: &Value) {
@@ -1566,6 +1568,7 @@ impl LiveChat for HermesChat {
 
     fn refresh_models(&self) -> bool {
         let id = self.runtime();
+        if let Some(id) = &id && let Ok(usage) = self.request("session.usage", json!({ "session_id": id })) { self.note_context(&usage) }
         self.read_models(id.as_deref(), true).is_ok()
     }
 

@@ -6,7 +6,7 @@ use awui_view::{context_insight, context_swatch::context_swatch, context_tone, s
 use rune::{Align, Color, El, LineCap, Path, Shape, TextStyle, col, el, row, text};
 use serde_json::Value;
 
-use crate::{State, dialog, theme};
+use crate::{State, dialog, icons, theme};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone)]
@@ -188,7 +188,10 @@ fn context_section(data: &ContextData, s: &State, bare: bool) -> El {
         .child(pie(data,t,24.0))
         .child(col().grow(1.0).min_w(0.0).gap(1.0).child(text(format!("{:.0}%",data.percent().round())).font(TextStyle::new(22.0,600.0).lh(28.0)).color(data.ink(t)))
             .child(text("of context used").font(theme::label()).color(t.muted)))
-        .child(text(data.meta()).font(theme::mono_small()).color(t.text_2)));
+        .child(text(data.meta()).font(theme::mono_small()).color(t.text_2))
+        // Its glyph ends where the bar below does: the button's face reaches past the row, as the web's does.
+        .child(crate::ui::icon_button("context-refresh",if s.context_refresh.is_some() {icons::RAYS} else {icons::REFRESH},"Refresh context",t.muted,t)
+            .opacity(if s.context_refresh.is_some() {0.55} else {1.0}).mr(-7.0).on_press(refresh)));
     if data.compacting {
         rows=rows.child(text("Compacting context… The current size stays until the harness reports the new one.").key("compacting-context").font(theme::small()).color(t.warn).wrap());
     }
@@ -219,6 +222,36 @@ fn context_section(data: &ContextData, s: &State, bare: bool) -> El {
         rows=rows.child(text(format!("{} {}",token_estimate::draft_row(draft),warning)).key("draft-row").font(theme::small()).color(if draft.near {t.warn} else {t.muted}).wrap());
     }
     section(t,bare,"window","Context window",rows)
+}
+
+/// The answer to a refresh.
+pub(crate) type RefreshReply = Result<(), String>;
+
+/// Ask the harness for the figure again, and for its models, whose windows it is measured against. The new
+/// reading arrives as the chat's own context event.
+fn refresh(s: &mut State) {
+    if s.context_refresh.is_some() { return; }
+    let Some(session) = &s.session else { return };
+    let (client, chat) = (session.chat_client(), session.chat_id.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.context_refresh = Some(rx);
+    std::thread::spawn(move || { let _ = tx.send(client.refresh_chat_models(&chat).map_err(|error| error.to_string())); });
+}
+
+/// The answer, once it is in: the button rests, and a failure is said. True when something changed.
+pub(crate) fn receive_refresh(s: &mut State) -> bool {
+    let Some(rx) = &s.context_refresh else { return false };
+    let result = match rx.try_recv() {
+        Ok(result) => result,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the request ended early".into()),
+    };
+    s.context_refresh = None;
+    if let Err(error) = result {
+        let now = s.now;
+        s.toasts.push("context-refresh", &format!("Could not refresh the context: {error}"), crate::toasts::Kind::Danger, now);
+    }
+    true
 }
 
 fn usage_sections(data: &ContextData, t: &Theme, bare: bool) -> Vec<El> {
@@ -324,5 +357,16 @@ mod tests {
         assert_eq!(data.share(),None);
         assert!(!context_tone::has_context_figure(Some(&data.context)));
         assert!(data.draft.unwrap().tokens>=500.0);
+    }
+    #[test]
+    fn a_refresh_rests_the_button_when_its_answer_is_in() {
+        let mut s=State::new();
+        assert!(!receive_refresh(&mut s));
+        let (tx,rx)=std::sync::mpsc::channel::<RefreshReply>();
+        s.context_refresh=Some(rx);
+        assert!(!receive_refresh(&mut s)&&s.context_refresh.is_some(),"still asking");
+        tx.send(Err("offline".into())).unwrap();
+        assert!(receive_refresh(&mut s)&&s.context_refresh.is_none());
+        assert!(s.toasts.toasts.iter().any(|toast|format!("{toast:?}").contains("offline")));
     }
 }

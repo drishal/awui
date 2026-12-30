@@ -39,6 +39,7 @@ import type {
   WorkspaceInfo,
 } from "../../shared/protocol.js";
 import { MAX_CONTEXT_HISTORY } from "../../shared/protocol.js";
+import { carryParts } from "../harness/context-reading.js";
 import { promises as fs } from "node:fs";
 import { boundText, categoryOf, editShape, exitCodeOf, extensionMessage, historyToItems, isObj, MAX_TOOL_ARGS_CHARS, NO_RESULT_TEXT, stringifyArgs, toolCategory, toolKindOf, toolPaths, toolSummary } from "../harness/agent-events.js";
 import { argsDiff, resultDiff } from "../harness/tool-diff.js";
@@ -328,6 +329,9 @@ export class EventLog {
   }
 }
 
+/** A run's context is read as its calls end, at most this often: some harnesses count the session to answer. */
+const CONTEXT_LIVE_MS = 3000;
+
 /** What the event fold asks of the Chat around it: its side effects. */
 interface ReducerEffects {
   /** The chat's current status (guards status transitions and notice ambience). */
@@ -335,7 +339,9 @@ interface ReducerEffects {
   /** Move to a new status; the Chat emits the event and wakes settle waiters. */
   setStatus(status: ChatStatus): void;
   /** Re-read a derived view from the harness (best-effort). */
-  refreshContext(): void;
+  refreshContext(settled?: boolean): void;
+  /** The same in the middle of a run, a few seconds apart at most. */
+  contextSoon(): void;
   refreshUsage(): void;
   refreshTodos(): void;
   /** A whole list the harness stated itself (an ACP agent's plan): show it now, not at the next refresh. */
@@ -629,6 +635,7 @@ class EventReducer {
       }
       case "tool_end": {
         this.timing.markHandoff();
+        this.fx.contextSoon();
         const id = `t:${event.toolCallId}`;
         this.dirtyTools.delete(id);
         const item = this.get(id);
@@ -733,7 +740,7 @@ class EventReducer {
         this.closeRunningTools();
         this.ranBeforeCompact = false;
         if (this.fx.status() !== "error") this.fx.setStatus("idle");
-        this.fx.refreshContext();
+        this.fx.refreshContext(true);
         this.fx.refreshUsage();
         this.fx.refreshTodos();
         break;
@@ -749,7 +756,7 @@ class EventReducer {
           this.ranBeforeCompact = false;
           // The summary may have dropped the notes: the next prompt brings them again.
           this.recalledIn = null;
-          this.fx.refreshContext();
+          this.fx.refreshContext(true);
         }
         break;
       case "queue":
@@ -761,9 +768,16 @@ class EventReducer {
       case "notice":
         this.notice(event.level, event.text, event.ambient, { ...(event.title ? { title: event.title } : {}), ...(event.detail ? { detail: event.detail } : {}), ...(event.detailFormat ? { detailFormat: event.detailFormat } : {}), ...(event.action ? { action: event.action } : {}), ...(event.wakes ? { wakes: true } : {}) });
         break;
-      case "config":
+      case "config": {
+        const model = this.config.model;
         this.config = { ...this.config, ...event.config };
         this.emit({ type: "config", config: this.config });
+        // Another model is another window (a switch the harness made itself, or a pick it confirmed late).
+        if (this.config.model !== model) this.fx.refreshContext();
+        break;
+      }
+      case "context_changed":
+        this.fx.refreshContext();
         break;
       case "title": {
         const title = this.titleOf(event.title);
@@ -1215,6 +1229,10 @@ export class Chat implements CheckpointHost {
   private readonly reducer: EventReducer;
   private context: ContextUsage | null = null;
   private contextHistory: ContextPoint[] = [];
+  /** When a run last had its context read, and a count of the asks, so a slow answer never replaces a newer one. */
+  private contextLiveAt = 0;
+  private contextAsked = 0;
+  private contextShown = 0;
   /** The viewer count last announced to clients, and the timer that will announce a newer one. */
   private viewers = 0;
   private viewersTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1264,7 +1282,12 @@ export class Chat implements CheckpointHost {
     this.reducer = new EventReducer(this.log, this.timing, adapter.id, config, live.nativeId ?? live.transcriptNativeId ?? null, {
       status: () => this.status,
       setStatus: (status) => this.setStatus(status),
-      refreshContext: () => void this.refreshContext(),
+      refreshContext: (settled) => void this.refreshContext(settled),
+      contextSoon: () => {
+        if (Date.now() - this.contextLiveAt < CONTEXT_LIVE_MS) return;
+        this.contextLiveAt = Date.now();
+        void this.refreshContext();
+      },
       refreshUsage: () => void this.refreshUsage(),
       refreshTodos: () => void this.refreshTodos(),
       applyTodos: (todos) => this.applyTodos(todos),
@@ -1969,17 +1992,24 @@ export class Chat implements CheckpointHost {
     return null;
   }
 
-  private async refreshContext(): Promise<void> {
+  /** Ask the harness how full the context is and tell the viewers. `settled`: a turn or a compaction just ended. A reading in the middle of a run, or one of another window over the same tokens, moves the figure and is no point of the per-turn history. */
+  private async refreshContext(settled = false): Promise<void> {
     const live = this.binding;
     if (!live) return;
     const generation = this.generation;
+    const running = !settled && this.status === "running";
+    const asked = ++this.contextAsked;
     try {
-      const context = await live.getContextUsage();
-      if (generation !== this.generation || this.status === "disposed") return;
-      if (JSON.stringify(context) === JSON.stringify(this.context)) return;
+      const context = carryParts(this.context, await live.getContextUsage(running));
+      if (generation !== this.generation || this.status === "disposed" || asked < this.contextShown) return;
+      this.contextShown = asked;
+      const last = this.contextHistory.at(-1);
+      const figure = context?.tokens ?? context?.percent ?? null;
+      const point = !running && figure !== null && (!last || figure !== (context?.tokens === null ? last.percent : last.tokens));
+      if (!point && JSON.stringify(context) === JSON.stringify(this.context)) return;
       this.context = context;
-      this.noteContext(context);
-      this.reducer.emit({ type: "context", context });
+      if (point) this.noteContext(context);
+      this.reducer.emit({ type: "context", context, ...(point ? {} : { interim: true as const }) });
     } catch {
       // usage is best-effort
     }
@@ -2406,6 +2436,7 @@ export class Chat implements CheckpointHost {
       throw new ChatError(422, "config_rejected", errorMessage(error));
     }
     this.reducer.replaceConfig(await live.getConfig());
+    if (patch.model !== undefined) await this.refreshContext();
   }
 
   /** The harness's "/" commands; an empty list when it cannot say (the menu then offers the app's own). */
@@ -2419,11 +2450,13 @@ export class Chat implements CheckpointHost {
     return (list ?? (live ? [] : this.commandsCache) ?? []).filter((c) => c.name !== REWIND_COMMAND);
   }
 
+  /** Read the harness's models again, and with them how full the context is: a model's window is part of what the harness says of it. */
   async refreshModels(): Promise<void> {
     this.assertOpen();
     await this.withLiveCommand(async (live) => {
       await live.refreshModels();
       this.reducer.replaceConfig(await live.getConfig());
+      await this.refreshContext();
     });
   }
 

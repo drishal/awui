@@ -34,6 +34,7 @@ import {
 import { embeddedVersion } from "../embedded.js";
 import { isObj, type Obj } from "./agent-events.js";
 import { PendingRequests, StderrTail, terminateChild } from "./child-process.js";
+import { ContextReading } from "./context-reading.js";
 import {
   findRolloutFile,
   itemsToChatItems,
@@ -45,6 +46,7 @@ import {
 } from "./codex-transcript.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import { endedJob, jobEndEvents } from "./jobs.js";
+import { readJson } from "../state-file.js";
 import { SUGGEST_INSTRUCTION } from "../suggestion.js";
 import { codexExecShape, codexExecSource } from "./codex-exec.js";
 import { seedTranscript, toolRecordText, type HandoffSeed } from "./handoff.js";
@@ -175,6 +177,14 @@ function toolsMcpConfig(toolEnv: NodeJS.ProcessEnv | undefined): string[] {
     args.push("-c", `${base}.url=${JSON.stringify(`${toolEnv.AWUI_ORCH_URL}/mcp`)}`, "-c", `${base}.bearer_token_env_var="AWUI_ORCH_TOKEN"`);
   }
   return args;
+}
+
+/** A model's window as Codex counts it, from the catalog its CLI keeps on disk; null where it does not say. */
+async function catalogWindow(home: string, model: string): Promise<number | null> {
+  const catalog = await readJson(path.join(home, "models_cache.json")).catch(() => null);
+  const entry = isObj(catalog) && Array.isArray(catalog.models) ? catalog.models.find((m) => isObj(m) && m.slug === model) : null;
+  const window = isObj(entry) ? num(entry.context_window) : 0;
+  return window > 0 ? Math.floor((window * (num(entry.effective_context_window_percent) || 100)) / 100) : null;
 }
 
 /** The prompt's text and pictures as Codex's user input; an image travels as a data URL. */
@@ -393,7 +403,7 @@ class CodexLiveChat implements LiveChat {
   private configNotices = new Set<string>();
   private compactWaiter: (() => void) | null = null;
   private usage = { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0 };
-  private context: { tokens: number; window: number } | null = null;
+  private readonly reading = new ContextReading();
 
   constructor(
     private readonly adapter: CodexAdapter,
@@ -871,7 +881,9 @@ class CodexLiveChat implements LiveChat {
     this.usage.output = num(total.outputTokens);
     const window = num(usage.modelContextWindow);
     const tokens = num(last.totalTokens) || num(last.inputTokens);
-    if (window > 0 && tokens > 0) this.context = { tokens, window };
+    if (window <= 0 || tokens <= 0) return;
+    this.reading.report(tokens, window, this.model);
+    this.emit({ type: "context_changed" });
   }
 
   // ---- the CLI's requests -------------------------------------------------------
@@ -1081,9 +1093,8 @@ class CodexLiveChat implements LiveChat {
   }
 
   async getContextUsage(): Promise<ContextUsage | null> {
-    if (!this.context) return null;
-    const { tokens, window } = this.context;
-    return { tokens, window, percent: window > 0 ? (tokens / window) * 100 : null };
+    this.reading.on(this.model);
+    return this.reading.usage();
   }
 
   async getUsage(): Promise<HarnessUsage | null> {
@@ -1180,6 +1191,8 @@ class CodexLiveChat implements LiveChat {
       this.emit({ type: "config", config: { permissionMode: this.permissionMode, permissionModes: PERMISSION_MODES } });
     }
     if (patch.model !== undefined) {
+      // Codex says a window only with a turn's usage: until the next one, the new model's comes from Codex's own catalog.
+      this.reading.on(patch.model, await catalogWindow(await this.adapter.resolveAgentDir(), patch.model));
       this.model = patch.model;
       this.emit({ type: "config", config: { model: patch.model } });
       await rpc.request("thread/settings/update", { threadId: this.threadId, model: patch.model }).catch(() => undefined);

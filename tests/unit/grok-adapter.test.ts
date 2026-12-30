@@ -214,6 +214,10 @@ describe("the grok adapter (scripted CLI)", () => {
     await chat.send("context please", "normal");
     await until(() => chat.status === "idle" && answered(chat, "grok says context please"));
     expect(await live.getContextUsage()).toEqual({ tokens: 2200, window: 500000, percent: 0 });
+    await chat.setConfig({ model: "grok-4.5" });
+    expect(chat.snapshot().context).toEqual({ tokens: 2200, window: 128000, percent: 2 });
+    await chat.setConfig({ model: "grok-4.7" });
+    expect(chat.snapshot().context).toMatchObject({ window: 500000 });
   });
 
   it("shows a spawn_subagent on the delegation card, and opens that child's transcript", async () => {

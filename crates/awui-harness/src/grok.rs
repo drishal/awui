@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use awui_core::user_config::{EnvMap, LaunchSetting};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc::{UnboundedReceiver, UnboundedSender}};
+use crate::context_reading::ContextReading;
 use crate::grok_host;
 use crate::grok_transcript::{self, GrokFold, GrokSubagentBook, UsageFold};
 use crate::jsonrpc::{Client, In};
@@ -37,9 +38,6 @@ const NOT_INSTALLED: &str = "The grok CLI is not installed. Install Grok Build, 
 fn realpath(path: &Path) -> PathBuf { awui_core::platform::real_path(path).unwrap_or_else(|_| path.to_path_buf()) }
 fn now() -> i64 { crate::chats::now_ms() }
 fn one_line(text: &str, max: usize) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect() }
-fn number(value: f64) -> Value {
-    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= u64::MAX as f64 { json!(value as u64) } else { json!(value) }
-}
 fn init_params() -> Value { json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"awui","version":"dev"}}) }
 /// One initialize-only child, from a thread that may be a Tokio worker: the RPC wait owns its own
 /// runtime, and the child never opens a session.
@@ -418,13 +416,17 @@ struct GrokState {
     tools: Mutex<HashMap<String, (String, Value)>>, kinds: Mutex<HashMap<String, String>>, open_tools: Mutex<BTreeSet<String>>,
     subagents: Mutex<GrokSubagentBook>, permissions: Mutex<HashMap<String, Permission>>, seen_wire: Mutex<BTreeSet<String>>,
     options: Mutex<HashMap<String, ConfigOption>>, models: Mutex<ModelTable>, model: Mutex<Option<String>>, level: Mutex<Option<String>>, config: Mutex<Value>,
-    todos: Mutex<Vec<TodoItem>>, usage: Mutex<HarnessUsage>, unpriced: AtomicBool, last_turn: Mutex<Option<UsageFold>>, context: Mutex<Option<(f64, f64)>>,
+    todos: Mutex<Vec<TodoItem>>, usage: Mutex<HarnessUsage>, unpriced: AtomicBool, last_turn: Mutex<Option<UsageFold>>, reading: Mutex<ContextReading>,
 }
 impl GrokState {
     fn send(&self, event: HarnessEvent) { let _ = self.events.send(event); }
     fn config(&self) -> Value { self.config.lock().map(|value| value.clone()).unwrap_or(Value::Null) }
     fn levels(&self, model: Option<&str>) -> Vec<String> { self.models.lock().map(|table| table.levels(model)).unwrap_or_default() }
     fn emit_config(&self) { let config = self.config(); self.send(HarnessEvent::Config { config }); }
+    /// The window the model list states for this very model.
+    fn own_window(&self, model: Option<&str>) -> Option<f64> {
+        model.and_then(|model| self.models.lock().unwrap().windows.get(model).copied()).map(|window| window as f64)
+    }
     fn set_config_value(&self) {
         let model = self.model.lock().unwrap().clone();
         let level = self.level.lock().unwrap().clone();
@@ -553,7 +555,11 @@ impl GrokState {
                 // never arrive. `complete_turn` is idempotent.
                 if turn_ended { self.complete_turn(); }
             }
-            GrokFold::Context { used, size } => { *self.context.lock().unwrap() = Some((used, size)); }
+            GrokFold::Context { used, size } => {
+                let model = self.model.lock().unwrap().clone();
+                self.reading.lock().unwrap().report(used, size, model.as_deref());
+                self.send(HarnessEvent::ContextChanged);
+            }
             GrokFold::Notice { text, .. } => { self.send(HarnessEvent::Notice { level: NoticeLevel::Info, text }); }
             GrokFold::Todos { todos, .. } => {
                 *self.todos.lock().unwrap() = todos;
@@ -604,9 +610,16 @@ impl LiveChat for GrokChat {
     fn config(&self) -> Option<Value> { Some(self.state.config()) }
     fn models(&self) -> Option<Value> { self.state.config().get("models").cloned() }
     fn context(&self) -> Option<Value> {
-        let reported = *self.state.context.lock().unwrap();
-        if let Some((tokens, window)) = reported.or_else(|| grok_host::context(&self.state.store.root, &self.native_id())) { return (window > 0.0).then(|| json!({"tokens":number(tokens),"window":number(window),"percent":(tokens * 100.0 / window).round() as i64})) }
         let model = self.state.model.lock().unwrap().clone();
+        let own = self.state.own_window(model.as_deref());
+        let heard = self.state.reading.lock().unwrap().heard();
+        let stored = if heard { None } else { grok_host::context(&self.state.store.root, &self.native_id()).filter(|(_, window)| *window > 0.0) };
+        {
+            let mut reading = self.state.reading.lock().unwrap();
+            if let Some((tokens, window)) = stored { reading.stored(tokens, window, model.as_deref()); }
+            reading.on(model.as_deref(), own);
+            if let Some(usage) = reading.whole() { return Some(usage) }
+        }
         let window = self.state.models.lock().unwrap().window(model.as_deref())?;
         if window == 0 { return None }
         let tokens = self.state.last_turn.lock().unwrap().as_ref().map(|turn| grok_transcript::context_tokens(turn.step));
@@ -722,6 +735,8 @@ impl LiveChat for GrokChat {
         // Applied before returning, as the reference awaits its answers: a create's own snapshot and an
         // immediate read must show the model and level the person picked.
         if let Some(model) = patch.get("model").and_then(Value::as_str) {
+            self.context(); // a resumed chat's figure is read under the model it ran on
+            self.state.reading.lock().unwrap().on(Some(model), self.state.own_window(Some(model)));
             if let Err(error) = crate::jsonrpc::block_on(set_option_call(&self.state, &client, &session, "model", model)) {
                 self.state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error });
                 return false;
@@ -879,13 +894,13 @@ impl Adapter for GrokAdapter {
             subagents:Mutex::new(GrokSubagentBook::default()), permissions:Mutex::new(HashMap::new()), seen_wire:Mutex::new(BTreeSet::new()),
             options:Mutex::new(HashMap::new()), models:Mutex::new(ModelTable::default()), model:Mutex::new(None), level:Mutex::new(None),
             config:Mutex::new(json!({"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]})), todos:Mutex::new(Vec::new()),
-            usage:Mutex::new(HarnessUsage { cost:Some(0.0), ..HarnessUsage::default() }), unpriced:AtomicBool::new(false), last_turn:Mutex::new(None), context:Mutex::new(None),
+            usage:Mutex::new(HarnessUsage { cost:Some(0.0), ..HarnessUsage::default() }), unpriced:AtomicBool::new(false), last_turn:Mutex::new(None), reading:Mutex::default(),
         });
         if let Some(seed) = seed {
             if let Some(usage) = seed.usage { state.unpriced.store(usage.cost.is_none(), Ordering::SeqCst); *state.usage.lock().unwrap() = usage.clone(); }
             *state.last_turn.lock().unwrap() = seed.last;
             *state.todos.lock().unwrap() = seed.todos;
-            *state.context.lock().unwrap() = seed.context;
+            if let Some((used, size)) = seed.context { state.reading.lock().unwrap().report(used, size, None); }
             *state.subagents.lock().unwrap() = seed.subagents;
         }
         let folding = state.clone();
@@ -1625,6 +1640,8 @@ mod live {
         // Seeded straight from the file, not from the load's replay (which is ignored).
         assert_eq!(live.todos().iter().map(|todo| (todo.text.as_str(), todo.status.as_str())).collect::<Vec<_>>(), [("read the file", "completed"), ("edit it", "in_progress")]);
         assert_eq!(live.context(), Some(json!({"tokens":2200,"window":500000,"percent":0})));
+        assert!(live.set_config(&json!({"model":"grok-4.5"})));
+        assert_eq!(live.context(), Some(json!({"tokens":2200,"window":128000,"percent":2})));
         live.dispose();
     }
 

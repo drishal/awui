@@ -930,7 +930,7 @@ impl LiveChat for OpenCodeChat {
                 .get("limit")?.get("context")?.as_u64()
         }).unwrap_or(0);
         let tokens = self.shared.tokens.lock().ok().map(|tokens| *tokens).unwrap_or(0);
-        if window==0 { None } else if tokens==0 { Some(json!({"tokens":null,"window":window,"percent":null})) } else { Some(json!({"tokens":tokens,"window":window,"percent":tokens as f64/window as f64*100.0})) }
+        if window==0 { Some(Value::Null) } else if tokens==0 { Some(json!({"tokens":null,"window":window,"percent":null})) } else { Some(json!({"tokens":tokens,"window":window,"percent":tokens as f64/window as f64*100.0})) }
     }
     fn usage(&self)->Option<Value> { self.shared.usage.lock().ok().map(|usage|usage.to_json()) }
 }
@@ -988,7 +988,9 @@ fn settle_catalog(state:&Arc<ChatState>) {
             if *known==catalog { return; }
             *known=catalog;
         }
-        publish_config_from(state);
+        publish_config_from(Arc::clone(&state));
+        // The windows came with the list: a figure read before it had none to stand over.
+        let _=state.events.send(HarnessEvent::ContextChanged);
     });
 }
 
@@ -1264,6 +1266,7 @@ fn start_events(shared:Arc<ChatState>) {
                     let mut call=crate::types::HarnessUsage::default();
                     take_usage(&mut call,&data);
                     if let Ok(mut tokens)=shared.tokens.lock() {*tokens=call.input+call.cached_input+call.cache_write+call.output;}
+                    let _=shared.events.send(HarnessEvent::ContextChanged);
                     if let Ok(mut usage)=shared.usage.lock() {usage.steps+=1;}
                 }
                 if kind=="session.tool.input.started" {

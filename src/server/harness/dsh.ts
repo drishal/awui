@@ -39,6 +39,7 @@ import {
 import { AcpClient, killAcpChildren, liveAcpChildren } from "./acp-client.js";
 import { terminateChild } from "./child-process.js";
 import { boundText, isObj, type Obj } from "./agent-events.js";
+import { ContextReading, wholePercent } from "./context-reading.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import {
   dshJobEnd,
@@ -399,7 +400,7 @@ class DshLiveChat implements LiveChat {
   private options = new Map<string, ConfigOption>();
   /** A build that does not say `promptCapabilities.image === true` cannot take one. */
   private imageCapable = false;
-  private contextUsage: { used: number; size: number } | null = null;
+  private readonly reading = new ContextReading();
   private turnOpen = false;
   /** Ends a turn DSH started itself, which has no prompt request to answer for it. */
   private ownTurnDone: (() => void) | null = null;
@@ -597,7 +598,8 @@ class DshLiveChat implements LiveChat {
         this.finishTool(update, fold.output, fold.isError);
         return;
       case "usage":
-        this.contextUsage = { used: fold.used, size: fold.size };
+        this.reading.report(fold.used, fold.size, this.model);
+        this.emit({ type: "context_changed" });
         return;
       case "config":
         if (Array.isArray(fold.options)) {
@@ -778,14 +780,12 @@ class DshLiveChat implements LiveChat {
   }
 
   async getContextUsage(): Promise<ContextUsage | null> {
-    if (this.contextUsage && this.contextUsage.size > 0) {
-      const { used, size } = this.contextUsage;
-      return { tokens: used, window: size, percent: Math.round((100 * used) / size) };
+    if (!this.reading.heard && this.sessionId) {
+      const usage = await this.adapter.usageFor(this.cwd, this.sessionId);
+      if (usage && usage.lastTokens !== null && usage.contextWindow) this.reading.stored(usage.lastTokens, usage.contextWindow, this.model);
     }
-    if (!this.sessionId) return null;
-    const usage = await this.adapter.usageFor(this.cwd, this.sessionId);
-    if (!usage || usage.lastTokens === null || usage.contextWindow === null || usage.contextWindow <= 0) return null;
-    return { tokens: usage.lastTokens, window: usage.contextWindow, percent: Math.round((100 * usage.lastTokens) / usage.contextWindow) };
+    this.reading.on(this.model);
+    return wholePercent(this.reading.usage());
   }
 
   async getUsage(): Promise<HarnessUsage | null> {
@@ -885,6 +885,8 @@ class DshLiveChat implements LiveChat {
     if (patch.model !== undefined) {
       const value = this.modelValues.get(patch.model) ?? ([...this.modelValues.values()].includes(patch.model) ? patch.model : undefined);
       if (value === undefined) throw new Error(`${patch.model} is not a model this DeepSeek Harness session lists`);
+      await this.getContextUsage(); // a resumed chat's figure is read under the model it ran on
+      this.reading.on(patch.model);
       await this.setOption(rpc, "model", value);
     }
     if (patch.thinkingLevel !== undefined) {

@@ -115,6 +115,34 @@ test("the context panel draws how the context grew, with a name a screen reader 
   await expect(panel.getByRole("img", { name: /^Context per turn: \d+% … \d+%/ })).toBeVisible();
 });
 
+test("the context follows a model switch at once, and its refresh button asks the harness again", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "hello");
+  const ring = page.getByTestId("context-ring");
+  const panel = page.getByRole("dialog", { name: "Context and usage" });
+  await ring.click();
+  await expect(panel.locator(".usage-value").first()).toHaveText(/ \/ 100k$/i);
+  await page.keyboard.press("Escape");
+  await page.getByTestId("model-picker").click();
+  await page.getByRole("option", { name: /Fake Slow/ }).click();
+  await expect(page.getByTestId("model-picker")).toHaveAccessibleName("Model: Fake Slow");
+  // Half the window over the same tokens, before anything is sent to the new model.
+  await page.keyboard.press("Escape");
+  await ring.click();
+  await expect(panel.locator(".usage-value").first()).toHaveText(/ \/ 50k$/i);
+  // The button reads it again: one request, busy until it is answered, and the panel stays open.
+  const asked = page.waitForRequest((request) => request.url().endsWith("/models/refresh") && request.method() === "POST");
+  const refresh = panel.getByRole("button", { name: "Refresh context" });
+  await refresh.click();
+  await asked;
+  await expect(refresh).toBeEnabled();
+  await expect(panel.locator(".usage-value").first()).toHaveText(/ \/ 50k$/i);
+  // The full view has the same button.
+  await panel.getByTestId("usage-more").click();
+  await expect(page.getByRole("dialog", { name: "Context, usage, and timing" }).getByRole("button", { name: "Refresh context" })).toBeVisible();
+});
+
 test("'Show more' opens the chip's full view: the sections wide, the space left, and the turn's own timing", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

@@ -344,6 +344,22 @@ harness's own file where the live report comes only with the next turn.
 | OpenCode | the last finished step's tokens over the model's context window | no step has finished, or the catalog has no window |
 | awui (read-only Pi) | Pi's, through the same adapter | as Pi |
 
+**The figure follows the run and the model.** The chat asks again at most every
+three seconds while a run works, once more when it settles, and right after a
+model switch. Three things make that true for a harness:
+
+- `getContextUsage(quick)`: `quick` is a question asked mid-run. Answer the total
+  and leave out the parts when they cost a read of the whole session.
+- The window belongs to the model in force, not to the last turn. When a harness
+  states its window only with a turn's answer, keep the tokens and take the
+  window from the catalogue as the model changes (`ContextReading` in
+  `context-reading.ts`, `context_reading.rs` in Rust). A model whose window the
+  catalogue does not name answers `null` until its first turn.
+- `context_changed`: emit it when a newer figure arrives on its own.
+
+A figure read mid-run, or a new window over the same tokens, is marked `interim`:
+it moves the ring and adds no point to the per-turn line.
+
 Two figures arrive *after* the event that settles a run — Hermes's turn usage
 rides `message.complete`, which the gateway sends before its `session.info` — so
 an adapter remembers the gauge from any payload that names it rather than

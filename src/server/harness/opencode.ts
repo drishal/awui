@@ -472,6 +472,7 @@ class OpenCodeChat implements LiveChat {
         const cache = isObj(t.cache) ? t.cache : {};
         const usage: StepUsage = { input: num(t.input), output: num(t.output) + num(t.reasoning), cacheRead: num(cache.read), cacheWrite: num(cache.write) };
         this.lastTokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
+        this.emit({ type: "context_changed" });
         this.usage.steps += 1;
         this.endStep(usage);
         return;

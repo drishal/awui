@@ -1029,6 +1029,8 @@ struct State {
     model_prefs: std::collections::BTreeMap<String, awui_view::model_prefs::ModelPrefs>,
     prefs_rx: Option<std::sync::mpsc::Receiver<Result<std::collections::BTreeMap<String, awui_view::model_prefs::ModelPrefs>, String>>>,
     refresh_rx: Option<std::sync::mpsc::Receiver<picker_ui::RefreshReply>>,
+    /// The context report's own refresh, while its answer is awaited.
+    context_refresh: Option<std::sync::mpsc::Receiver<context_details::RefreshReply>>,
 }
 
 /// The kit for a scheme: the palette from its three seeds, and awui's type ramp over the kit's own
@@ -1357,6 +1359,7 @@ impl State {
             model_prefs: Default::default(),
             prefs_rx: None,
             refresh_rx: None,
+            context_refresh: None,
         }
     }
 }
@@ -3997,6 +4000,8 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         for reply in replies { changed |= picker_ui::receive_refresh(s, reply); }
         if s.picker.as_ref().is_some_and(|p| p.refreshing) { tx.wake_after(Duration::from_millis(16)); } else { s.refresh_rx = None; }
     }
+    changed |= context_details::receive_refresh(s);
+    if s.context_refresh.is_some() { tx.wake_after(Duration::from_millis(16)); }
     changed |= session_nav::poll(s, t, tx);
     let dt = (t - s.now).max(0.0).min(0.25);
     s.now = t;

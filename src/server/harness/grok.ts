@@ -28,6 +28,7 @@ import {
 import { embeddedVersion } from "../embedded.js";
 import { AcpClient, killAcpChildren, liveAcpChildren } from "./acp-client.js";
 import { boundText, isObj, type Obj } from "./agent-events.js";
+import { ContextReading, wholePercent } from "./context-reading.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import { hostContext, hostFirstPrompt, hostFolds, hostOwnsChild, hostRoot, readHostMeta, type HostMeta } from "./grok-host.js";
 import { jobEndEvents } from "./jobs.js";
@@ -237,7 +238,7 @@ class GrokLiveChat implements LiveChat {
   private incomplete = { value: false };
   private lastTurn: UsageFold | null = null;
   /** ACP `usage_update`, when the CLI sends one: it names the window itself. */
-  private contextUsage: { used: number; size: number } | null = null;
+  private readonly reading = new ContextReading();
   /** The finished turn's tokens, for the empty assistant_end that closes it. */
   private turnStep: StepUsage | null = null;
   private turnOpen = false;
@@ -444,7 +445,8 @@ class GrokLiveChat implements LiveChat {
         if (fold.turnEnded) this.completeTurn();
         return;
       case "context":
-        this.contextUsage = { used: fold.used, size: fold.size };
+        this.reading.report(fold.used, fold.size, this.model);
+        this.emit({ type: "context_changed" });
         return;
       case "notice":
         this.emit({ type: "notice", level: "info", text: fold.text });
@@ -523,11 +525,11 @@ class GrokLiveChat implements LiveChat {
   async getContextUsage(): Promise<ContextUsage | null> {
     // The CLI's own occupancy wins: its `size` is the window in force, which a
     // model with two windows (256k and 500k) would otherwise leave us guessing.
-    const reported = this.contextUsage ?? (this.sessionId ? hostContext(this.adapter.agentDir(), this.sessionId) : null);
-    if (reported && reported.size > 0) {
-      return { tokens: reported.used, window: reported.size, percent: Math.round((100 * reported.used) / reported.size) };
-    }
     const own = this.model === null ? undefined : this.windows.get(this.model);
+    const stored = this.sessionId && !this.reading.heard ? hostContext(this.adapter.agentDir(), this.sessionId) : null;
+    if (stored && stored.size > 0) this.reading.stored(stored.used, stored.size, this.model);
+    this.reading.on(this.model, own);
+    if (this.reading.reported) return wholePercent(this.reading.usage());
     const window = own ?? (this.windowsList.length > 0 ? Math.max(...this.windowsList) : null);
     if (window === null || window <= 0) return null;
     const turn = this.lastTurn;
@@ -625,7 +627,11 @@ class GrokLiveChat implements LiveChat {
     if (patch.thinkingLevel !== undefined && !this.levelsFor(nextModel).includes(patch.thinkingLevel)) {
       throw new Error(`${patch.thinkingLevel} is not a reasoning level of ${nextModel ?? "this model"}`);
     }
-    if (patch.model !== undefined) await this.setOption(rpc, "model", patch.model);
+    if (patch.model !== undefined) {
+      await this.getContextUsage(); // a resumed chat's figure is read under the model it ran on
+      this.reading.on(patch.model, this.windows.get(patch.model));
+      await this.setOption(rpc, "model", patch.model);
+    }
     if (patch.thinkingLevel !== undefined) await this.setOption(rpc, "reasoning_effort", patch.thinkingLevel);
   }
 

@@ -1648,7 +1648,8 @@ export type ChatEvent =
   | { type: "request_resolved"; requestId: string; outcome: string; denialReason?: string }
   | { type: "extension_status"; key: string; text: string | null }
   | { type: "suggestion"; text: string | null }
-  | { type: "context"; context: ContextUsage | null }
+  /** `interim`: read while a run goes on, so it moves the figure and adds no point to `contextHistory` (one per turn). */
+  | { type: "context"; context: ContextUsage | null; interim?: true }
   | { type: "viewers"; viewers: number }
   | { type: "usage"; usage: SessionUsage | null }
   | { type: "todos"; todos: TodoItem[] }

@@ -887,6 +887,8 @@ class HermesLiveChat implements LiveChat {
     const max = num(usage.context_max);
     if (used === null || max === null || max <= 0) return;
     this.context = { tokens: used, window: max, percent: num(usage.context_percent) ?? Math.min(100, (used / max) * 100) };
+    // A model switch and a turn's end both send this on their own, after the call they belong to was answered.
+    this.emit({ type: "context_changed" });
   }
 
   private applyInfo(info: Obj): void {
@@ -1613,6 +1615,7 @@ class HermesLiveChat implements LiveChat {
 
   async refreshModels(): Promise<void> {
     this.models = await this.adapter.listModels(this.cwd, true, (params) => this.live.request<Obj>("model.options", params));
+    this.noteContext(await this.live.request<Obj>("session.usage", { session_id: this.requireSession() }).catch(() => null));
   }
 
   async rename(name: string): Promise<void> {

@@ -649,8 +649,14 @@ pub trait LiveChat: Send + Sync {
     fn stop(&self);
     /// How full the context window is, when the harness can say: what the ring draws and what the
     /// sparkline remembers. Read after a run, as the reference does.
+    /// `None` when it cannot say just now (the last reading stays), JSON null when the window is unknown.
     fn context(&self) -> Option<serde_json::Value> {
         None
+    }
+    /// The same in the middle of a run, every few seconds: a harness that counts the whole session to
+    /// answer leaves its parts out here.
+    fn context_quick(&self) -> Option<serde_json::Value> {
+        self.context()
     }
     /// The session's own usage reading, when the harness states one (the reference's
     /// `getUsage`): the chat prefers it over adding up this run's `usage` frames.

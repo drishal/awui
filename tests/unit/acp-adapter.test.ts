@@ -226,6 +226,9 @@ describe("the ACP adapter (scripted agent)", () => {
     expect(notices[0]?.kind === "notice" ? notices[0].text : "").toContain("auto_approved");
     expect(chat.snapshot().title).toBe("A named session");
     expect(await live.getContextUsage()).toEqual({ tokens: 12000, window: 200000, percent: 6 });
+    // Nothing says the other model's window until it answers: the old one is not shown for it.
+    await chat.setConfig({ model: "acp-lite" });
+    expect(chat.snapshot().context).toBeNull();
     expect(await live.listCommands()).toEqual([{ name: "review", source: "agent", description: "Review the diff", hint: "[path]" }]);
     // ACP states occupancy, not a per-turn token split: no usage figure is invented.
     expect(await live.getUsage()).toBeNull();

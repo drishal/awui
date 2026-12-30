@@ -304,13 +304,13 @@ function contextCategories(messages: unknown[]): ContextCategory[] {
  * compaction — it has no post-compaction response to measure yet — so the figure
  * stays unknown there rather than standing our own character count in for it.
  */
-export function contextFromStats(stats: Obj | null, messages: unknown[]): ContextUsage | null {
+export function contextFromStats(stats: Obj | null, messages: unknown[] | null): ContextUsage | null {
   const usage = stats && isObj(stats.contextUsage) ? stats.contextUsage : null;
   if (!usage) return null;
   const window = typeof usage.contextWindow === "number" ? usage.contextWindow : 0;
   const tokens = typeof usage.tokens === "number" && usage.tokens > 0 ? usage.tokens : null;
   const percent = typeof usage.percent === "number" ? usage.percent : tokens !== null && window > 0 ? (tokens / window) * 100 : null;
-  return { tokens, window, percent, categories: contextCategories(messages) };
+  return { tokens, window, percent, ...(messages ? { categories: contextCategories(messages) } : {}) };
 }
 
 /** One `pi --mode rpc` child: JSON-lines commands on stdin, responses + session events on stdout. */
@@ -978,7 +978,9 @@ class PiLiveChat implements LiveChat {
     };
   }
 
-  async getContextUsage(): Promise<ContextUsage | null> {
+  async getContextUsage(quick?: boolean): Promise<ContextUsage | null> {
+    // The parts are estimated from every message, a whole session over the pipe: not in the middle of a run.
+    if (quick) return contextFromStats(await this.live.command<Obj>("get_session_stats").catch(() => null), null);
     const [stats, data] = await Promise.all([
       this.live.command<Obj>("get_session_stats").catch(() => null),
       this.live.command<Obj>("get_messages").catch(() => null),

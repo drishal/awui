@@ -908,6 +908,36 @@ describe("chat lifecycle over HTTP + SSE", () => {
     expect(refreshed.body.model).toBe(chat.config.model);
   });
 
+  it("shows the new model's context window with the switch, and reads it again on a refresh", async () => {
+    const { agent, ws, t } = await setup();
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    expect(chat.context).toMatchObject({ window: 100_000 });
+    const sse = openSse(t, chat.chatId, agent.cookie);
+    await agent.patch(`/api/chats/${chat.chatId}/config`).send({ model: "fake/slow" }).expect(200);
+    const live = t.manager.get(chat.chatId);
+    expect(live.snapshot().context).toMatchObject({ window: 50_000, tokens: chat.context?.tokens });
+    // Another window over the same tokens is no turn of the sparkline.
+    expect(live.contextReadings).toHaveLength(1);
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "context" && e.interim === true && (e.context as { window: number }).window === 50_000));
+    // A window the harness learned of since (an edited models file): the refresh button's route reads it.
+    const real = (live as unknown as { live: { getContextUsage(): Promise<unknown> } }).live;
+    real.getContextUsage = async () => ({ tokens: 10, window: 77_000, percent: 1 });
+    await agent.post(`/api/chats/${chat.chatId}/models/refresh`).send({}).expect(200);
+    expect(live.snapshot().context).toMatchObject({ window: 77_000 });
+  });
+
+  it("moves the context figure while a run goes, and keeps one point a turn", async () => {
+    const { agent, ws, t } = await setup();
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const sse = openSse(t, chat.chatId, agent.cookie);
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "tool please" });
+    await sse.waitFor(() => t.manager.get(chat.chatId).status === "idle" && t.manager.get(chat.chatId).contextReadings.length > 1);
+    const contexts = sse.chatEvents().filter((e) => e.type === "context");
+    expect(contexts.some((e) => e.interim === true)).toBe(true);
+    expect(contexts.at(-1)).not.toHaveProperty("interim");
+    expect(t.manager.get(chat.chatId).contextReadings).toHaveLength(2);
+  });
+
   it("bounds oversized tool output", async () => {
     const { agent, ws, t } = await setup();
     const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;

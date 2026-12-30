@@ -200,19 +200,9 @@ impl LiveChat for PiChat {
         true
     }
     fn usage(&self) -> Option<Value> { self.method("get_session_stats",json!({})).ok().and_then(|stats| Self::usage_of(&stats)) }
-    fn context(&self) -> Option<Value> {
-        // omp's state carries the figure; Pi's is only in its session stats.
-        let state = if self.omp { self.method("get_state",json!({})).ok().or_else(|| self.cached_state())? } else { self.method("get_session_stats",json!({})).ok()? };
-        let usage = state.get("contextUsage").filter(|usage| usage.is_object())?;
-        let mut out = json!({"tokens":usage.get("tokens"),"window":usage.get("contextWindow"),"percent":usage.get("percent").filter(|percent| percent.is_number()).cloned().or_else(|| usage.get("tokens").and_then(Value::as_f64).zip(usage.get("contextWindow").and_then(Value::as_f64)).filter(|(_,window)| *window > 0.0).map(|(tokens,window)| json!(tokens/window*100.0)))});
-        if self.omp && state.get("isSettled").and_then(Value::as_bool) == Some(true) {
-            if let Some(categories) = self.context_report() { out["categories"] = json!(categories); }
-        } else if !self.omp {
-            let messages = self.method("get_messages",json!({})).ok().and_then(|messages| messages.get("messages").cloned()).unwrap_or_else(||json!([]));
-            out["categories"] = json!(context_categories(messages.as_array().map_or(&[] as &[_],Vec::as_slice)));
-        }
-        Some(out)
-    }
+    fn context(&self) -> Option<Value> { self.context_with(true) }
+    /// Pi's parts are counted over every message it holds: once a turn, not while one goes.
+    fn context_quick(&self) -> Option<Value> { self.context_with(false) }
     fn todos(&self) -> Vec<TodoItem> {
         let state = self.method("get_state",json!({})).ok().or_else(|| self.cached_state());
         if !self.omp && let Some(todos) = self.persisted_todos() { return todos }
@@ -312,6 +302,19 @@ impl PiChat {
         Ok(())
     }
 
+    fn context_with(&self, parts: bool) -> Option<Value> {
+        // omp's state carries the figure; Pi's is only in its session stats.
+        let state = if self.omp { self.method("get_state",json!({})).ok().or_else(|| self.cached_state())? } else { self.method("get_session_stats",json!({})).ok()? };
+        let Some(usage) = state.get("contextUsage").filter(|usage| usage.is_object()) else { return Some(Value::Null) };
+        let mut out = json!({"tokens":usage.get("tokens"),"window":usage.get("contextWindow"),"percent":usage.get("percent").filter(|percent| percent.is_number()).cloned().or_else(|| usage.get("tokens").and_then(Value::as_f64).zip(usage.get("contextWindow").and_then(Value::as_f64)).filter(|(_,window)| *window > 0.0).map(|(tokens,window)| json!(tokens/window*100.0)))});
+        if self.omp && state.get("isSettled").and_then(Value::as_bool) == Some(true) {
+            if let Some(categories) = self.context_report() { out["categories"] = json!(categories); }
+        } else if !self.omp && parts {
+            let messages = self.method("get_messages",json!({})).ok().and_then(|messages| messages.get("messages").cloned()).unwrap_or_else(||json!([]));
+            out["categories"] = json!(context_categories(messages.as_array().map_or(&[] as &[_],Vec::as_slice)));
+        }
+        Some(out)
+    }
     /// `/context` is checked as an omp builtin first: an extension of that name must not generate a turn.
     fn context_report(&self) -> Option<Vec<Value>> {
         let builtin = self.commands().iter().any(|command| command.get("name").and_then(Value::as_str) == Some("context") && command.get("source").and_then(Value::as_str) == Some("builtin"));

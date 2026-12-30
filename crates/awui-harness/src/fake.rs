@@ -792,10 +792,12 @@ impl LiveChat for FakeChat {
             }));
         }
         let tokens = 1500 + 5200 + messages * 850;
+        // The slow model holds half as much, so a switch can be seen.
+        let window = if self.model.lock().is_ok_and(|model| model.as_deref() == Some("fake/slow")) { 50_000 } else { 100_000 };
         Some(serde_json::json!({
             "tokens": tokens,
-            "window": 100_000,
-            "percent": (tokens as f64 / 100_000.0 * 100.0).min(100.0),
+            "window": window,
+            "percent": (tokens as f64 / window as f64 * 100.0).min(100.0),
             "categories": categories,
         }))
     }

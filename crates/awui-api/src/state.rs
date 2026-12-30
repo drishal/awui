@@ -95,7 +95,8 @@ fn fold(state: &mut ChatState, event: &Value) -> bool {
             if event["text"].is_null() { status.remove(key).is_some() } else if status.get(key) == Some(&event["text"]) { false } else { status.insert(key.into(), event["text"].clone()); true }
         }
         "context" => {
-            set(state, "context", &event["context"]) | push_context_point(array_mut(state, "contextHistory"), &event["context"])
+            // The middle of a run, or another window over the same tokens: the figure moves, the per-turn history does not.
+            set(state, "context", &event["context"]) | (event["interim"] != true && push_context_point(array_mut(state, "contextHistory"), &event["context"]))
         }
         "suggestion" => set(state, "suggestion", &event["text"]),
         "viewers" => set(state, "viewers", &event["viewers"]),
@@ -228,6 +229,8 @@ mod tests {
         ]);
         assert_eq!(state["contextHistory"].as_array().unwrap().len(), 2);
         assert_eq!(state["contextHistory"][1]["percent"], 12.5);
+        state = apply_events(state, &[event("context", json!({"context":{"tokens":9,"window":5},"interim":true}))]);
+        assert_eq!((state["context"]["window"].as_u64(), state["contextHistory"].as_array().unwrap().len()), (Some(5), 2));
         for i in 0..205 { state = apply_events(state, &[event("context", json!({"context":{"tokens":i}}))]); }
         assert_eq!(state["contextHistory"].as_array().unwrap().len(), 200);
         assert_eq!(state["contextHistory"][0]["tokens"], 5);

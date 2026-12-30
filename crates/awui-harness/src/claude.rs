@@ -2062,10 +2062,16 @@ impl LiveChat for ClaudeChat {
             state.models = models;
             state.auto_models = auto;
         }
+        read_context(&self.rpc, &self.fold);
         true
     }
     fn config(&self) -> Option<Value> {
         Some(self.fold.with(State::config))
+    }
+    /// Claude Code is asked, and what it answered last stands when it does not.
+    fn context_quick(&self) -> Option<Value> {
+        read_context(&self.rpc, &self.fold);
+        self.context()
     }
     fn context(&self) -> Option<Value> {
         self.fold.with(|state| state.context.clone())

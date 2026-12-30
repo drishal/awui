@@ -60,6 +60,7 @@ impl LiveChat for DeferredChat {
     fn set_config(&self, patch: &Value) -> bool { self.wait(); self.chat.set_config(patch) }
     fn usage(&self) -> Option<Value> { self.ready.0.lock().ok().is_some_and(|ready| *ready).then(|| self.chat.usage()).flatten() }
     fn context(&self) -> Option<Value> { self.ready.0.lock().ok().is_some_and(|ready| *ready).then(|| self.chat.context()).flatten() }
+    fn context_quick(&self) -> Option<Value> { self.ready.0.lock().ok().is_some_and(|ready| *ready).then(|| self.chat.context_quick()).flatten() }
     fn todos(&self) -> Vec<crate::types::TodoItem> { if self.ready.0.lock().map(|ready| *ready).unwrap_or(false) { self.chat.todos() } else { Vec::new() } }
     fn commands(&self) -> Vec<Value> { self.wait(); self.chat.commands() }
     fn respond(&self, request_id: &str, answer: Value) { self.wait(); self.chat.respond(request_id,answer); }

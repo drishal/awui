@@ -7,6 +7,7 @@ use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}};
 use serde_json::{Value,json};
 use tokio::sync::{Notify,mpsc::{UnboundedSender,UnboundedReceiver}};
 use crate::acp_updates::{self,AcpFold,SubagentBook};
+use crate::context_reading::ContextReading;
 use crate::jsonrpc::{Client,In};
 use crate::types::*;
 
@@ -67,7 +68,7 @@ struct Permission{wire:Value,choices:HashMap<String,String>,answered:bool}
 struct Shared{
     client:Arc<Client>,native_id:Mutex<String>,ready:Notify,accepting:AtomicBool,
     events:UnboundedSender<HarnessEvent>,replay:Mutex<Vec<AcpFold>>,can_replay:AtomicBool,resumed:bool,display:String,
-    config:Mutex<Value>,options:Mutex<HashMap<String,ConfigOption>>,modes:Mutex<Option<Value>>,commands:Mutex<Vec<Value>>,todos:Mutex<Vec<TodoItem>>,context:Mutex<Option<(f64,f64)>>,
+    config:Mutex<Value>,options:Mutex<HashMap<String,ConfigOption>>,modes:Mutex<Option<Value>>,commands:Mutex<Vec<Value>>,todos:Mutex<Vec<TodoItem>>,reading:Mutex<ContextReading>,
     tools:Mutex<HashMap<String,(String,Value,String)>>,kinds:Mutex<HashMap<String,String>>,permissions:Mutex<HashMap<String,Permission>>,seen_wire:Mutex<BTreeSet<String>>,unknown:Mutex<BTreeSet<String>>,
     subagents:Mutex<SubagentBook>,open_tools:Mutex<BTreeSet<String>>,turn_open:AtomicBool,assistant_open:AtomicBool,turn_id:Mutex<u64>,cancelled:Mutex<BTreeSet<u64>>,
     /// AcpChat::dispose sets this after it kills the child and answers every open request.
@@ -90,6 +91,7 @@ impl Shared{
         self.send(HarnessEvent::Config{config})
     }
     fn apply_options(&self,raw:&Value){let map=options_from(raw);if model_option(&map).is_some(){self.emit_config_with(&map);}}
+    fn model(&self)->Option<String>{self.config().get("model").and_then(Value::as_str).map(str::to_string)}
     fn emit_config_with(&self,map:&HashMap<String,ConfigOption>){let modes=self.modes.lock().ok().and_then(|m|m.clone());let config=config_of(map,&modes,&self.display);let mut out=self.config();for key in ["model","thinkingLevel","models","thinkingLevels"]{if let Some(v)=config.get(key){out[key]=v.clone()}}if let Ok(mut guard)=self.config.lock(){*guard=out}if let Ok(mut guard)=self.options.lock(){*guard=map.clone();}self.emit_config()}
     fn request_permission(self:&Arc<Self>,id:Value,params:&Value){
         let key=id.to_string();if !self.seen_wire.lock().map(|mut seen|seen.insert(key)).unwrap_or(false){return}
@@ -136,7 +138,7 @@ impl Shared{
             AcpFold::ToolUpdate{tool_call_id,output}=>self.send(HarnessEvent::ToolOutput{tool_call_id,output,details:None}),
             fold@AcpFold::ToolEnd{..}=>{self.subagents.lock().unwrap().ingest(&fold);self.open_tools.lock().unwrap().remove(match &fold{AcpFold::ToolEnd{tool_call_id,..}=>tool_call_id,_=>unreachable!()});self.emit(self.group_by_turn(&fold));}
             fold@AcpFold::Subagent{..}=>{if let Some(linked)=self.subagents.lock().unwrap().ingest(&fold){self.send(HarnessEvent::ToolUpdate{tool_call_id:text(linked.get("toolCallId")).to_string(),output:String::new(),details:linked.get("details").cloned()})}}
-            AcpFold::Context{used,size,..}=>{*self.context.lock().unwrap()=Some((used,size));}
+            AcpFold::Context{used,size,..}=>{let model=self.model();self.reading.lock().unwrap().report(used,size,model.as_deref());self.send(HarnessEvent::ContextChanged);}
             AcpFold::Config{options}=>self.apply_options(&options),
             AcpFold::Mode{current_mode_id}=>{if self.modes.lock().unwrap().as_ref().is_some_and(|m|m["available"].as_array().unwrap().iter().any(|mode|mode["id"]==current_mode_id)){self.modes.lock().unwrap().as_mut().unwrap()["current"]=json!(current_mode_id);if let Ok(mut config)=self.config.lock(){config["permissionMode"]=json!(current_mode_id);}self.emit_config();}}
             AcpFold::Commands{commands}=>{*self.commands.lock().unwrap()=commands;}
@@ -237,7 +239,7 @@ pub(crate) fn prompt_blocks(text: &str, images: &[Value]) -> Result<Vec<Value>,S
 }
 
 fn blank_shared(client:Arc<Client>,tx:UnboundedSender<HarnessEvent>,display:&str,resume:Option<&str>,auth_method:Option<String>,tool_env:Vec<(String,String)>,catalog:Arc<Mutex<Vec<Value>>>)->Arc<Shared>{
-    Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),events:tx,replay:Mutex::new(vec![]),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),context:Mutex::new(None),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),assistant_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),failed:Mutex::new(None),catalog})
+    Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),events:tx,replay:Mutex::new(vec![]),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),reading:Mutex::default(),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),assistant_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),failed:Mutex::new(None),catalog})
 }
 
 impl Adapter for AcpAdapter{
@@ -353,7 +355,7 @@ impl LiveChat for AcpChat{
     fn history(&self)->Vec<Value>{self.shared.replayed()}
     fn config(&self)->Option<Value>{Some(self.shared.config())}
     fn models(&self)->Option<Value>{self.shared.config().get("models").cloned()}
-    fn context(&self)->Option<Value>{self.shared.context.lock().unwrap().map(|(tokens,window)|json!({"tokens":tokens,"window":window,"percent":(tokens/window*100.0).round()}))}
+    fn context(&self)->Option<Value>{let model=self.shared.model();let mut reading=self.shared.reading.lock().unwrap();reading.on(model.as_deref(),None);reading.whole()}
     fn commands(&self)->Vec<Value>{self.shared.commands.lock().unwrap().clone()}
     fn todos(&self)->Vec<TodoItem>{self.shared.todos.lock().unwrap().clone()}
     fn prompt_images(&self,images:&[InlineImage])->Result<(),String>{
@@ -423,7 +425,7 @@ impl LiveChat for AcpChat{
         let patch=patch.clone();let mut valid=true;if let Some(model)=patch.get("model").and_then(Value::as_str){let options=shared.options.lock().unwrap();valid=model_option(&options).is_some_and(|o|o.choices.iter().any(|c|c.value==model&&o.category=="model"));}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let options=shared.options.lock().unwrap();valid&=effort_option(&options).is_some_and(|o|o.choices.iter().any(|c|c.value==level));}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){valid&=shared.modes.lock().unwrap().as_ref().is_some_and(|m|m["available"].as_array().unwrap().iter().any(|m|m["id"]==mode));}if !valid{return false}
         // Applied before returning, as the reference awaits its answers: a create's own snapshot and an
         // immediate read must show the model, level and mode the person picked.
-        let result=crate::jsonrpc::block_on(async{if let Some(model)=patch.get("model").and_then(Value::as_str){let id=model_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,model).await?;}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let id=effort_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,level).await?;}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){let session=shared.native_id.lock().unwrap().clone();shared.client.call("session/set_mode",json!({"sessionId":session,"modeId":mode})).await?;shared.modes.lock().unwrap().as_mut().unwrap()["current"]=json!(mode);shared.config.lock().unwrap()["permissionMode"]=json!(mode);shared.emit_config();}Ok::<(),String>(())});
+        let result=crate::jsonrpc::block_on(async{if let Some(model)=patch.get("model").and_then(Value::as_str){let id=model_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();shared.reading.lock().unwrap().on(Some(model),None);Self::call_option(shared.clone(),&id,model).await?;}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let id=effort_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,level).await?;}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){let session=shared.native_id.lock().unwrap().clone();shared.client.call("session/set_mode",json!({"sessionId":session,"modeId":mode})).await?;shared.modes.lock().unwrap().as_mut().unwrap()["current"]=json!(mode);shared.config.lock().unwrap()["permissionMode"]=json!(mode);shared.emit_config();}Ok::<(),String>(())});
         if let Err(error)=result{shared.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:error});return false}
         true
     }

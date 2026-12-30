@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc::{UnboundedReceiver, UnboundedSender}};
+use crate::context_reading::ContextReading;
 use crate::dsh_transcript;
 use crate::jsonrpc::{Client, In};
 use crate::types::*;
@@ -62,10 +63,6 @@ fn cut_head(text: &str) -> String { text[..text.rfind('\n').map_or(0, |at| at + 
 fn cut_tail(text: &str) -> String { text[text.find('\n').map_or(text.len(), |at| at + 1)..].to_string() }
 fn realpath(path: &Path) -> PathBuf { awui_core::platform::real_path(path).unwrap_or_else(|_| path.to_path_buf()) }
 /// ACP reports byte counts as JSON numbers; do not introduce a decimal for a whole token count.
-fn number(value: f64) -> Value {
-    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= u64::MAX as f64 { json!(value as u64) } else { json!(value) }
-}
-
 /// Header, title and first prompt are deliberately read from a small head, not a transcript mirror.
 struct Head { header: Value, title: Option<String>, prompt: Option<String> }
 fn head_of(file: &Path, size: u64, zstd: bool) -> Option<Head> {
@@ -354,7 +351,7 @@ struct DshState {
     events: UnboundedSender<HarnessEvent>, cwd: PathBuf, agent: PathBuf,
     config: Mutex<Value>, models: Mutex<ModelCatalog>, images: AtomicBool,
     tools: Mutex<HashMap<String, (String, Value)>>, kinds: Mutex<HashMap<String, String>>, open_tools: Mutex<HashSet<String>>,
-    permissions: Mutex<HashMap<String, Permission>>, context: Mutex<Option<(f64, f64)>>,
+    permissions: Mutex<HashMap<String, Permission>>, reading: Mutex<ContextReading>,
     flow: AtomicBool, assistant_open: AtomicBool, streamed: Mutex<Streamed>, committed: Mutex<Option<Streamed>>, commit_at: Mutex<Option<Instant>>, commit_wake: tokio::sync::Notify,
     /// The open turn is one DSH started itself, which has no prompt request to answer for it.
     own_turn: AtomicBool,
@@ -368,6 +365,7 @@ struct DshState {
 impl DshState {
     fn client(&self) -> Arc<Client> { self.connection.lock().unwrap().client.clone() }
     fn send(&self, event: HarnessEvent) { let _ = self.events.send(event); }
+    fn current_model(&self) -> Option<String> { self.config.lock().unwrap().get("model").and_then(Value::as_str).map(str::to_string) }
     fn ready_now(&self, failure: Option<String>) {
         if let Some(message) = &failure { *self.failed.lock().unwrap() = Some(message.clone()); self.send(HarnessEvent::Fatal { message: message.clone() }); }
         self.ready_done.store(true, Ordering::SeqCst);
@@ -497,7 +495,11 @@ impl DshState {
             }
             dsh_transcript::DshFold::ToolUpdate { id, output } => self.send(HarnessEvent::ToolOutput { tool_call_id: id, output, details: None }),
             dsh_transcript::DshFold::ToolEnd { id, output, is_error, .. } => self.finish_tool(&id, output, is_error),
-            dsh_transcript::DshFold::Usage { used, size } => *self.context.lock().unwrap() = Some((used, size)),
+            dsh_transcript::DshFold::Usage { used, size } => {
+                let model = self.current_model();
+                self.reading.lock().unwrap().report(used, size, model.as_deref());
+                self.send(HarnessEvent::ContextChanged);
+            }
             dsh_transcript::DshFold::Config { options } => apply_options(self, &options),
             dsh_transcript::DshFold::Ignore => {}
         }
@@ -566,6 +568,18 @@ fn apply_options(state: &DshState, raw: &Value) {
 }
 
 pub struct DshChat { state: Arc<DshState> }
+impl DshChat {
+    /// The figure in DSH's own session log, for a resumed chat whose agent has not reported yet.
+    fn stored_context(&self) -> Option<(f64, f64)> {
+        let id = self.native_id();
+        let log = find_session(&self.state.agent, &self.state.cwd, &id)?;
+        // A context read may decompress a bounded log; a listing reads only its head.
+        let bytes = if log.size <= MAX_LOG { std::fs::read(&log.file).ok()? } else { return None };
+        let text = if log.zstd { dsh_transcript::decode_session_log(&bytes, 8 * 1024 * 1024) } else { String::from_utf8_lossy(&bytes).into_owned() };
+        let usage = dsh_transcript::usage_from_events(&dsh_transcript::events_from_text(&text));
+        Some((usage.last_tokens? as f64, usage.context_window.filter(|window| *window > 0)? as f64))
+    }
+}
 impl LiveChat for DshChat {
     fn can_park(&self, cwd: &std::path::Path) -> bool {
         let id = self.native_id();
@@ -625,17 +639,13 @@ impl LiveChat for DshChat {
     fn config(&self) -> Option<Value> { Some(self.state.config.lock().unwrap().clone()) }
     fn models(&self) -> Option<Value> { self.state.config.lock().unwrap().get("models").cloned() }
     fn context(&self) -> Option<Value> {
-        if let Some((tokens, window)) = *self.state.context.lock().unwrap() {
-            return (window > 0.0).then(|| json!({"tokens":number(tokens),"window":number(window),"percent":(tokens * 100.0 / window).round() as i64}));
-        }
-        let id = self.native_id();
-        let log = find_session(&self.state.agent, &self.state.cwd, &id)?;
-        // A context read may decompress a bounded log; a listing reads only its head.
-        let bytes = if log.size <= MAX_LOG { std::fs::read(&log.file).ok()? } else { return None };
-        let text = if log.zstd { dsh_transcript::decode_session_log(&bytes, 8 * 1024 * 1024) } else { String::from_utf8_lossy(&bytes).into_owned() };
-        let usage = dsh_transcript::usage_from_events(&dsh_transcript::events_from_text(&text));
-        let (tokens, window) = (usage.last_tokens?, usage.context_window?);
-        (window > 0).then(|| json!({"tokens":tokens,"window":window,"percent":((tokens as f64 * 100.0) / window as f64).round() as i64}))
+        let model = self.state.current_model();
+        let heard = self.state.reading.lock().unwrap().heard();
+        let stored = if heard { None } else { self.stored_context() };
+        let mut reading = self.state.reading.lock().unwrap();
+        if let Some((tokens, window)) = stored { reading.stored(tokens, window, model.as_deref()); }
+        reading.on(model.as_deref(), None);
+        reading.whole()
     }
     fn usage(&self) -> Option<Value> { self.state.usage() }
     fn set_config(&self, patch: &Value) -> bool {
@@ -653,7 +663,9 @@ impl LiveChat for DshChat {
         let client = self.state.client();
         // Applied before returning, as the reference awaits its answer: the create route's own snapshot
         // and a caller's immediate read must show the level the person picked.
-        if requested.is_some() {
+        if let Some(model) = &requested {
+            self.context(); // a resumed chat's figure is read under the model it ran on
+            self.state.reading.lock().unwrap().on(Some(model), None);
             let result = crate::jsonrpc::block_on(client.call("session/set_config_option", json!({"sessionId":session,"configId":"model","value":value})));
             match result {
                 Ok(result) => apply_options(&self.state, result.get("configOptions").unwrap_or(&Value::Null)),
@@ -751,7 +763,7 @@ impl Adapter for DshAdapter {
         let state = Arc::new(DshState {
             native_id:Mutex::new(resume.unwrap_or_default().into()), connection:Mutex::new(connection.clone()), accepting:AtomicBool::new(false), ready:Notify::new(), ready_done:AtomicBool::new(false), ready_signal:Mutex::new(None), failed:Mutex::new(None), disposed:AtomicBool::new(false),
             events, cwd:cwd.to_path_buf(), agent:self.agent(), config:Mutex::new(json!({"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]})), models:Mutex::new(ModelCatalog::default()), images:AtomicBool::new(false),
-            tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(HashSet::new()), permissions:Mutex::new(HashMap::new()), context:Mutex::new(None),
+            tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(HashSet::new()), permissions:Mutex::new(HashMap::new()), reading:Mutex::default(),
             flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), commit_wake:tokio::sync::Notify::new(), own_turn:AtomicBool::new(false), woke:AtomicBool::new(false), own_idle:AtomicBool::new(false), turn_open:AtomicBool::new(false), turn_error:Mutex::new(None), usage_cache:Mutex::new(None), resume_capable:AtomicBool::new(false),
         });
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);

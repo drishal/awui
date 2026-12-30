@@ -95,7 +95,7 @@ function apply(state: ChatState | null, event: ChatEvent, index: Map<string, num
     case "suggestion":
       return { ...state, suggestion: event.text };
     case "context":
-      return { ...state, context: event.context, contextHistory: pushContextPoint(state.contextHistory, event.context) };
+      return { ...state, context: event.context, contextHistory: event.interim ? state.contextHistory : pushContextPoint(state.contextHistory, event.context) };
     case "viewers":
       return { ...state, viewers: event.viewers };
     case "usage":

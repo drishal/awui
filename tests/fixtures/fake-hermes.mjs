@@ -415,7 +415,9 @@ rl.on("line", (line) => {
         // A proxied provider: the switch lands, but from here on session info names the proxy,
         // as the real Hermes does when opencode-go rides on its LiteLLM client.
         provider = proxied && slug === "opencode-go" ? "litellm" : (slug ?? provider);
-        event("session.info", { model, provider, reasoning_effort: effort, running: false, stored_session_id: storedId, title });
+        // Once a turn has run, the switch's own info says the new model's window (the small one holds twice as much here).
+        const usage = turns > 0 ? { usage: { ...emitUsage(), ...(model.endsWith("fake-mini") ? { context_max: 400000 } : {}) } } : {};
+        event("session.info", { model, provider, reasoning_effort: effort, running: false, stored_session_id: storedId, title, ...usage });
         return ok(id, { key: "model", value: params.value });
       }
       if (params.key === "reasoning") {

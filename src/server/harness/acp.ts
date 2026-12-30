@@ -20,6 +20,7 @@ import { AcpClient, killAcpChildren, liveAcpChildren } from "./acp-client.js";
 import { AcpSubagentBook, foldAcpUpdate, itemsFromAcpFolds, type AcpFold } from "./acp-updates.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import { nodeForMcpServers, ORCH_MCP_SERVER, orchestrateMcpServer, renderHtmlMcpServer } from "./render-extension.js";
+import { ContextReading, wholePercent } from "./context-reading.js";
 import { HTML_RENDER_MCP_SERVER } from "./render-token.js";
 import type { HarnessAdapter, HarnessDiscovery, HarnessEventListener, LiveChat, NativeSessionSummary, OpenChatRequest, RecentNativeSession, UsageEntry } from "./types.js";
 
@@ -219,7 +220,7 @@ class AcpLiveChat implements LiveChat {
   private commands: SlashCommand[] = [];
   private imageCapable = false;
   /** ACP `usage_update`: the occupancy the agent reports itself. */
-  private contextUsage: { used: number; size: number } | null = null;
+  private readonly reading = new ContextReading();
   private turnOpen = false;
   private promptRpc: Promise<unknown> | null = null;
   private assistantOpen = false;
@@ -433,7 +434,8 @@ class AcpLiveChat implements LiveChat {
         return;
       }
       case "context":
-        this.contextUsage = { used: fold.used, size: fold.size };
+        this.reading.report(fold.used, fold.size, this.model);
+        this.emit({ type: "context_changed" });
         return;
       case "config":
         if (Array.isArray(fold.options)) {
@@ -574,9 +576,8 @@ class AcpLiveChat implements LiveChat {
   }
 
   async getContextUsage(): Promise<ContextUsage | null> {
-    const reported = this.contextUsage;
-    if (!reported || reported.size <= 0) return null;
-    return { tokens: reported.used, window: reported.size, percent: Math.round((100 * reported.used) / reported.size) };
+    this.reading.on(this.model);
+    return wholePercent(this.reading.usage());
   }
 
   async getUsage(): Promise<null> {
@@ -662,6 +663,7 @@ class AcpLiveChat implements LiveChat {
       const option = modelOption(this.options);
       const value = option?.choices.find((choice) => choice.value === patch.model);
       if (!option || !value) throw new Error(`${patch.model} is not a model ${this.adapter.displayName} lists`);
+      this.reading.on(value.value);
       await this.setOption(rpc, option.id, value.value);
     }
     if (patch.thinkingLevel !== undefined) {

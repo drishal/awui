@@ -123,8 +123,8 @@ export class DeferredLiveChat implements LiveChat {
     return this.real ? this.real.getConfig() : (this.placeholder ?? NO_CONFIG);
   }
 
-  async getContextUsage(): Promise<ContextUsage | null> {
-    return this.real ? this.real.getContextUsage() : null;
+  async getContextUsage(quick?: boolean): Promise<ContextUsage | null> {
+    return this.real ? this.real.getContextUsage(quick) : null;
   }
 
   async getUsage(): Promise<HarnessUsage | null> {

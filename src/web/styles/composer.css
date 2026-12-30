@@ -1800,6 +1800,28 @@
   font-weight: 600;
 }
 
+.usage-head-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Read the figure again: the line keeps its text's height and the glyph its right edge; the button's face reaches past both. */
+:is(.usage-head-end, .usage-card-head) > .icon-btn {
+  width: 28px;
+  height: 28px;
+  margin: -7px -7px -7px 0;
+}
+
+@media (pointer: coarse) {
+  :is(.usage-head-end, .usage-card-head) > .icon-btn {
+    width: 44px;
+    height: 44px;
+    margin: -14px -15px -14px 0;
+  }
+}
+
 .usage-bar {
   display: flex;
   gap: 1px;

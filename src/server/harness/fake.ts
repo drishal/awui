@@ -710,7 +710,9 @@ class FakeLiveChat implements LiveChat {
     // million-token window), so a browser test can see that hint without waiting out a cache.
     if (this.coldCache) return { tokens: 260_000, window: 1_000_000, percent: 26, categories };
     const tokens = categories.reduce((sum, c) => sum + c.tokens, 0);
-    return { tokens, window: 100_000, percent: Math.min(100, (tokens / 100_000) * 100), categories };
+    // One model with a window of its own, so a switch has something to show.
+    const window = this.model === "fake/slow" ? 50_000 : 100_000;
+    return { tokens, window, percent: Math.min(100, (tokens / window) * 100), categories };
   }
 
   async getUsage(): Promise<HarnessUsage | null> {

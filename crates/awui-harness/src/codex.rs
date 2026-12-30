@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::codex_socket::SocketClient;
+use crate::context_reading::ContextReading;
 use crate::jsonrpc::{Client as RpcClient, In};
 use crate::types::{Adapter, Capabilities, DeltaField, HarnessEvent, InteractionRequest, LiveChat, NoticeLevel, OpenChat, SessionRow};
 
@@ -156,7 +157,7 @@ struct State {
     queue: Vec<String>,
     steering: Vec<PendingSteer>,
     usage: Option<Value>,
-    context: Option<(u64, u64)>,
+    reading: ContextReading,
     /// Accumulated drafts by Codex item id. Only visible text opens a row.
     drafts: HashMap<String, (String, String, bool)>,
     /// The commands still running, by item id; one the turn left behind goes on as a background job.
@@ -171,6 +172,15 @@ struct PendingSteer {
     id: String,
     turn: String,
     text: String,
+}
+
+/// A model's window as Codex counts it, from the catalog its CLI keeps on disk; none where it does not say.
+fn catalog_window(home: &Path, model: &str) -> Option<f64> {
+    let catalog: Value = serde_json::from_slice(&std::fs::read(home.join("models_cache.json")).ok()?).ok()?;
+    let entry = catalog.get("models")?.as_array()?.iter().find(|entry| entry.get("slug").and_then(Value::as_str) == Some(model))?;
+    let window = entry.get("context_window").and_then(Value::as_f64).filter(|window| *window > 0.0)?;
+    let share = entry.get("effective_context_window_percent").and_then(Value::as_f64).filter(|share| *share > 0.0).unwrap_or(100.0);
+    Some((window * share / 100.0).floor())
 }
 
 impl State {
@@ -410,7 +420,13 @@ impl LiveChat for CodexChat {
         // The model first: a level is checked against the levels of the model it will run on.
         if let Some(model) = patch.get("model").and_then(Value::as_str) {
             if !self.state.lock().map(|state| state.models.is_empty() || state.models.iter().any(|entry| entry.get("key").and_then(Value::as_str) == Some(model))).unwrap_or(false) { return false; }
-            if let Ok(mut state) = self.state.lock() { if starting { state.picked_model = Some(model.to_string()); } state.model = Some(model.to_string()); }
+            // Codex says a window only with a turn's usage: until the next one, the new model's comes from Codex's own catalog.
+            let window = catalog_window(&self.home, model);
+            if let Ok(mut state) = self.state.lock() {
+                if starting { state.picked_model = Some(model.to_string()); }
+                state.reading.on(Some(model), window);
+                state.model = Some(model.to_string());
+            }
             self.call("thread/settings/update", json!({ "model": model }), true);
         }
         if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
@@ -521,8 +537,10 @@ impl LiveChat for CodexChat {
     }
     fn usage(&self) -> Option<Value> { self.state.lock().ok().and_then(|state| state.usage.clone()) }
     fn context(&self) -> Option<Value> {
-        let (tokens, window) = self.state.lock().ok()?.context?;
-        Some(json!({ "tokens": tokens, "window": window, "percent": tokens as f64 / window as f64 * 100.0 }))
+        let mut state = self.state.lock().ok()?;
+        let model = state.model.clone();
+        state.reading.on(model.as_deref(), None);
+        state.reading.usage()
     }
     fn raw_tool_names(&self) -> bool { true }
     fn dispose(&self) {
@@ -777,7 +795,11 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                 usage["cachedInput"] = json!(cached); usage["cacheWrite"] = json!(written); usage["output"] = json!(total.get("outputTokens").and_then(Value::as_u64).unwrap_or(0));
                 let window = params.get("tokenUsage").and_then(|usage| usage.get("modelContextWindow")).and_then(Value::as_u64).unwrap_or(0);
                 let tokens = last.get("totalTokens").or_else(|| last.get("inputTokens")).and_then(Value::as_u64).unwrap_or(0);
-                if window > 0 && tokens > 0 { state.context = Some((tokens, window)); }
+                if window > 0 && tokens > 0 {
+                    let model = state.model.clone();
+                    state.reading.report(tokens as f64, window as f64, model.as_deref());
+                    folded.push(HarnessEvent::ContextChanged);
+                }
             }
             "thread/name/updated" => { let title = string_field(params.get("threadName")); if !title.is_empty() { state.title = Some(title.clone()); folded.push(HarnessEvent::Title { title }); } }
             "error" => folded.push(HarnessEvent::Notice { level: if params.get("willRetry").and_then(Value::as_bool) == Some(true) { NoticeLevel::Warning } else { NoticeLevel::Error }, text: { let message = string_field(params.get("error").and_then(|error| error.get("message"))); if message.is_empty() { "Codex reported an error".to_string() } else { message } } }),
@@ -1487,6 +1509,16 @@ mod tests {
         async fn ready(&self, chat: &Box<dyn LiveChat>) { self.until(|| !chat.native_id().is_empty()).await; }
     }
 
+    #[test]
+    fn a_models_window_is_the_share_codexs_own_catalog_lets_it_use() {
+        let home = crate::testing::Scratch::new("codex-catalog");
+        assert_eq!(catalog_window(&home.path, "gpt"), None);
+        std::fs::write(home.path.join("models_cache.json"), json!({ "models": [{ "slug": "gpt", "context_window": 272000, "effective_context_window_percent": 95 }, { "slug": "bare", "context_window": 1000 }, { "slug": "none" }] }).to_string()).unwrap();
+        assert_eq!(catalog_window(&home.path, "gpt"), Some(258400.0));
+        assert_eq!(catalog_window(&home.path, "bare"), Some(1000.0));
+        assert_eq!(catalog_window(&home.path, "none"), None);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_background_command_is_a_job_and_its_end_one_line() {
         let fixture = Fixture::new(); let adapter = fixture.adapter();
@@ -1606,6 +1638,11 @@ mod tests {
         chat.prompt("hello there".to_string(), None);
         fixture.until(|| chat.usage().is_some_and(|usage| usage["turns"] == 1)).await;
         assert_eq!(chat.context(), Some(json!({ "tokens": 1200, "window": 200000, "percent": 0.6 })));
+        // Codex states a window only with a turn: a switched model's comes from its own catalog, and is unknown without one.
+        assert!(chat.set_config(&json!({ "model": "fake-max" })));
+        assert_eq!(chat.context(), Some(Value::Null));
+        assert!(chat.set_config(&json!({ "model": "fake-1" })));
+        assert_eq!(chat.context().unwrap()["window"], 200000);
         assert_eq!(chat.usage().unwrap()["steps"], 1);
         chat.prompt("ask to run it".to_string(), None);
         let id = loop {

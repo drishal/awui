@@ -76,6 +76,14 @@ const VIEWERS_SETTLE: std::time::Duration = std::time::Duration::from_secs(6);
 const CONTINUE_TEXT: &str = "Continue from where you stopped.";
 /// A call's output and arguments, as `agent-events.ts` bounds them.
 const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
+/// A run's context is read as its calls end, at most this often: some harnesses count the session to answer.
+const CONTEXT_LIVE_MS: i64 = 3000;
+/// Per-turn context readings kept, as `MAX_CONTEXT_HISTORY` in the shared protocol.
+const MAX_CONTEXT_HISTORY: usize = 200;
+
+/// When the context is read: a turn or a compaction just ended, something else moved it, or a run goes on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContextAt { Settled, Changed, Live }
 /// Subscribers are dropped when they fall this far behind; they then take a snapshot.
 const BROADCAST_CAPACITY: usize = 1024;
 
@@ -267,6 +275,10 @@ struct State {
     /// The last context reading (what the ring draws) and the recent ones (the sparkline).
     context: Option<Value>,
     context_history: Vec<Value>,
+    /// When a run last had its context read, and a count of the asks, so a slow answer never replaces a newer one.
+    context_live_at: i64,
+    context_asked: u64,
+    context_shown: u64,
     pending: Vec<Value>,
     /// The prompt this chat just sent, waiting for a harness that echoes it back. ACP agents do
     /// (Grok's own does), and the echo must not become a second row: the person said it once.
@@ -325,6 +337,27 @@ fn limited_reason(accounts: &[String]) -> String {
     format!("{LIMITED_CHAIN} ({}); queued work waits until expiry or manual Continue", accounts.join(", "))
 }
 fn is_handoff_step(step: &Value) -> bool { step["kind"] == "handoff" }
+
+/// Take one context reading; the event the viewers are told, or nothing when it says what they already have.
+fn take_context(held: &mut Option<Value>, history: &mut Vec<Value>, reading: Value, running: bool) -> Option<Value> {
+    let context = crate::context_reading::carry_parts(held.as_ref(), reading);
+    let figure = |of: &Value, key: &str| of.get(key).and_then(Value::as_f64);
+    let by = if figure(&context, "tokens").is_some() { "tokens" } else { "percent" };
+    let now = figure(&context, by);
+    let point = !running && now.is_some() && history.last().is_none_or(|last| figure(last, by) != now);
+    let context = (!context.is_null()).then_some(context);
+    if !point && context == *held { return None }
+    *held = context;
+    let mut event = json!({ "type": "context", "context": held });
+    if point {
+        history.push(json!({ "percent": event["context"]["percent"], "tokens": event["context"]["tokens"] }));
+        let extra = history.len().saturating_sub(MAX_CONTEXT_HISTORY);
+        history.drain(..extra);
+    } else {
+        event["interim"] = json!(true);
+    }
+    Some(event)
+}
 
 impl State {
     /// Side-effect-free: whether this chat still holds work that closing it would lose.
@@ -1025,7 +1058,8 @@ impl Chat {
         commands.into_iter().filter(|command| command.get("name").and_then(Value::as_str) != Some("rewind-to")).collect()
     }
 
-    /// Re-read the models the harness offers and say the config that follows.
+    /// Re-read the models the harness offers and say the config that follows, and with them how full the context
+    /// is: a model's window is part of what the harness says of it.
     pub fn refresh_models(&self) -> Value {
         let _child = self.with_child();
         // The adapter's own kept list goes too, or the next new chat starts on the old one.
@@ -1035,6 +1069,7 @@ impl Chat {
         }
         let config = self.config_json();
         self.publish(json!({ "type": "config", "config": config.clone() }));
+        self.refresh_context(ContextAt::Changed);
         config
     }
 
@@ -1231,7 +1266,7 @@ impl Chat {
         // a harness that knows the window reports it at the prompt, as the reference's does. Pi reads
         // every message to answer, and nothing has changed since the last run ended: not before a prompt.
         let known = matches!(self.harness_id.as_str(), "pi" | "awui") && self.state.lock().is_ok_and(|state| state.context.is_some());
-        if !known { self.refresh_context(); }
+        if !known { self.refresh_context(ContextAt::Changed); }
         if let Some(live) = self.live() { blocking(move || live.prompt_with_images(sent, source, images)); }
     }
 
@@ -1958,7 +1993,9 @@ impl Chat {
             return;
         }
         if event == HarnessEvent::Settled && self.status() == Status::Disposed { return; }
+        let called = matches!(event, HarnessEvent::ToolEnd { .. });
         self.apply(event);
+        if called { self.context_soon(); }
     }
 
     /// When this chat last had activity or a reader, in milliseconds.
@@ -2212,6 +2249,7 @@ impl Chat {
         if changed_mode { self.unreplayable.store(true, std::sync::atomic::Ordering::SeqCst); }
         let config = self.config_json();
         self.publish(json!({ "type": "config", "config": config }));
+        if wants_model { self.refresh_context(ContextAt::Changed); }
         Ok(config)
     }
 
@@ -2960,6 +2998,7 @@ impl Chat {
             }
             HarnessEvent::Config { config } => {
                 let mut current = self.config_json();
+                let model = current.get("model").cloned();
                 // Config is a whole object, but adapters may report an update at a
                 // time. Merge onto the latest view instead of dropping required
                 // fields such as config.models and agents when a role changes.
@@ -2980,7 +3019,10 @@ impl Chat {
                 {
                     self.keep_mode(mode);
                 }
+                // Another model is another window (a switch the harness made itself, or a pick it confirmed late).
+                let switched = current.get("model").cloned() != model;
                 self.publish(json!({ "type": "config", "config": current }));
+                if switched { self.refresh_context(ContextAt::Changed); }
             }
             HarnessEvent::PromptSuggestion { text } => {
                 // Kept only where it can be used: the chat is still resting and nothing else is due to run.
@@ -3300,7 +3342,7 @@ impl Chat {
             }
             HarnessEvent::JobReports { jobs } => self.apply_reports(&jobs.iter().map(crate::jobs::job_from_json).collect::<Vec<_>>(), &[]),
             HarnessEvent::SubagentReports { reports } => self.apply_reports(&[], &reports),
-            HarnessEvent::ContextChanged => self.refresh_context(),
+            HarnessEvent::ContextChanged => self.refresh_context(ContextAt::Changed),
             HarnessEvent::TodosChanged => self.publish(json!({ "type": "todos", "todos": self.live_todos() })),
             HarnessEvent::ToolImages { tool_call_id, images } => {
                 // The bytes stay here: the row keeps ids, and the browser fetches them.
@@ -3475,7 +3517,7 @@ impl Chat {
                 self.clear_suggestion();
                 self.publish(json!({ "type": "status", "status": self.status().as_str(), "runStartedAt": self.state.lock().ok().and_then(|s| s.run_started_at) }));
                 if restored.is_some() {
-                    self.refresh_context();
+                    self.refresh_context(ContextAt::Settled);
                 }
             }
             HarnessEvent::Busy => {
@@ -3493,7 +3535,7 @@ impl Chat {
             HarnessEvent::Ready => {
                 if let Ok(mut state) = self.state.lock() { state.reopening = false; }
                 if self.status() == Status::Starting { return self.apply_event(HarnessEvent::Settled); }
-                self.refresh_context();
+                self.refresh_context(ContextAt::Settled);
                 self.refresh_usage();
             }
             HarnessEvent::Settled => {
@@ -3526,7 +3568,7 @@ impl Chat {
                 }
                 if let Some(item) = cut { self.publish(json!({ "type": "item", "item": item })); }
                 self.close_open_rows();
-                self.refresh_context();
+                self.refresh_context(ContextAt::Settled);
                 self.refresh_usage();
                 // A run that ended takes the next queued prompt: a person who steered or queued a
                 // follow-up expects it spoken, not left in a list nobody empties.
@@ -3809,29 +3851,35 @@ impl Chat {
         if changed { self.publish(json!({"type": "usage", "usage": usage})); }
     }
 
-    /// Read the harness's context usage and say it when it changed, keeping the newest readings
-    /// for the sparkline (`noteContext` in the reference). Best effort: a harness that cannot say
-    /// leaves the ring empty rather than showing a guess.
-    fn refresh_context(&self) {
-        let Some(reading) = self.live().and_then(|live| live.context()) else { return };
-        let mut publish = false;
-        if let Ok(mut state) = self.state.lock() {
-            if state.context.as_ref() != Some(&reading) {
-                state.context = Some(reading.clone());
-                state.context_history.push(json!({
-                    "percent": reading.get("percent").cloned().unwrap_or(Value::Null),
-                    "tokens": reading.get("tokens").cloned().unwrap_or(Value::Null),
-                }));
-                if state.context_history.len() > 120 {
-                    let drop = state.context_history.len() - 120;
-                    state.context_history.drain(..drop);
-                }
-                publish = true;
-            }
-        }
-        if publish {
-            self.publish(json!({ "type": "context", "context": reading }));
-        }
+    /// Ask the harness how full the context is and tell the viewers. A reading in the middle of a run, or one of
+    /// another window over the same tokens, moves the figure and is no point of the per-turn history. Best effort: a
+    /// harness that cannot say leaves the last reading as it is.
+    fn refresh_context(&self, when: ContextAt) {
+        let Some(live) = self.live() else { return };
+        let Ok(asked) = self.state.lock().map(|mut state| { state.context_asked += 1; state.context_asked }) else { return };
+        let Some(reading) = blocking(move || if when == ContextAt::Live { live.context_quick() } else { live.context() }) else { return };
+        let event = self.state.lock().ok().and_then(|mut state| {
+            // A slow answer never replaces a newer one.
+            if state.status == Status::Disposed || asked < state.context_shown { return None }
+            state.context_shown = asked;
+            let running = when != ContextAt::Settled && state.status == Status::Running;
+            let state = &mut *state;
+            take_context(&mut state.context, &mut state.context_history, reading, running)
+        });
+        if let Some(event) = event { self.publish(event); }
+    }
+
+    /// The same while a run goes, as its calls end and a few seconds apart at most: some harnesses count the
+    /// session to answer, so it is asked off the pump.
+    fn context_soon(self: &Arc<Self>) {
+        let due = self.state.lock().is_ok_and(|mut state| {
+            let due = state.status == Status::Running && now_ms() - state.context_live_at >= CONTEXT_LIVE_MS;
+            if due { state.context_live_at = now_ms(); }
+            due
+        });
+        if !due { return }
+        let chat = Arc::clone(self);
+        std::thread::spawn(move || chat.refresh_context(ContextAt::Live));
     }
 
     /// One run's own transcript, for the viewer: the file its harness wrote, folded into items.
@@ -4604,6 +4652,9 @@ impl Chats {
                 suggestion: None,
                 context: None,
                 context_history: Vec::new(),
+                context_live_at: 0,
+                context_asked: 0,
+                context_shown: 0,
                 pending: Vec::new(),
                 expected_echo: None,
                 steer_images: Vec::new(),
@@ -4660,7 +4711,7 @@ impl Chats {
         // snapshot. Seed directly: publishing here adds a frame to an otherwise empty log.
         if let Ok(mut state) = chat.state.lock() {
             if let Some(live) = chat.live() {
-                if let Some(context) = live.context() { state.context = Some(context); }
+                if let Some(context) = live.context() { let state = &mut *state; take_context(&mut state.context, &mut state.context_history, context, false); }
                 if let Some(usage) = live.usage() { state.usage = Some(usage); }
             }
         }
@@ -6112,6 +6163,38 @@ mod tests {
         chat.send("after");
         settled(&chat).await;
         assert_eq!(said(&chat), ["hello", "after"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_switch_shows_the_new_models_window_and_a_turn_adds_one_point() {
+        let (adapter, chats) = idle_registry(FakeAdapter::default());
+        let chat = chats.create(adapter.as_ref(), workspace());
+        let context = |chat: &Chat| { let snap = chat.snapshot(); (snap["context"].clone(), snap["contextHistory"].as_array().unwrap().len()) };
+        let (before, points) = context(&chat);
+        assert_eq!((&before["window"], points), (&json!(100_000), 1));
+        chat.set_config(&json!({ "model": "fake/slow" })).unwrap();
+        let (after, points) = context(&chat);
+        assert_eq!((&after["window"], &after["tokens"], points), (&json!(50_000), &before["tokens"], 1), "another window over the same tokens is no turn");
+        chat.send("tool please");
+        settled(&chat).await;
+        let (after, points) = context(&chat);
+        assert!(after["tokens"].as_f64() > before["tokens"].as_f64());
+        assert_eq!(points, 2);
+    }
+
+    #[test]
+    fn a_reading_that_is_no_turn_moves_the_figure_and_not_the_history() {
+        let (mut held, mut history) = (None, Vec::new());
+        let mut take = |reading: Value, running: bool| take_context(&mut held, &mut history, reading, running);
+        let at = |tokens: Value, window: u64| json!({ "tokens": tokens, "window": window, "percent": null });
+        assert_eq!(take(Value::Null, false), None);
+        assert_eq!(take(at(Value::Null, 100), false).unwrap()["interim"], true, "a window alone is no point");
+        assert!(take(at(json!(10), 100), false).unwrap().get("interim").is_none());
+        assert_eq!(take(at(json!(10), 100), false), None);
+        assert_eq!(take(at(json!(20), 100), true).unwrap()["interim"], true);
+        assert!(take(at(json!(20), 100), false).unwrap().get("interim").is_none(), "the turn's end counts a figure a run already showed");
+        assert_eq!(take(Value::Null, false).unwrap(), json!({ "type": "context", "context": null, "interim": true }));
+        assert_eq!(history.len(), 2);
     }
 
     #[tokio::test]

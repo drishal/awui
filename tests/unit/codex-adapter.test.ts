@@ -256,6 +256,11 @@ describe("the codex adapter (scripted app-server)", () => {
     expect(snap.items[1]).toMatchObject({ text: "Fake reply: hello there", streaming: false });
     expect(await live.getUsage()).toMatchObject({ turns: 1, steps: 1, input: 1000, cachedInput: 1000, cacheWrite: 0, output: 400, cost: null });
     expect(await live.getContextUsage()).toEqual({ tokens: 1200, window: 200000, percent: 0.6 });
+    // Codex states a window only with a turn: a switched model's comes from its own catalog, and is unknown without one.
+    await chat.setConfig({ model: "fake-max" });
+    expect(chat.snapshot().context).toBeNull();
+    await chat.setConfig({ model: "fake-1" });
+    expect(chat.snapshot().context).toMatchObject({ window: 200000 });
   });
 
   it("shows a shell call with its category, summary, output, and exit code", async () => {

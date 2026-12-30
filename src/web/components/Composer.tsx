@@ -1178,7 +1178,7 @@ export function Composer({
                 <>
                   <Suspense fallback={null}><ContextPanel part="chapters" chat={chat} given={projectWork} {...leaving(panelActions, () => setWays((n) => n + 1))} /></Suspense>
                   {chat.context ? (
-                    <ContextUsageSection context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} canCompact={caps.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} />
+                    <ContextUsageSection onRefresh={onRefreshModels} context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} canCompact={caps.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} />
                   ) : <p className="stack-row context-none">This harness has not reported its context yet.</p>}
                 </>
               ),
@@ -1670,7 +1670,7 @@ export function Composer({
                   {compactFirst ? "Compact" : "Full"} {formatTokens(chat.context?.tokens ?? 0)}
                 </button>
               ) : null}
-              <ContextRing context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text, images: images.length }} canCompact={caps.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} />
+              <ContextRing onRefresh={onRefreshModels} context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text, images: images.length }} canCompact={caps.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} />
               {busy ? (
                 <RunningSendRow
                   preference={followupMode}

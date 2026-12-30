@@ -180,6 +180,8 @@ export type HarnessEvent =
   | { type: "queue"; queue: QueueState }
   | { type: "notice"; level: "info" | "warning" | "error"; text: string; title?: string; detail?: string; /** The detail is Markdown (Hermes's MoA reference advice). */ detailFormat?: "markdown"; /** Awui's own line with one action (a hit budget): a harness never sends this. */ action?: NoticeAction; /** Say where it belongs instead of guessing from the status (a one-shot command's notice lands before its turn starts). */ ambient?: boolean; /** It woke an idle agent: the work after it is a turn of its own. */ wakes?: boolean }
   | { type: "config"; config: Partial<ChatConfig> }
+  /** The adapter holds a newer context figure: ask it again (`getContextUsage`). */
+  | { type: "context_changed" }
   | { type: "title"; title: string }
   | { type: "session"; nativeId: string }
   | { type: "request"; request: InteractionRequest }
@@ -203,8 +205,8 @@ export interface LiveChat {
   /** Active branch only, rebuilt through the harness's public API. */
   history(): Promise<ChatItem[]>;
   getConfig(): Promise<ChatConfig>;
-  /** Context window occupancy, or null when the harness cannot tell. */
-  getContextUsage(): Promise<ContextUsage | null>;
+  /** Context window occupancy for the model in force, or null when the harness cannot tell. `quick`: asked in the middle of a run, so the total is enough where the parts cost a read of the whole session. */
+  getContextUsage(quick?: boolean): Promise<ContextUsage | null>;
   /** Allowed credential index carried verbatim into native `/session pin`, an action scoped to this attached session. */
   pinAccount?(index: number): Promise<void>;
   /** Session token totals, or null when the harness cannot tell. */
