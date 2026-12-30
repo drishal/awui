@@ -139,7 +139,9 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
             const head = Math.max(floor, (bounds?.top ?? floor) + 8);
             const aboveRoom = chipRect.top - 8 - head;
             const belowRoom = ceiling - chipRect.bottom - 8;
-            const room = Math.max(aboveRoom, belowRoom);
+            // The model picker's own search, filters and foot take 200px, so beside a chip mid-pane its list was a sliver:
+            // it keeps room for three rows and covers the chip instead.
+            const room = Math.max(aboveRoom, belowRoom, face.classList.contains("model-pop") ? 320 : 0);
             face.style.maxHeight = `${Math.max(120, Math.min(room, ceiling - head))}px`;
             const fit = face.offsetHeight;
             const wanted = aboveRoom >= belowRoom ? chipRect.top - 8 - fit : chipRect.bottom + 8;

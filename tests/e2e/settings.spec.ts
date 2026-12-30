@@ -352,6 +352,8 @@ test.describe("shared look in config.yml", () => {
     expect(fitted).not.toBeNull();
     expect(fitted!.top).toBeGreaterThanOrEqual(fitted!.paneTop);
     expect(fitted!.bottom).toBeLessThanOrEqual(fitted!.barTop);
+    // And there is a list to pick from between its head and its foot, however little room the button leaves.
+    expect((await picker.getByRole("listbox", { name: "Models" }).boundingBox())!.height).toBeGreaterThan(80);
     await picker.getByRole("option", { name: /GPT-5\.5 Mini/ }).click();
     await expect(allowed.getByText("fake/acme/gpt-5.5-mini", { exact: true })).toBeVisible();
     await expect(settings.getByText("All models allowed")).toHaveCount(0);
