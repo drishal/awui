@@ -253,6 +253,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         launch.remaining_depth_graph = Some(launch.remaining_depth);
         launch.computer=request.computer.clone();
         launch.role = request.role.clone();
+        launch.role_decides = request.role_decides;
         let mut task = StoredTask {
             id: id.clone(), parent_chat_id: caller.chat_id.clone(), child_chat_id: None, model: request.model.clone(),
             title: request.title.clone().or_else(|| crate::first_line(&request.brief, 120)).unwrap_or_else(|| "Delegated task".into()),
@@ -278,6 +279,8 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
             }
         };
         task.child_chat_id = Some(child.chat_id.clone()); task.child_session_id = child.session_id.clone();task.isolation=child.isolated;
+        // A linked computer's role may have picked another harness than the one asked with.
+        if let Some(harness)=child.harness_id { task.harness_id=harness; }
         if let Some(computer)=task.computer.as_mut() { computer.id=child.computer_id.unwrap_or_else(||computer.id.clone());computer.name=child.computer_name.unwrap_or_else(||computer.name.clone());computer.remote_task=child.remote_task_id; }
         self.ledger.tasks[0] = task.clone(); self.persist().await?;
 
@@ -608,6 +611,8 @@ pub struct DelegateRequest {
     #[serde(default)] pub link_origin: Option<String>,
     #[serde(default)] pub computer: Option<String>,
     #[serde(default)] pub folder: Option<String>,
+    /// Only for a linked computer: `role` was named alone, so that computer's saved role decides the rest.
+    #[serde(default)] pub role_decides: bool,
     /// The mode the child opens in. None lets the host pick the one that asks nobody.
     #[serde(default)] pub permission_mode: Option<String>,
     /// The saved bot or shared profile it answers as.
@@ -644,6 +649,8 @@ pub struct ChildLaunch {
     /// The number of local descendants still permitted below this child, across one link hop.
     pub remaining_depth: u32,
     pub role: Option<String>,
+    /// Only a linked launch carries it: see `DelegateRequest::role_decides`.
+    #[serde(default)] pub role_decides: bool,
     /// Only a linked task carries scope over the wire; local launch scope uses the engine ledger.
     #[serde(default)] pub write_scope: Option<Vec<String>>,
     /// Graph limits are coordinated by awui-http; the transport does not widen them on restart.
@@ -656,7 +663,7 @@ pub struct ChildLaunch {
 }
 impl ChildLaunch {
     pub fn new(harness_id: HarnessId, workspace_path: impl Into<String>, parent: CallContext) -> Self {
-        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None, link_origin: None, target_folder: None, remote_brief: None, remaining_depth: 0, role: None, write_scope: None, remaining_depth_graph: None, computer: None, bot: None, permission_mode: None }
+        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None, link_origin: None, target_folder: None, remote_brief: None, remaining_depth: 0, role: None, role_decides: false, write_scope: None, remaining_depth_graph: None, computer: None, bot: None, permission_mode: None }
     }
 }
 

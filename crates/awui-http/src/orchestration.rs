@@ -548,17 +548,42 @@ impl OrchestrationService {
     pub fn local_adapters(&self)->&[Arc<dyn Adapter>]{&self.inner.host.adapters}
     pub fn router(&self)->&HostRouter<ServerChatHost>{&self.inner.router}
     pub fn local_chats(&self)->&Arc<Chats>{&self.inner.host.chats}
-    pub async fn task_open(&self,mut request:awui_link::protocol::TaskOpenRequest,origin:String,max_tasks:Option<usize>)->Result<awui_link::protocol::TaskOpenResponse,OrchestrationError>{
+    /// What this computer's own saved role makes of a task that named it alone, or None where no roles are saved and
+    /// `role` is only a label. `usable` says which harnesses the linked caller may start here.
+    pub async fn linked_role(&self,request:&awui_link::protocol::TaskOpenRequest,usable:impl Fn(&str)->bool)->Result<Option<awui_orchestrate::roles::LaunchSpec>,OrchestrationError>{
+        let launch=&request.launch;
+        let Some(name)=launch.role.as_deref().filter(|_|launch.role_decides) else{return Ok(None)};
+        let (limits,roles)=self.settings_in(&launch.workspace_path);
+        if roles.is_empty(){return Ok(None)}
+        let invalid=|error:&dyn std::fmt::Display|OrchestrationError::new("invalid_request",error.to_string());
+        let id=awui_orchestrate::RoleId::parse(match awui_orchestrate::roles::agent_slug(name){slug if slug.is_empty()=>name.to_string(),slug=>slug}).map_err(|error|invalid(&error))?;
+        let caller=HarnessId::parse(&launch.harness_id).map_err(|error|invalid(&error))?;
+        let role=roles.iter().find(|role|role.id==id);
+        let primary_harness_available=role.is_none_or(|role|usable(role.harness.as_ref().unwrap_or(&caller).as_str()));
+        let fallback_harness_available=role.and_then(|role|role.fallback_harness.as_ref()).is_some_and(|id|usable(id.as_str()));
+        let models=self.target_models(Path::new(&launch.workspace_path)).await;
+        let mut spec=awui_orchestrate::roles::RoleRegistry::new(&roles,&limits).map_err(|error|OrchestrationError::new("invalid_role",error.to_string()))?
+            .resolve(awui_orchestrate::roles::LaunchRequest{role:Some(id),brief:request.brief.clone().unwrap_or_default(),harness:None,model:None,thinking_level:None,access:None,isolation:None,primary_harness_available,fallback_harness_available},&models,
+                &awui_orchestrate::roles::LaunchSpec{role:awui_orchestrate::RoleId::parse("general").unwrap(),brief:String::new(),harness:caller,model:None,thinking_level:None,access:awui_orchestrate::Access::Write,isolation:awui_orchestrate::Isolation::None,fallback_harness:None},
+                |id|self.inner.host.supports_read_only_open(id)).map_err(|error|OrchestrationError::new("launch_refused",error.to_string()))?;
+        if launch.read_only&&spec.access==awui_orchestrate::Access::Write{return Err(OrchestrationError::new("caller_read_only",format!("Role {} can write, and the chat that asked is in a plan or read-only mode",spec.role)));}
+        // A read-only harness's work always lands in a checkout of its own, whatever the role says.
+        if launch.isolation==awui_link::protocol::TaskIsolation::Worktree{spec.isolation=awui_orchestrate::Isolation::Worktree;}
+        Ok(Some(spec))
+    }
+    pub async fn task_open(&self,mut request:awui_link::protocol::TaskOpenRequest,origin:String,max_tasks:Option<usize>,chosen:Option<awui_orchestrate::roles::LaunchSpec>)->Result<awui_link::protocol::TaskOpenResponse,OrchestrationError>{
         request.remaining_depth=request.remaining_depth.min(self.settings().0.max_depth);
         let launch=request.launch;
         if request.brief.as_deref().is_none_or(|text|text.trim().is_empty()||text.chars().count()>32_000){return Err(OrchestrationError::new("invalid_request","brief must contain 1-32000 characters"));}
         let harness=HarnessId::parse(&launch.harness_id).map_err(|error|OrchestrationError::new("unknown_harness",error.to_string()))?;
         if !self.local_adapters().iter().any(|adapter|adapter.id()==harness.as_str()) {return Err(OrchestrationError::new("unknown_harness",format!("Harness {harness} is unavailable. Available: {}",self.local_adapters().iter().map(|row|row.id()).collect::<Vec<_>>().join(", "))))}
         let workspace=launch.workspace_path.clone();
-        let models=self.target_models(Path::new(&workspace)).await;
-        let (limits,roles)=self.settings_in(&workspace);
-        let role=launch.role.as_deref().map(|id|awui_orchestrate::RoleId::parse(id)).transpose().map_err(|error|OrchestrationError::new("invalid_request",error.to_string()))?;
-        let selected=awui_orchestrate::roles::RoleRegistry::new(&roles,&limits).map_err(|error|OrchestrationError::new("invalid_role",error.to_string()))?.resolve(awui_orchestrate::roles::LaunchRequest{role,brief:request.brief.clone().unwrap(),harness:Some(harness),model:launch.model,thinking_level:launch.thinking_level,access:Some(if launch.read_only{awui_orchestrate::Access::ReadOnly}else{awui_orchestrate::Access::Write}),isolation:Some(match launch.isolation{awui_link::protocol::TaskIsolation::None=>awui_orchestrate::Isolation::None,awui_link::protocol::TaskIsolation::Worktree=>awui_orchestrate::Isolation::Worktree}),primary_harness_available:true,fallback_harness_available:true},&models,&awui_orchestrate::roles::LaunchSpec{role:awui_orchestrate::RoleId::parse("general").unwrap(),brief:String::new(),harness:HarnessId::parse(&launch.harness_id).unwrap(),model:None,thinking_level:None,access:awui_orchestrate::Access::Write,isolation:awui_orchestrate::Isolation::None,fallback_harness:None},|id|self.inner.host.supports_read_only_open(id)).map_err(|error|OrchestrationError::new("launch_refused",error.to_string()))?;
+        let selected=if let Some(chosen)=chosen {chosen} else {
+            let models=self.target_models(Path::new(&workspace)).await;
+            let (limits,roles)=self.settings_in(&workspace);
+            let role=launch.role.as_deref().map(|id|awui_orchestrate::RoleId::parse(id)).transpose().map_err(|error|OrchestrationError::new("invalid_request",error.to_string()))?;
+            awui_orchestrate::roles::RoleRegistry::new(&roles,&limits).map_err(|error|OrchestrationError::new("invalid_role",error.to_string()))?.resolve(awui_orchestrate::roles::LaunchRequest{role,brief:request.brief.clone().unwrap(),harness:Some(harness),model:launch.model,thinking_level:launch.thinking_level,access:Some(if launch.read_only{awui_orchestrate::Access::ReadOnly}else{awui_orchestrate::Access::Write}),isolation:Some(match launch.isolation{awui_link::protocol::TaskIsolation::None=>awui_orchestrate::Isolation::None,awui_link::protocol::TaskIsolation::Worktree=>awui_orchestrate::Isolation::Worktree}),primary_harness_available:true,fallback_harness_available:true},&models,&awui_orchestrate::roles::LaunchSpec{role:awui_orchestrate::RoleId::parse("general").unwrap(),brief:String::new(),harness:HarnessId::parse(&launch.harness_id).unwrap(),model:None,thinking_level:None,access:awui_orchestrate::Access::Write,isolation:awui_orchestrate::Isolation::None,fallback_harness:None},|id|self.inner.host.supports_read_only_open(id)).map_err(|error|OrchestrationError::new("launch_refused",error.to_string()))?
+        };
         let client=awui_orchestrate::RequestId::parse(&request.client_request_id).map_err(|error|OrchestrationError::new("invalid_request",error.to_string()))?;
         let _admission=self.inner.linked_open.lock().await;
         let parent=CallContext{chat_id:ChatId::parse(format!("link-task-{origin}-{client}")).unwrap(),session_id:Some(SessionId::parse(format!("link:{origin}:{client}")).unwrap()),harness_id:selected.harness.clone(),workspace_path:workspace.clone(),title:request.parent_title.clone(),depth:0,link_origin:false,remaining_depth:Some(request.remaining_depth)};
@@ -571,7 +596,7 @@ impl OrchestrationService {
             let live=engine.ledger.tasks.iter().filter(|task|task.depth==1&&task.state.is_live()&&task.computer.as_ref().is_some_and(|computer|computer.owns_link_origin(&origin))).count();
             if max_tasks.is_some_and(|maximum|live>=maximum){return Err(OrchestrationError::new("too_many_tasks","This caller has reached its live linked task limit"));}
         }
-        let child=self.inner.host.spawn(ChildLaunch{harness_id:selected.harness.clone(),workspace_path:workspace.clone(),model:selected.model.clone(),thinking_level:selected.thinking_level.clone(),isolation:selected.isolation,read_only:launch.read_only,delegated:true,parent_chat_id:parent.clone(),client_request_id:Some(client.clone()),link_origin:Some(client.to_string()),target_folder:None,remote_brief:None,remaining_depth:request.remaining_depth,role:launch.role.clone(),write_scope:launch.write_scope.clone(),remaining_depth_graph:Some(request.remaining_depth),computer:None,bot:None,permission_mode:None}).await?;
+        let child=self.inner.host.spawn(ChildLaunch{harness_id:selected.harness.clone(),workspace_path:workspace.clone(),model:selected.model.clone(),thinking_level:selected.thinking_level.clone(),isolation:selected.isolation,read_only:launch.read_only,delegated:true,parent_chat_id:parent.clone(),client_request_id:Some(client.clone()),link_origin:Some(client.to_string()),target_folder:None,remote_brief:None,remaining_depth:request.remaining_depth,role:launch.role.clone(),role_decides:false,write_scope:launch.write_scope.clone(),remaining_depth_graph:Some(request.remaining_depth),computer:None,bot:None,permission_mode:None}).await?;
         let session=child.session_id.as_ref().map(|id|id.to_string()).ok_or_else(||OrchestrationError::new("task_open_failed","The target child has no native session"))?;
         let isolated=child.isolated.clone();
         let chat=self.local_chats().get(child.chat_id.as_str()).ok_or_else(||OrchestrationError::new("chat_not_found","The linked child was not registered"))?;

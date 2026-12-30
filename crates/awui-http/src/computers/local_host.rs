@@ -571,8 +571,14 @@ impl LocalComputerHost {
         }).collect()
     }
 
+    /// The agents a linked caller may name: those offered everywhere, and a project's own only where a granted folder is that project.
     fn user_roles(&self) -> Vec<awui_orchestrate::roles::DelegationRole> {
-        self.state.user_config().map(|config| config.config.orchestration.map(|settings|settings.delegation_roles()).unwrap_or_else(||self.state.config().roles.clone())).unwrap_or_else(||self.state.config().roles.clone())
+        let Some(orchestration)=self.state.orchestration() else {return Vec::new()};
+        let mut roles=orchestration.settings_in("").1;
+        for folder in self.folders() {
+            for role in orchestration.settings_in(&folder.path).1 { if !roles.iter().any(|known|known.id==role.id) { roles.push(role); } }
+        }
+        roles
     }
 
     fn folders(&self) -> Vec<WorkspaceInfo> {
@@ -765,7 +771,7 @@ fn overview_event(event: &Value, host: &LocalComputerHost) -> Option<OverviewEve
 
 fn normalize_remote(value:&str)->String {value.trim().trim_end_matches('/').trim_end_matches(".git").strip_prefix("git@").map(|rest|rest.replace(':',"/")).unwrap_or_else(||value.trim().trim_end_matches('/').trim_end_matches(".git").into())}
 fn orchestration_link(error:awui_orchestrate::lifecycle::OrchestrationError)->LinkError {
-    let code=match error.code.as_str() {"unknown_task"|"chat_not_found"=>ErrorCode::NotFound,"no_second_hop"=>ErrorCode::NoSecondHop,"read_only_unsupported"|"mode_escalation_denied"|"forbidden"=>ErrorCode::Forbidden,"max_depth"|"too_many_tasks"|"limit"=>ErrorCode::Limit,_=>ErrorCode::InvalidParams};
+    let code=match error.code.as_str() {"unknown_task"|"chat_not_found"=>ErrorCode::NotFound,"no_second_hop"=>ErrorCode::NoSecondHop,"read_only_unsupported"|"mode_escalation_denied"|"forbidden"|"caller_read_only"=>ErrorCode::Forbidden,"max_depth"|"too_many_tasks"|"limit"=>ErrorCode::Limit,_=>ErrorCode::InvalidParams};
     LinkError::new(code,error.message)
 }
 
@@ -1044,9 +1050,6 @@ impl LocalHost for LocalComputerHost {
             if request.routing.computer.is_some() {return Err(refusal(ErrorCode::NoSecondHop,"This task arrived over a link. Delegate on this computer instead."));}
             let Some(orchestration)=self.state.orchestration() else{return Err(unsupported("task.open"))};
             let caller=self.caller_of()?;
-            let adapter=self.state.adapter_for(&request.launch.harness_id).filter(|adapter|self.harness_granted(adapter.as_ref())).ok_or_else(||refusal(ErrorCode::Forbidden,"This harness is not granted to the linked caller"))?;
-            if self.grant.ceiling.unwrap_or(PermissionCeiling::ReadOnly)!=PermissionCeiling::AutoEdit&&!request.launch.read_only{return Err(refusal(ErrorCode::Forbidden,"A linked task cannot exceed the read-only ceiling"));}
-            if request.launch.read_only&&!adapter.capabilities().supports_read_only_open{return Err(refusal(ErrorCode::Unsupported,"This harness cannot open read-only"));}
             let workspace= if let Some(folder)=request.routing.folder.as_deref() {
                 let path=Path::new(folder);
                 self.grant.resolve_path(path,&self.state.config().workspace_roots).map_err(|error|refusal(ErrorCode::Forbidden,error.to_string()))?
@@ -1058,7 +1061,16 @@ impl LocalHost for LocalComputerHost {
             };
             let mut request=request;
             request.launch.workspace_path=workspace.to_string_lossy().into_owned();
-            let mut opened=orchestration.task_open(request,caller,self.grant.max_tasks).await.map_err(orchestration_link)?;
+            // The role decides first: the grant below is held against what will really run, not against what the caller runs.
+            let chosen=orchestration.linked_role(&request,|id|self.state.adapter_for(id).is_some_and(|adapter|self.harness_granted(adapter.as_ref()))).await.map_err(orchestration_link)?;
+            if let Some(spec)=&chosen {
+                request.launch.harness_id=spec.harness.to_string();
+                request.launch.read_only=spec.access==awui_orchestrate::Access::ReadOnly;
+            }
+            let adapter=self.state.adapter_for(&request.launch.harness_id).filter(|adapter|self.harness_granted(adapter.as_ref())).ok_or_else(||refusal(ErrorCode::Forbidden,"This harness is not granted to the linked caller"))?;
+            if self.grant.ceiling.unwrap_or(PermissionCeiling::ReadOnly)!=PermissionCeiling::AutoEdit&&!request.launch.read_only{return Err(refusal(ErrorCode::Forbidden,"A linked task cannot exceed the read-only ceiling"));}
+            if request.launch.read_only&&!adapter.capabilities().supports_read_only_open{return Err(refusal(ErrorCode::Unsupported,"This harness cannot open read-only"));}
+            let mut opened=orchestration.task_open(request,caller,self.grant.max_tasks,chosen).await.map_err(orchestration_link)?;
             let attached=self.task_attach(TaskAttachRequest{remote_task_id:opened.remote_task_id.clone(),after_seq:None,stream:None}).await?;
             opened.attach=attached;
             Ok(opened)

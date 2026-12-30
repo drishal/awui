@@ -845,7 +845,7 @@ parsing the words:
 | `store_failed` | 500 | the task record could not be written, so nothing started |
 | `unsupported` | 400 | that harness has no permission modes |
 | `bad_scope` | 400 | a `writeScope` pattern holds `..`; name paths inside the project |
-| `caller_read_only` | 403 | a read-only harness may not delegate |
+| `caller_read_only` | 403 | a chat in a plan or read-only mode asked for work that writes, here or on a linked computer |
 | `not_your_bot` | 403 | `routine_propose` named a bot other than the caller's own |
 | `not_top_level` | 403 | `role_propose` from a delegated child, a bot's thread, or a hidden chat |
 | `invalid_role` | 400 | a role that Settings would refuse, or a role name the config does not hold |

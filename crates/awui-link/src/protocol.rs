@@ -643,7 +643,12 @@ pub struct TaskLaunch {
     pub model: Option<String>,
     pub thinking_level: Option<String>,
     pub role: Option<String>,
+    /// The caller named the role and nothing else, so the target's saved role decides harness, model, access and isolation.
+    /// Without it `role` beside the (always present) harness is a label; an older target ignores this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub role_decides: bool,
     pub isolation: TaskIsolation,
+    /// With `role_decides`: the caller may only start read-only work, so a role that writes is refused.
     pub read_only: bool,
     pub write_scope: Option<Vec<String>>,
 }

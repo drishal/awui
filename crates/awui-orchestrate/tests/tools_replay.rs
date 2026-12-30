@@ -229,6 +229,18 @@ async fn a_delegation_reaches_the_harness_model_mode_and_project_it_names() {
     }
     context.caller_kind = awui_orchestrate::tools::OrchCallerKind::ReadOnlyPermission;
     assert_eq!(dispatch(call("delegate_task", json!({"brief":"hold", "access":"write"})), &mut engine, &context, &mut services).await.unwrap_err().code, "caller_read_only");
+    // The same over a link: only read-only work, and a role named alone goes with that limit for the other computer to hold.
+    for arguments in [json!({"brief":"hold", "computer":"desk"}), json!({"brief":"hold", "computer":"desk", "role":"fixer", "access":"write"})] {
+        assert_eq!(dispatch(call("delegate_task", arguments), &mut engine, &context, &mut services).await.unwrap_err().code, "caller_read_only");
+    }
+    for (arguments, decides, read_only) in [
+        (json!({"brief":"hold", "computer":"desk", "role":"explorer"}), true, true),
+        (json!({"brief":"hold", "computer":"desk", "role":"review", "harness":"codex", "access":"read-only"}), false, true),
+    ] {
+        dispatch(call("delegate_task", arguments), &mut engine, &context, &mut services).await.unwrap();
+        let launch = host.launches.lock().unwrap().last().unwrap().clone();
+        assert_eq!((launch.role_decides, launch.read_only), (decides, read_only));
+    }
 }
 
 #[tokio::test]

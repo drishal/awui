@@ -87,6 +87,7 @@ pub fn orch_tools() -> Vec<OrchTool> { catalogue().tools }
 pub fn instructions() -> String { catalogue().instructions }
 pub fn orchestration_mcp_tool_names() -> Vec<String> { orch_tools().iter().map(|tool| format!("mcp__{MCP_SERVER_NAME}__{}", tool.name)).collect() }
 
+pub const READ_ONLY_CALLER: &str = "This chat is in a plan or read-only mode, so it can only start read-only work: pass access \"read-only\"";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrchCallerKind { Normal, ReadOnlyPermission, ReadOnlyHarness }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,11 +324,6 @@ pub struct ComputerProfile {
     pub folders: Vec<String>,
 }
 
-impl ComputerProfile {
-    /// Whether a call's `computer` means this one: its id, its name, or the start of its id (as the link's own host matches).
-    fn is(&self, name: &str) -> bool { self.id.eq_ignore_ascii_case(name) || self.name.eq_ignore_ascii_case(name) || (name.len() >= 6 && self.id.starts_with(&name.to_ascii_lowercase())) }
-}
-
 impl DispatchContext {
     pub fn new(caller: CallContext) -> Self {
         let launch = LaunchSpec { role: RoleId::parse("general").expect("caller role"), brief: String::new(), harness: caller.harness_id.clone(), model: None, thinking_level: None, access: crate::Access::Write, isolation: Isolation::None, fallback_harness: None };
@@ -452,15 +448,14 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                     return Err(OrchestrationError::new("invalid_request", "profile, permissionMode and workspaceId name things on this computer; a linked one is given harness, model, role and folder"));
                 }
                 let harness = args.harness.as_deref().map(|name| HarnessId::parse(name.strip_prefix("harness:").unwrap_or(name)).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
-                // The link always carries a harness, so only this side can tell a role named alone (a typo when unknown) from a label beside a target.
-                if let Some(role) = args.role.as_deref().filter(|_| args.harness.is_none() && args.model.is_none() && args.thinking_level.is_none())
-                    && let Some(computer) = args.computer.as_deref().and_then(|name| context.computers.iter().find(|row| row.is(name)))
-                    && !computer.roles.is_empty() && !computer.roles.iter().any(|id| id == role) {
-                    return Err(OrchestrationError::new("launch_refused", format!("{role}: unknown role on {}. Valid role ids: {}", computer.name, computer.roles.join(", "))));
-                }
+                // Its roles are its own, so that computer looks this one up; here it is only known whether anything was named beside it.
+                let role_decides = args.role.is_some() && harness.is_none() && args.model.is_none() && args.thinking_level.is_none() && args.access.is_none() && args.isolation.is_none();
+                let read_only_caller = context.caller_kind == OrchCallerKind::ReadOnlyPermission;
+                let access = args.access.or(if role_decides { read_only_caller.then_some(crate::Access::ReadOnly) } else { Some(context.caller_launch.access) });
+                if read_only_caller && access != Some(crate::Access::ReadOnly) { return Err(OrchestrationError::new("caller_read_only", READ_ONLY_CALLER)); }
                 DelegateRequest {
                     brief: args.brief.clone(), harness: harness.or_else(|| Some(context.caller_launch.harness.clone())), model: args.model, thinking_level: args.thinking_level,
-                    role: args.role.clone(), access: Some(args.access.unwrap_or(context.caller_launch.access)), computer: args.computer, folder: args.folder, ..base
+                    role: args.role.clone(), role_decides, access, computer: args.computer, folder: args.folder, ..base
                 }
             } else {
                 // A role names an agent by its name too ("Rust reviewer"), so it is read as the agent's slug.
@@ -479,7 +474,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                 }
                 let spec = RoleRegistry::new(&context.roles, &context.limits).map_err(|error| OrchestrationError::new("invalid_role", error.to_string()))?
                     .resolve(launch, &context.targets, &context.caller_launch, |harness| context.read_only_harnesses.contains(harness)).map_err(|error| OrchestrationError::new("launch_refused", error.to_string()))?;
-                if context.caller_kind == OrchCallerKind::ReadOnlyPermission && spec.access == crate::Access::Write { return Err(OrchestrationError::new("caller_read_only", "This chat is in a plan or read-only mode, so it can only start read-only work: pass access \"read-only\"")); }
+                if context.caller_kind == OrchCallerKind::ReadOnlyPermission && spec.access == crate::Access::Write { return Err(OrchestrationError::new("caller_read_only", READ_ONLY_CALLER)); }
                 let permission_mode = choice.as_ref().and_then(|choice| choice.permission_mode.clone());
                 if args.permission_mode.is_some() && spec.access == crate::Access::ReadOnly && !is_read_only_permission_mode(permission_mode.as_deref()) { return Err(OrchestrationError::new("invalid_request", "A read-only child keeps its harness's read-only mode; leave permissionMode out")); }
                 // A saved role that is an agent keeps that agent's identity on the task (its spend caps, its Team rows).

@@ -491,11 +491,49 @@ async fn remote_delegation_report_and_cancel_round_trip() {
     assert_eq!(result.data["task"]["outcome"],"cancelled");
     let session=computers.b.app_state().orchestration().unwrap().tasks_json(&computers.b.app_state().chats().list().into_iter().find(|chat|chat.is_hidden()).unwrap()).await;
     let _=session;
-    let unknown=Box::new(TwoComputers::start("bad-role").await);
-    unknown.link().await;
-    let parent=unknown.parent(&unknown.a).await;
-    let error=unknown.tool_call(&unknown.a,parent,"delegate_task",json!({"computer":"B","brief":"unknown role","role":"missing-role","folder":unknown.root.join("b/allowed").to_string_lossy()})).await.unwrap_err();
-    assert!(error.message.contains("missing-role")&&error.message.contains("explorer"),"the refusal names the role and the valid ones: {error:?}");
+}
+
+/// A role named alone is the other computer's to decide: its config roles and its agents, with their access, never the caller's.
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_role_named_alone_is_the_linked_computers_own() {
+    let computers=Box::new(TwoComputers::start("bad-role").await);
+    let made=http(&computers.b,"POST","/api/bots",Some(json!({"name":"Rust digger","harnessId":"fake","instructions":"Dig deep.","route":"Digging."}))).await;
+    assert!((200..300).contains(&made.0),"{made:?}");
+    computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let parent=computers.parent(&computers.a).await;
+    let folder=computers.root.join("b/allowed").to_string_lossy().into_owned();
+    let ask=|role:&str,more:Value|{let mut args=json!({"computer":"B","brief":format!("work for {role}"),"role":role,"folder":folder});args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());args};
+    let listed=computers.tool(&computers.a,parent.clone(),"list_profiles",json!({})).await;
+    assert!(listed.text.contains("explorer")&&listed.text.contains("rust-digger"),"{listed:?}");
+
+    for (role,prompt,access) in [("explorer","Read only.","read-only"),("Rust digger","Dig deep.","write")] {
+        let started=computers.tool(&computers.a,parent.clone(),"delegate_task",ask(role,json!({}))).await;
+        assert_eq!((&started.data["role"],&started.data["host"],&started.data["harnessId"]),(&json!(role),&json!("B"),&json!("fake")),"{started:?}");
+        let brief=format!("work for {role}");
+        let child=computers.b.app_state().chats().list().into_iter().find(|chat|chat.items().iter().any(|item|item["kind"]=="user"&&item["text"].as_str().is_some_and(|text|text.contains(&brief)))).expect("the child on B");
+        let sent=child.items().iter().find(|item|item["kind"]=="user").unwrap()["text"].as_str().unwrap().to_string();
+        assert!(sent.contains(prompt),"B's own instructions lead the brief: {sent}");
+        let origin=child.lineage().unwrap()["linkOrigin"].as_str().unwrap().to_string();
+        let caller=computers.b.app_state().computers().unwrap().records()[0].fingerprint.clone();
+        let task=computers.b.app_state().orchestration().unwrap().link_task(&origin,&caller).await.unwrap();
+        assert_eq!(serde_json::to_value(task.access).unwrap(),access,"{task:?}");
+    }
+
+    let error=computers.tool_call(&computers.a,parent.clone(),"delegate_task",ask("missing-role",json!({}))).await.unwrap_err();
+    assert!(error.message.contains("missing-role")&&error.message.contains("explorer")&&error.message.contains("rust-digger"),"the refusal names the role and the valid ones: {error:?}");
+    let error=computers.tool_call(&computers.a,parent.clone(),"delegate_task",ask("explorer",json!({"harness":"fake"}))).await.unwrap_err();
+    assert!(error.message.contains("cannot be combined"),"{error:?}");
+    computers.tool(&computers.a,parent.clone(),"delegate_task",ask("review",json!({"harness":"fake"}))).await;
+
+    // A read-only caller's task never becomes a role that writes; the target says so, whatever the caller's server checked.
+    use awui_link::protocol::*;
+    let service=computers.a.app_state().computers().unwrap();
+    let b=fp_of_b(&computers).await;
+    let open=|role:&str|TaskOpenRequest{routing:TaskRouting{computer:None,folder:Some(folder.clone())},launch:TaskLaunch{harness_id:"fake".into(),workspace_path:folder.clone(),model:None,thinking_level:None,role:Some(role.into()),role_decides:true,isolation:TaskIsolation::None,read_only:true,write_scope:None},brief:Some("look".into()),client_request_id:format!("plan-{role}"),remaining_depth:0,parent_title:None};
+    service.call::<_,TaskOpenResponse>(&b,LinkMethod::TaskOpen,&open("explorer")).await.unwrap();
+    let error=service.call::<_,TaskOpenResponse>(&b,LinkMethod::TaskOpen,&open("rust-digger")).await.unwrap_err();
+    assert!(error.message().contains("plan or read-only mode"),"{error:?}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]

@@ -96,6 +96,14 @@ other side learns when reachable).
   (`handoff.source`, authorized by the calling computer and the continuation id
   the source recorded when it sent the seed). Delegated rows on the target carry the
   computer's name.
+- **Its agents**: `list_profiles` lists them under `computer:<name>`, and
+  `delegate_task` with `computer` and a `role` alone starts that one: the target's
+  own agent decides harness, model, access and isolation, and its grant to this
+  computer is held against that. An unknown name is refused with the valid ones. A
+  role named beside a `harness`, `model` or `thinkingLevel` is only a label, as it is
+  locally. An agent limited to some projects is listed only when one of them is a
+  granted folder. The agent's own caps (`maxConcurrent` and the like) and spend
+  limits are not counted for linked tasks; the link's task limit is.
 - **SSH**: the link itself is TLS, not SSH; nothing is tunneled over a shell.
   A computer reached only over SSH is not a linked computer — pair it instead
   if it runs awui.

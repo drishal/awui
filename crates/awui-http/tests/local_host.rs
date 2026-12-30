@@ -199,7 +199,7 @@ async fn an_overview_initial_page_is_metadata_only_and_has_a_true_replay_cursor(
 }
 
 fn task_request(root:&std::path::Path,id:&str,brief:&str)->TaskOpenRequest {
-    TaskOpenRequest{routing:TaskRouting{computer:None,folder:Some(root.join("one").to_string_lossy().into_owned())},launch:TaskLaunch{harness_id:"fake".into(),workspace_path:root.join("one").to_string_lossy().into_owned(),model:None,thinking_level:None,role:None,isolation:TaskIsolation::None,read_only:true,write_scope:None},brief:Some(brief.into()),client_request_id:id.into(),remaining_depth:2,parent_title:Some("Leader".into())}
+    TaskOpenRequest{routing:TaskRouting{computer:None,folder:Some(root.join("one").to_string_lossy().into_owned())},launch:TaskLaunch{harness_id:"fake".into(),workspace_path:root.join("one").to_string_lossy().into_owned(),model:None,thinking_level:None,role:None,role_decides:false,isolation:TaskIsolation::None,read_only:true,write_scope:None},brief:Some(brief.into()),client_request_id:id.into(),remaining_depth:2,parent_title:Some("Leader".into())}
 }
 fn decision(id:&str,brief:&str)->TaskDecisionRequest {
     TaskDecisionRequest{remote_task_id:id.into(),decision:Decision{decision_id:brief.into(),question:"Approve this target?".into(),message:None,kind:DecisionKind::Confirm,options:Vec::new()}}

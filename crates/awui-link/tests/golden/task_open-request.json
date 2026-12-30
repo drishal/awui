@@ -7,6 +7,7 @@
     "model": "fake/test",
     "thinkingLevel": "high",
     "role": "implementer",
+    "roleDecides": true,
     "isolation": "worktree",
     "readOnly": false,
     "writeScope": [
