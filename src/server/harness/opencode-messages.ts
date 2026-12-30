@@ -101,7 +101,7 @@ export function delegationResult(input: unknown, metadata: unknown, output: stri
   const model = isObj(meta.model) && str(meta.model.providerID) && (str(meta.model.modelID) || str(meta.model.id)) ? `${str(meta.model.providerID)}/${str(meta.model.modelID) || str(meta.model.id)}` : undefined;
   const state = str(meta.status);
   const status = failed ? "failed" : state && !/complete/.test(state) ? state : "done";
-  return { id: child, index: 0, agent: delegateAgent(input), status, ...(model ? { model } : {}), ...(output.trim() ? { output } : {}) };
+  return { id: child, index: 0, agent: delegateAgent(input), status, ...(model ? { model } : {}), ...(output.trim() && status !== "running" ? { output } : {}) };
 }
 
 /** A finished call's structured side: an edit's patches as one unified diff (resultDiff reads `diff`). */

@@ -216,6 +216,8 @@ impl Attached {
         }
     }
 }
+/// How long a stop waits for the session's agents to end before it ends the session's own run.
+const CHILD_STOP: std::time::Duration = std::time::Duration::from_secs(2);
 /// The first wait before a background restart, doubled for each start that did not last, and its bound.
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const RESTART_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
@@ -810,7 +812,21 @@ impl LiveChat for OpenCodeChat {
         let id = self.wait_identity();
         if id.is_empty() { return; }
         let Some(connection) = self.shared.conn() else { return };
-        let _ = tokio::task::spawn_blocking(move || { let _=connection.call("POST",&format!("/api/session/{id}/interrupt"),Some(json!({}))); });
+        let shared = Arc::clone(&self.shared);
+        let _ = tokio::task::spawn_blocking(move || {
+            // OpenCode's interrupt ends the session's own run and leaves its background agents working. An agent's end is
+            // a message to the session, which wakes it: they are ended before the session is, so it takes that message
+            // with it.
+            let working = || shared.delegations.lock().map(|delegations| delegations.working()).unwrap_or_default();
+            let stop_children = || {
+                for child in working() { let _=connection.call("POST",&format!("/api/session/{child}/interrupt"),Some(json!({}))); }
+                let by = std::time::Instant::now() + CHILD_STOP;
+                while !working().is_empty() && std::time::Instant::now() < by { std::thread::sleep(std::time::Duration::from_millis(20)); }
+            };
+            stop_children();
+            let _=connection.call("POST",&format!("/api/session/{id}/interrupt"),Some(json!({})));
+            stop_children(); // one the run started meanwhile
+        });
     }
     /// Take back every queued prompt and queue these instead.
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
@@ -1613,6 +1629,24 @@ mod tests {
     }
     fn answered(chat:&crate::chats::Chat,text:&str)->bool { chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some(text)) }
     fn done_with(chat:&crate::chats::Chat,text:&str)->bool { chat.status()==crate::chats::Status::Idle && answered(chat,text) }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agent_works_on_after_its_call_and_a_stop_ends_it_without_waking_the_chat() {
+        let scene = Scene::new("opencode-behind");
+        let chat = scene.chat(None);
+        let run = |n: usize| chat.items().into_iter().filter(|item| item["kind"] == "tool").nth(n).map(|tool| tool["subagents"]["runs"][0].clone()).unwrap_or_default();
+        chat.send("send an agent");
+        until(|| run(0)["status"] == "running" && answered(&chat, "SENT")).await;
+        until(|| done_with(&chat, "NOTED")).await;
+        assert_eq!((&run(0)["agent"], &run(0)["status"], &run(0)["output"]), (&json!("explorer"), &json!("done"), &json!("AGENT ANSWER")));
+        chat.send("send an agent, hold");
+        until(|| run(1)["status"] == "running").await;
+        chat.abort_and_wait().await;
+        until(|| chat.status() == crate::chats::Status::Idle && run(1)["status"] == "stopped").await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(chat.status(), crate::chats::Status::Idle);
+        assert_eq!(chat.items().iter().filter(|item| item["text"] == "NOTED").count(), 1);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_background_command_is_a_job_and_its_end_one_line_that_starts_the_next_turn() {

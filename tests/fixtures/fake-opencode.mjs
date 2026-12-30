@@ -265,6 +265,12 @@ async function turn(s, text) {
     );
     return r.stop;
   }
+  if (/send an agent/.test(text)) {
+    await step([{ tool: { name: "subagent", input: { agent: "explorer", description: "Look around", prompt: text }, behind: true } }]);
+    while (/hold/.test(text) && !r.stop) await sleep(10);
+    await step([{ text: "SENT" }]);
+    return r.stop;
+  }
   if (/tool/.test(text)) await step([{ reasoning: "read it first", tool: { name: "read", input: { path: "README.md" }, output: "Read file README.md\n1: # Fake" } }]);
   if (/edit/.test(text))
     await step([
@@ -359,6 +365,13 @@ async function tool(s, message, spec) {
   emit("session.tool.input.started", { sessionID: s.id, assistantMessageID: message.id, id: callId, name: spec.name }, loc);
   emit("session.tool.input.ended", { sessionID: s.id, assistantMessageID: message.id, id: callId, text: JSON.stringify(spec.input) }, loc);
   emit("session.tool.called", { sessionID: s.id, assistantMessageID: message.id, id: callId, input: spec.input, executed: false }, loc);
+  if (spec.behind) {
+    const child = agentBehind(s, callId, spec.input);
+    const text = `The subagent is working in the background (sessionID: ${child}).`;
+    part.state = { status: "completed", input: spec.input, content: [{ type: "text", text }], metadata: { sessionID: child, status: "running", truncated: false } };
+    emit("session.tool.success", { sessionID: s.id, assistantMessageID: message.id, id: callId, content: part.state.content, metadata: part.state.metadata, executed: false }, loc);
+    return;
+  }
   if (spec.delegate) {
     const output = await subagent(s, callId, spec.input);
     part.state = { status: "completed", input: spec.input, content: [{ type: "text", text: output.text }], metadata: { sessionID: output.child, status: "completed", truncated: false } };
@@ -395,6 +408,26 @@ async function tool(s, message, spec) {
   part.state = { status: "completed", input: spec.input, content: [{ type: "text", text: spec.output }], metadata: { truncated: false, ...(spec.metadata ?? {}) } };
   part.time.completed = Date.now();
   emit("session.tool.success", { sessionID: s.id, assistantMessageID: message.id, id: callId, content: part.state.content, metadata: part.state.metadata, executed: false }, loc);
+}
+
+/** What OpenCode 2.6 makes of every `subagent` call: the call returns at once, and the agent's end is a message that wakes its parent. */
+function agentBehind(parent, callId, input) {
+  const child = id("ses");
+  const s = { ...parent, id: child, parentID: parent.id, agent: input.agent, title: input.description, messages: [], cost: 0, time: { created: Date.now(), updated: Date.now() } };
+  state.sessions[child] = s;
+  const run = runOf(child);
+  emit("session.created", { sessionID: child, parentID: parent.id, title: s.title, location: s.location });
+  emit("session.tool.progress", { sessionID: parent.id, id: callId, metadata: { sessionID: child, status: "running" } }, s.location.directory);
+  emit("session.execution.started", { sessionID: child });
+  void (async () => {
+    for (let i = 0; !run.stop && (i < 20 || input.prompt.includes("hold")); i += 1) await sleep(10);
+    if (!run.stop) emit("session.text.ended", { sessionID: child, assistantMessageID: id("msg"), ordinal: 0, text: "AGENT ANSWER" }, s.location.directory);
+    const ended = run.stop ? "cancelled" : "completed";
+    const text = `<background-result kind="subagent" sessionID="${child}" state="${ended}" description="${input.description}">\n${run.stop ? "Subagent cancelled" : "AGENT ANSWER"}\n</background-result>`;
+    enqueueItem(parent, "synthetic", { text, description: input.description, metadata: { source: "subagent", childID: child, agent: input.agent, state: ended } }, "queue");
+    emit(run.stop ? "session.execution.interrupted" : "session.execution.succeeded", { sessionID: child, ...(run.stop ? { reason: "user" } : {}) });
+  })();
+  return child;
 }
 
 /** A child session run by a subagent call, as oh-my-opencode-slim's `subagent` does. */

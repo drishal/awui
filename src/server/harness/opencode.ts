@@ -87,6 +87,7 @@ const PAGE = 200;
 const MAX_MESSAGES = 5000;
 /** How long Stop waits for OpenCode to say the run ended. */
 const ABORT_WAIT_MS = 10_000;
+const CHILD_STOP_MS = 2_000;
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -441,10 +442,12 @@ class OpenCodeChat implements LiveChat {
           if (child && !delegation.child) this.adopt(str(d.id), child);
           const known = child ? this.children.get(child) : undefined;
           const row = delegationResult(delegation.input, { ...(isObj(d.metadata) ? d.metadata : {}), ...(child ? { sessionID: child } : {}) }, result.output, failed);
-          // A background run goes on after its call returns: it is still running, and reports on.
-          const background = isObj(delegation.input) && delegation.input.background === true;
-          if (row) details = { ...(details ?? {}), results: [{ ...(known ? this.runRow(known) : {}), ...row, ...(background && known?.status === "running" ? { status: "running" } : {}) }] };
-          if (!background || known?.status !== "running") {
+          // A background run goes on after its call returns: it is still running, and reports on. OpenCode 2.6 runs every
+          // agent so unless told not to, and says it in the result's `status`.
+          const background = (isObj(delegation.input) && delegation.input.background === true) || row?.status === "running";
+          const goesOn = background && !failed && known?.status === "running" && known.callId === str(d.id);
+          if (row) details = { ...(details ?? {}), ...(goesOn ? { background: true } : {}), results: [{ ...(known ? this.runRow(known) : {}), ...row, ...(goesOn ? { status: "running" } : {}) }] };
+          if (!goesOn) {
             this.delegations.delete(str(d.id));
             if (child && known?.status !== "running") this.children.delete(child);
           }
@@ -858,8 +861,21 @@ class OpenCodeChat implements LiveChat {
       this.settledWaiters.push(resolve);
       setTimeout(resolve, ABORT_WAIT_MS).unref?.();
     });
+    await this.stopChildren();
     await this.server.call("POST", `/api/session/${this.sessionId}/interrupt`);
+    await this.stopChildren(); // one the run started meanwhile
     await settled;
+  }
+
+  /**
+   * OpenCode's interrupt ends the session's own run and leaves its background agents working. An agent's end is a message
+   * to the session, which wakes it: they are ended before the session is, so it takes that message with it.
+   */
+  private async stopChildren(): Promise<void> {
+    const working = [...this.children].filter(([, child]) => child.status === "running");
+    await Promise.all(working.map(([id]) => this.server.call("POST", `/api/session/${id}/interrupt`).catch(() => undefined)));
+    const by = Date.now() + CHILD_STOP_MS;
+    while (working.some(([, child]) => child.status === "running") && Date.now() < by) await new Promise((resolve) => setTimeout(resolve, 20));
   }
 
   /** Take back every queued prompt and queue these instead (text only). */
@@ -930,7 +946,8 @@ class OpenCodeChat implements LiveChat {
     this.dialogs.cancelAll();
     this.compactWaiter?.("Closed");
     this.compactWaiter = null;
-    // As the other harnesses' children do when their chat closes: the run stops with it.
+    // As the other harnesses' children do when their chat closes: the run stops with it, and its agents.
+    await this.stopChildren();
     if (this.running && this.sessionId) await this.server.call("POST", `/api/session/${this.sessionId}/interrupt`).catch(() => undefined);
     for (const resolve of this.settledWaiters.splice(0)) resolve();
     for (const child of this.children.values()) child.unsubscribe();

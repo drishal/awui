@@ -142,8 +142,12 @@ impl Delegations {
         known.returned = true;
         let background = known.background;
         let child = known.child.as_ref().and_then(|child| self.children.get(child));
-        // A background run goes on after its call returns: it is still running, and reports on.
-        let running = background && child.is_some_and(|child| child.status == "running");
+        // A background run goes on after its call returns: it is still running, and reports on. OpenCode 2.6 runs every
+        // agent so unless told not to, and says it in the result's `status`.
+        let status = details.as_deref().and_then(|details| details["results"][0]["status"].as_str());
+        let running = (background || status == Some("running")) && status != Some("failed") && child.is_some_and(|child| child.status == "running");
+        let mut details = details;
+        if let Some(details) = details.as_deref_mut().filter(|details| running && details.is_object()) { details["background"] = json!(true); }
         if let (Some(child), Some(row)) = (child, details.and_then(|details| details["results"].get_mut(0)).and_then(Value::as_object_mut)) {
             for (key, value) in child.row(now).as_object().into_iter().flatten() {
                 if row.get(key).is_none_or(|said| said.as_str().is_some_and(|said| said.trim().is_empty())) { row.insert(key.clone(), value.clone()); }
@@ -151,6 +155,11 @@ impl Delegations {
             if running { row.insert("status".to_string(), json!("running")); }
         }
         if !running { self.forget(call); }
+    }
+
+    /// The child sessions still at work.
+    pub fn working(&self) -> Vec<String> {
+        self.children.iter().filter(|(_, child)| child.status == "running").map(|(id, _)| id.clone()).collect()
     }
 
     fn forget(&mut self, call: &str) {

@@ -166,7 +166,7 @@ pub fn delegation_results(name: &str, state: &Value, output: &str, failed: bool)
     let agent = state.get("input").and_then(|input|input.get("agent").or_else(||input.get("subagent_type"))).and_then(Value::as_str).unwrap_or("agent");
     let mut details = tool_details(&metadata)?;
     if let Some(fields) = details.as_object_mut() {
-        fields.insert("results".to_string(), json!([{"id":child,"index":0,"agent":agent,"status":status,"output":output}]));
+        fields.insert("results".to_string(), json!([{"id":child,"index":0,"agent":agent,"status":status,"output":if status == "running" { "" } else { output }}]));
     }
     Some(details)
 }

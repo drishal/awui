@@ -408,6 +408,22 @@ describe("opencode adapter (scripted server)", () => {
     const read = await adapter.readTranscript({ cwd: project, nativeId });
     expectEndedJob(read?.items ?? [], true);
   });
+
+  it("an agent works on after its call returned, and a stop ends it without waking the chat", async () => {
+    const { chat } = await openChat();
+    const run = (n: number) => chat.snapshot().items.filter((i) => i.kind === "tool")[n]?.subagents?.runs[0];
+    await chat.send("send an agent", "normal");
+    await until(() => run(0)?.status === "running" && answered(chat, "SENT"));
+    await until(() => chat.status === "idle" && answered(chat, "NOTED"));
+    expect(run(0)).toMatchObject({ agent: "explorer", status: "done", output: "AGENT ANSWER" });
+    await chat.send("send an agent, hold", "normal");
+    await until(() => run(1)?.status === "running");
+    await chat.abort();
+    await until(() => chat.status === "idle" && run(1)?.status === "stopped");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(chat.status).toBe("idle");
+    expect(chat.snapshot().items.filter((i) => i.kind === "assistant" && i.text === "NOTED")).toHaveLength(1);
+  });
 });
 
 describe("OpenCode's shapes", () => {
