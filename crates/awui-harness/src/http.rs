@@ -90,14 +90,34 @@ pub fn call(base: &Base, method: &str, path: &str, request: &Request) -> Result<
     read_response(&bytes)
 }
 
+/// How long a stream says nothing before its reader asks whether anyone still listens.
+const QUIET: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(120) };
+
+/// A stream's socket, read through its silences: dropping it there would lose what is said until it is open again.
+struct Patient {
+    stream: TcpStream,
+    tx: mpsc::Sender<String>,
+}
+
+impl Read for Patient {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match self.stream.read(buf) {
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) && self.tx.send(String::new()).is_ok() => {}
+                other => return other,
+            }
+        }
+    }
+}
+
 /// Open a stream (SSE) and hand back its event lines as they arrive.
 ///
 /// The reader thread ends when the server closes, when `MAX_BODY` has been read, or when the
-/// receiver is dropped — so a chat that closes does not leave a socket open.
+/// receiver is dropped — so a chat that closes does not leave a socket open. A quiet stream is not
+/// a dropped one: after each `QUIET` with nothing said the receiver gets an empty line.
 pub fn stream(base: &Base, path: &str, request: &Request) -> Result<Receiver<String>, String> {
     let mut stream = connect(base)?;
-    // A stream is read for minutes; the timeout is per read, not per call.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    let _ = stream.set_read_timeout(Some(QUIET));
     let auth = match &request.authorization {
         Some(value) => format!("Authorization: {value}\r\n"),
         None => String::new(),
@@ -110,7 +130,7 @@ pub fn stream(base: &Base, path: &str, request: &Request) -> Result<Receiver<Str
     stream.flush().map_err(|error| error.to_string())?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut reader = BufReader::new(stream);
+        let mut reader = BufReader::new(Patient { stream, tx: tx.clone() });
         // The status line and headers first; a stream that answered anything but 200 is not one.
         let mut status = String::new();
         if reader.read_line(&mut status).is_err() || !status.contains(" 200") {
@@ -352,6 +372,29 @@ mod tests {
         assert!(read_response(short).is_err());
         let bad_hex = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n0\r\n\r\n";
         assert!(read_response(bad_hex).is_err());
+    }
+
+    /// OpenCode says nothing while a long command runs: the stream has to still be open when it speaks again.
+    #[test]
+    fn a_stream_outlives_its_silences_and_ends_with_its_receiver() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = parse_base(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\n\r\ndata: one\n\nda");
+            std::thread::sleep(QUIET * 4);
+            let _ = socket.write_all(b"ta: two\n\n");
+            // The client's side closes once nobody listens: a read that ends, not one that waits.
+            socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let mut rest = Vec::new();
+            socket.read_to_end(&mut rest).is_ok()
+        });
+        let lines = stream(&base, "/api/event", &Request::default()).unwrap();
+        let mut said = lines.iter().filter(|line| !line.is_empty());
+        assert_eq!((said.next(), said.next()), (Some("one".to_string()), Some("two".to_string())));
+        drop(said);
+        drop(lines);
+        assert!(server.join().unwrap(), "the socket closed with its receiver");
     }
 
     /// A real socket: one `GET` with auth, one `POST` with a body, and an SSE stream.

@@ -332,6 +332,8 @@ impl Server {
             let request=http::Request::default().basic("opencode",&conn.password);
             let Ok(lines)=http::stream(&conn.base,"/api/event",&request) else { std::thread::sleep(std::time::Duration::from_millis(80)); continue };
             for line in lines {
+                // A quiet stream, not an event.
+                if line.is_empty() { if server.has_chats() { continue } else { break } }
                 // The first line is the server saying it is attached.
                 server.observing.set(true);
                 let Ok(event)=serde_json::from_str::<Value>(&line) else { continue };
@@ -1212,6 +1214,8 @@ fn start_events(shared:Arc<ChatState>) {
             let Ok(lines)=http::stream(&conn.base,"/api/event",&request) else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
             let mut opened = false;
             for line in lines {
+                // A quiet stream, not an event.
+                if line.is_empty() { if shared.disposed.load(std::sync::atomic::Ordering::Relaxed) { return } else { continue } }
                 if !opened {
                     opened = true;
                     shared.stream.set(true);

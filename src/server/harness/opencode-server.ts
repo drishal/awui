@@ -9,6 +9,8 @@
 import { killChildTree, spawnOwnedHarness } from "../platform-win.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import http from "node:http";
 import { homedir } from "node:os";
 import readline from "node:readline";
 import { isObj, type Obj } from "./agent-events.js";
@@ -208,17 +210,19 @@ export class OpenCodeServer {
   private async readEvents(running: Running, attached: () => void): Promise<void> {
     while (this.running === running && !running.events.signal.aborted) {
       try {
-        const res = await fetch(`${running.url}/api/event`, { headers: { authorization: running.auth, accept: "text/event-stream" }, signal: running.events.signal });
-        if (!res.ok || !res.body) throw new Error(`event stream: HTTP ${res.status}`);
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
+        // Not fetch: it drops a body that is silent for five minutes, and what the server says until the stream is open again is lost.
+        const req = http.get(`${running.url}/api/event`, { headers: { authorization: running.auth, accept: "text/event-stream" }, signal: running.events.signal });
+        const [res] = (await once(req, "response")) as [http.IncomingMessage];
+        if (res.statusCode !== 200) {
+          res.resume();
+          throw new Error(`event stream: HTTP ${res.statusCode}`);
+        }
+        res.setEncoding("utf8");
         let buf = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
+        for await (const text of res as AsyncIterable<string>) {
           // The first thing a server sends is that it is attached.
           attached();
-          buf += decoder.decode(value, { stream: true });
+          buf += text;
           // A frame past this is no event OpenCode sends; dropped rather than buffered forever.
           if (buf.length > 4 * 1024 * 1024) buf = "";
           let end: number;
