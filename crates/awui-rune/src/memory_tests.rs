@@ -154,7 +154,9 @@ fn runtime(s: State) -> rune::Runtime<State> {
 }
 
 fn settle(rt: &mut rune::Runtime<State>, what: &str, mut done: impl FnMut(&State) -> bool) {
-    for _ in 0..600 {
+    // The answers come from a real server on other threads, so a busy machine gets time, not a count of frames.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
         rt.update(|s, tx| { crate::poll(s, 0.016, tx); });
         rt.frame(0.016);
         if done(&rt.state) { return; }
@@ -320,12 +322,7 @@ fn a_late_search_answer_never_replaces_a_newer_one() {
     let newer = rt.state.memory.read_serial;
     let _ = release_tx.send(());
     // Drain the late answer, which carries an older serial.
-    for _ in 0..100 {
-        rt.update(|s, tx| { crate::poll(s, 0.016, tx); });
-        rt.frame(0.016);
-        if rt.state.memory.in_flight == 0 { break; }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    settle(&mut rt, "the late answer", |s| s.memory.in_flight == 0);
     assert_eq!(rt.state.memory.answered_read, newer, "the older serial was dropped");
     assert!(rt.state.memory.list.as_ref().and_then(|l| l.hits.as_ref()).is_some_and(|hits| hits.len() == 2));
 }
