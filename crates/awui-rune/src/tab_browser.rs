@@ -283,6 +283,10 @@ fn action_menu(s: &State, key: &str) -> Option<El> {
         .on_escape(|s: &mut State, _| s.tab_controls.action = None)
 ;
     menu = menu.child(action(s, index, "tab-pin-action", if pinned { "Unpin tab" } else { "Pin tab" }, Action::Pin, false));
+    // The web's: any other open chat, beside the one on show.
+    if index != s.active_tab && tab.chat_id.is_some() && tab.room_id.is_none() && s.session.is_some() {
+        menu = menu.child(action(s, index, "tab-beside", "Open beside", Action::Beside, false));
+    }
     menu = menu.child(action(s, index, "tab-move-left", "Move tab left", Action::Left, start == index as i64));
     menu = menu.child(action(s, index, "tab-move-right", "Move tab right", Action::Right, end == index as i64));
     if tab.session_id.is_some() && !crate::popout::is_child() { menu = menu.child(action(s, index, "tab-popout", crate::popout::OUT, Action::PopOut, false)); }
@@ -296,16 +300,22 @@ fn action_menu(s: &State, key: &str) -> Option<El> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Action { Pin, Left, Right, PopOut, Close }
+enum Action { Pin, Beside, Left, Right, PopOut, Close }
 
 fn action(s: &State, index: usize, key: &str, label: &str, action: Action, disabled: bool) -> El {
     menu_item(key, label, s, disabled).on_press(move |s: &mut State| {
         s.tab_controls.action = None;
         if disabled || index >= s.tab_lifecycle.state.tabs.len() { return; }
         if action == Action::Pin { s.pin_tab(index); return; }
+        if action == Action::Beside {
+            let chat = crate::side_tabs_ui::Beside::of_tab(&s.tab_lifecycle.state.tabs[index]);
+            crate::side_ui::show(s);
+            crate::side_ui::open_chat(s, chat);
+            return;
+        }
         let shown = s.tab_lifecycle.state.tabs.get(s.active_tab).map(|tab| tab.key.clone());
         match action {
-            Action::Pin => {}
+            Action::Pin | Action::Beside => {}
             Action::Left => s.tab_lifecycle.moved(index, -1),
             Action::Right => s.tab_lifecycle.moved(index, 1),
             Action::PopOut => crate::popout::out(s, index),
@@ -922,6 +932,11 @@ mod native_interaction_tests {
             rt.button_down(x, y, rune::PointerButton::Secondary);
             rt.button_up(x, y, rune::PointerButton::Secondary);
         };
+        open_menu(&mut rt);
+        rt.frame(0.0);
+        rt.click_by_role("menuitem", "Open beside");
+        assert!(rt.state.side.open && rt.state.side.opening.as_deref() == Some("fake:alpha"), "the other tab's chat, beside the one on show");
+        rt.update(|s, _| crate::side_ui::shut(s));
         open_menu(&mut rt);
         rt.frame(0.0);
         rt.click_by_role("menuitem", "Pin tab");

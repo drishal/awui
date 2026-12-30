@@ -44,7 +44,7 @@ pub(crate) fn status_for(s: &State) -> HeaderStatus {
 }
 
 /// The header's last measured width, when a frame has measured it (the first has none and draws
-/// wide, as `header_narrow` does).
+/// wide).
 pub(crate) fn header_width() -> Option<f64> {
     rune::memo::layout_with("chat-header", |r| r[2]).map(f64::from)
 }

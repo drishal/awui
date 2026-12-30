@@ -148,7 +148,7 @@ fn model_switch_row(s: &State, model: &str) -> El {
 /// The prompt's bubble as the web draws it (`Conversation.tsx` PromptBubble): an emoji-only
 /// prompt is a small round reaction chip; otherwise leading-`>` lines are quote blocks with a
 /// left rule and the rest is plain text with its raw links underlined in the link colour.
-fn prompt_bubble(s: &State, t: &Turn) -> El {
+pub(crate) fn prompt_bubble(s: &State, t: &Turn) -> El {
     let th = &s.theme;
     let font = appearance_ui::scale_text(theme::body(), s.appearance.text_scale);
     if awui_view::turns::is_emoji_only(&t.prompt) {

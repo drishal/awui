@@ -121,7 +121,7 @@ fn action(tool: HeaderTool) -> fn(&mut State) {
         HeaderTool::Terminal => |s| s.toggle_terminal(),
         HeaderTool::Github => |s| s.toggle_github(),
         HeaderTool::Context => |s| s.open_context(),
-        HeaderTool::Split => crate::open_beside,
+        HeaderTool::Split => crate::side_ui::toggle,
         HeaderTool::Commands => crate::palette_ui::open,
         HeaderTool::Menu => |s| s.pop(3),
     }
@@ -137,7 +137,7 @@ pub(crate) fn context_active(s: &State) -> bool {
 fn is_on(s: &State, tool: HeaderTool) -> bool {
     matches!((tool, &s.file_open), (HeaderTool::Document, Some(crate::FileOpen::Document(_))) | (HeaderTool::Terminal, Some(crate::FileOpen::Terminal)) | (HeaderTool::Github, Some(crate::FileOpen::Github)))
         || matches!(tool, HeaderTool::Context if context_active(s))
-        || matches!(tool, HeaderTool::Split if s.side.open)
+        || matches!(tool, HeaderTool::Split if crate::side_ui::on_screen(s))
 }
 
 pub(crate) fn look(s: &State, tool: HeaderTool) -> (&'static str, icons::Glyph, Color) {
@@ -155,7 +155,7 @@ pub(crate) fn look(s: &State, tool: HeaderTool) -> (&'static str, icons::Glyph, 
             let label = if narrow { "Expand chat context" } else if closed { "Show chat context" } else { "Hide chat context" };
             (label, if s.requests.is_empty() { icons::SIDEBAR } else { icons::WARNING }, if is_on(s, tool) { t.text } else if s.requests.is_empty() { t.muted } else { t.warn })
         },
-        HeaderTool::Split => (if s.side.open { "Close the chat beside" } else { "Open a chat beside" }, icons::SPLIT, ink),
+        HeaderTool::Split => (if crate::side_ui::on_screen(s) { "Close the chat beside" } else { "Open a chat beside" }, icons::SPLIT, ink),
         HeaderTool::Commands => ("Commands", icons::SEARCH, t.muted),
         HeaderTool::Menu => ("More", icons::MORE, if s.more_open { t.text } else { t.muted }),
     }

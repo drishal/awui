@@ -278,10 +278,10 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         }
     }
     let chat = centre(s, &mut layer);
+    let beside = crate::side_ui::on_screen(s);
+    crate::code_ui::set_room(crate::side_ui::room(s));
+    crate::code_ui::set_shared(crate::side_ui::shared(s));
     // Any mounted right-slot owner stays live but relinquishes its width while Context is selected.
-    if s.side.open && s.ctx_open && s.ctx_selected && !narrow {
-        body = body.child(crate::side_ui::panel(s).w(0.0).disabled(true));
-    }
     if s.file_open.is_some() && s.ctx_open && s.ctx_selected && !narrow {
         body = body.child(crate::code_ui::panel(s, &mut layer).w(0.0).disabled(true));
     }
@@ -295,8 +295,6 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         el()
     } else if s.room_ui.members_open {
         crate::room_ui::members_drawer(s)
-    } else if s.side.open && !s.ctx_selected {
-        crate::side_ui::panel(s)
     } else if s.file_open.is_some() && !s.ctx_selected {
         crate::code_ui::panel(s, &mut layer)
     } else if s.ctx_open && s.ctx_selected && !narrow {
@@ -305,6 +303,11 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     } else {
         el()
     });
+    // The window's other half is beside the whole page, its own panes included. One with no room stays live and out of sight.
+    if s.side.open {
+        let panel = crate::side_ui::panel(s);
+        body = body.child(if beside { panel } else { panel.w(0.0).disabled(true) });
+    }
     if s.spike_open {
         body = body.child(spike_panel(s));
     }
@@ -441,6 +444,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.nav.unified_options { layer.push(crate::unified_sidebar::options_menu(s)); }
     if let Some(tab_overlay) = crate::tab_browser::overlays(s) { layer.push(tab_overlay); }
     layer.extend(crate::side_tabs_ui::menu(s));
+    layer.extend(crate::side_ui::composer_menu(s));
     layer.extend(crate::voice_ui::drop_ui(s));
     if s.nav.filters_open { layer.push(crate::browse_ui::filters(s)); }
     if s.nav.view_menu { layer.push(crate::classic_sidebar::view_menu(s)); }
@@ -1016,7 +1020,7 @@ fn chat_header(s: &State) -> El {
     // in the container order (`header_identity::facts`).
     let title = s.tabs.get(s.active_tab).map(String::as_str).unwrap_or("");
     let width = crate::header_ui::header_width();
-    let two_line = awui_view::header_identity::two_line_phone(width);
+    let two_line = awui_view::header_identity::two_line_phone(Some(f64::from(window_width())));
     let facts = awui_view::header_identity::facts(width, two_line);
     let status = crate::header_ui::status_for(s);
     let mut sub: Vec<El> = Vec::new();
@@ -1144,10 +1148,9 @@ fn chat_header(s: &State) -> El {
 /// the More menu (`menus_ui`), the way the web's header collapses its own row.
 pub(crate) const HEADER_NARROW: f32 = 640.0;
 
-/// Whether the header is narrow, from its last measured width (the first frame has none and draws wide).
-pub(crate) fn header_narrow() -> bool {
-    rune::memo::layout_with("chat-header", |r| r[2]).is_some_and(|w| w < HEADER_NARROW)
-}
+/// Whether the header is a phone's. The window decides, as the web's media query does: the left half of a split is
+/// narrow too, and keeps its tools.
+pub(crate) fn header_narrow() -> bool { window_width() <= HEADER_NARROW }
 
 /// Only a chat long enough for the rail earns one: the web client's own threshold.
 const RAIL_MIN_PROMPTS: usize = 3;

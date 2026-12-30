@@ -1400,7 +1400,7 @@ fn composer_pickers(s: &State, tier: u8) -> El {
 /// chevron. The wrapper has the face and clips the outer corners; a short rule stands at each seam.
 fn chip_group(s: &State) -> El {
     let t = &s.theme;
-    let model_open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host != crate::picker_ui::PickerHost::Side);
+    let model_open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Chat);
     let effort_title = awui_view::model_label::level_title(&s.effort_label());
     let inner = rune::memo::layout_with("composer-card", |r| (r[2] - 28.0).max(160.0)).unwrap_or(928.0);
     let mut group = row().key("chip-group").h(32.0).min_w(0.0).shrink().max_w(inner).radius(CAPSULE_R).clip_rounded(CAPSULE_R).fill(t.hover());

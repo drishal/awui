@@ -213,7 +213,7 @@ pub(crate) fn segment_chevron(t: &Theme, open: bool) -> El {
 /// The model segment (`.composer-pill-settings .pill-trigger`): the model alone, its level being the next segment's.
 fn start_model_chip(s: &State) -> El {
     let t = &s.theme;
-    let open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host != crate::picker_ui::PickerHost::Side);
+    let open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Start);
     let default = s.start.catalog.default_model.clone().map(|d| awui_client::DefaultModel { thinking_level: None, ..d });
     let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), default, None, "Default model"), s.start.loading);
     let phone = crate::ui::narrow();
@@ -276,7 +276,7 @@ fn effort_menu(s: &State) -> Option<El> {
 fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) -> El {
     let t = &s.theme;
     let open = s.start.menu.as_deref() == Some(menu)
-        || (menu == "model" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host != crate::picker_ui::PickerHost::Side))
+        || (menu == "model" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Start))
         || (menu == "role" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent));
     let menu_owned = menu.to_string();
     let menu_key = menu_owned.clone();

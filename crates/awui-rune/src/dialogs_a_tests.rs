@@ -210,6 +210,9 @@ fn marks_server() -> (String, std::sync::mpsc::Receiver<(String, String)>) {
             } else if path == "/api/sessions/marks" {
                 let _ = tx.send((path.clone(), body.clone()));
                 "{}".into()
+            } else if path.starts_with("/api/chats/beside/") {
+                let _ = tx.send((path.clone(), body.clone()));
+                "{}".into()
             } else if path == "/api/limits" {
                 let reset = crate::wall_ms() + 7_200_000.0;
                 serde_json::json!({"accounts":[{"id":"acc","source":"claude","provider":"claude","limited":true,"at":reset,"windows":[{"label":"7 days","used":0.995,"resetsAt":reset}]}],"errors":[]}).to_string()
@@ -457,7 +460,7 @@ fn side_chat_tabs_switch_keep_their_drafts_and_close_to_a_neighbour() {
     assert_eq!(rt.state.side.drafts["b"].text, "half a thought");
     for _ in 0..60 { rt.frame(1.0 / 60.0); }
     let left = |key: &str| rt.presented(key).expect(key).0[0];
-    assert!((left("side-tabs-face") - left("side-tab-0")).abs() < 1.0, "the face lies under the chosen tab");
+    assert!((left("side-tab-line") - left("side-tab-0")).abs() < 1.0, "the line lies under the chosen tab");
 
     // The list names the one that has no tab, and choosing it adds one at the end.
     let all = by_label(&rt, "All side chats, one needs you");
@@ -465,7 +468,7 @@ fn side_chat_tabs_switch_keep_their_drafts_and_close_to_a_neighbour() {
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
     let third = by_label(&rt, "What does the lock protect? · Needs attention");
     click(&mut rt, &third);
-    assert!(!rt.state.side.menu);
+    assert!(rt.state.side.menu.is_none());
     let open = |s: &State| s.side.tabs.values().next().unwrap().ids().to_vec();
     assert_eq!(open(&rt.state), ["a", "b", "c"]);
 
@@ -537,6 +540,119 @@ fn open_beside_opens_that_session_in_the_side_pane_through_resume() {
     let mut saw_resume = false;
     while let Ok(path) = rx.try_recv() { if path == "/api/chats/resume" { saw_resume = true; } }
     assert!(saw_resume, "the resume route carried the open");
+}
+
+/// Ordinary chats beside have tabs as side chats do: another one is added from the picker, closing goes to the neighbour, the
+/// last one closes the pane, and a chat moved to the left has no second place on the right.
+#[test]
+fn chats_beside_have_tabs_that_close_to_a_neighbour_and_never_repeat_the_main_chat() {
+    let (base, _rx) = resume_server();
+    let mut s = listed_state(base.clone());
+    s.session = Some(crate::session::Session::recorded(&base, "pal", record()));
+    s.apply_session();
+    s.sessions.sessions[1].id = "fake:b".into();
+    let beta = s.sessions.sessions[1].clone();
+    let mut rt = runtime(s);
+    let selected = |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| e.role == "tab" && !e.exiting && e.key.as_deref().is_some_and(|key| key.starts_with("side-tab-"))).map(|e| e.label.unwrap_or_default()).collect::<Vec<_>>();
+    rt.update(|s, _| crate::side_ui::open_beside_session(s, &beta));
+    wait_for(&mut rt, "Beta beside", |s| s.side.session.is_some());
+    rt.update(|s, _| crate::side_ui::pick_another(s));
+    settle(&mut rt, 6);
+    assert_eq!(selected(&rt), ["Beta", "Open a chat"]);
+    let _ = by_label(&rt, "Find a chat to open beside");
+    rt.update(|s, _| s.close_beside_tab(&crate::side_tabs_ui::Key::Pick));
+    wait_for(&mut rt, "its neighbour again", |s| s.side.session.is_some());
+    settle(&mut rt, 6);
+    assert_eq!(selected(&rt), ["Beta"], "opened again, it has one tab");
+
+    // Away and back: the pane comes back on the tab it was closed on.
+    rt.update(|s, _| crate::side_ui::toggle(s));
+    assert!(!rt.state.side.open);
+    rt.update(|s, _| crate::side_ui::toggle(s));
+    wait_for(&mut rt, "Beta after reopening", |s| s.side.session.is_some());
+
+    // Beta becomes the chat on the left.
+    let mut value = record();
+    (value["chatId"], value["sessionId"]) = ("chat-b".into(), "fake:b".into());
+    rt.update(|s, _| {
+        crate::side_ui::follow_main(s);
+        s.session = Some(crate::session::Session::recorded(&base, "chat-b", value));
+        crate::side_ui::follow_main(s);
+    });
+    assert!(!rt.state.side.open && rt.state.side.beside.is_empty(), "one chat, one place");
+}
+
+/// A chat on the left may change under the one beside, which stays.
+#[test]
+fn another_main_chat_leaves_the_chat_beside_in_place() {
+    let mut s = dialog_base();
+    crate::side_ui::scene_split(&mut s);
+    crate::side_ui::follow_main(&mut s);
+    let mut value = record();
+    value["capabilities"] = serde_json::json!({});
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "pal", value));
+    crate::side_ui::follow_main(&mut s);
+    assert!(s.side.open);
+    assert_eq!(s.side.session.as_ref().unwrap().chat_id, "beside");
+}
+
+/// The composer beside is a composer: it steers a run, and its model and effort go to that chat.
+#[test]
+fn the_composer_beside_steers_and_sets_its_own_chats_model() {
+    let (base, rx) = marks_server();
+    let mut s = dialog_base();
+    crate::side_ui::scene_split(&mut s);
+    s.side.session.as_mut().unwrap().base = base;
+    s.side.working = true;
+    s.side.draft = rune::TextEdit::new("look at the timer instead");
+    crate::side_ui::send(&mut s);
+    let (path, body) = next_request(&rx);
+    assert!(path.contains("/api/chats/beside/"), "{path}");
+    assert_eq!((body["text"].as_str(), body["mode"].as_str()), (Some("look at the timer instead"), Some("steer")));
+    s.side_request(crate::r2::SideRequest::Config(serde_json::json!({"model": "fake/large"})));
+    let (path, body) = next_request(&rx);
+    assert!(path.contains("/api/chats/beside/config") && body["model"] == "fake/large", "{path} {body}");
+}
+
+/// The page's own pane and the chat beside share a wide window; in a smaller one the last opened has the place, and the
+/// chat beside is back when the pane goes.
+#[test]
+fn a_pane_and_the_chat_beside_share_a_wide_window_and_take_turns_in_a_small_one() {
+    for (width, both) in [(1900.0, true), (1100.0, false)] {
+        let mut s = dialog_base();
+        crate::side_ui::scene_split(&mut s);
+        let mut rt = runtime_at(s, width, 800.0);
+        settle(&mut rt, 6);
+        assert!(crate::side_ui::on_screen(&rt.state), "{width}");
+        rt.update(|s, _| s.file_open = Some(crate::FileOpen::Github));
+        settle(&mut rt, 30);
+        assert_eq!(crate::side_ui::on_screen(&rt.state), both, "{width}");
+        let slot = rt.presented("file-slot-side").map_or(0.0, |found| found.0[2]);
+        assert_eq!(slot >= 420.0, both, "{width}: {slot}");
+        rt.update(|s, _| s.close_file());
+        settle(&mut rt, 30);
+        assert!(crate::side_ui::on_screen(&rt.state), "{width}: back when the pane goes");
+    }
+}
+
+/// The split is in half of what the sidebar leaves, and glides there with it.
+#[test]
+fn the_halves_follow_the_sidebar_without_a_jump() {
+    let mut s = dialog_base();
+    crate::side_ui::scene_split(&mut s);
+    s.sidebar_pref = Some(true);
+    let mut rt = runtime_at(s, 1600.0, 800.0);
+    for _ in 0..90 { rt.frame(1.0 / 60.0); }
+    let side = |rt: &Runtime<State>| rt.presented("file-slot-side").expect("the chat beside").0;
+    let half = |rt: &Runtime<State>| crate::side_ui::room(&rt.state) * 0.5;
+    assert!((side(&rt)[2] - half(&rt)).abs() < 1.0);
+    rt.update(|s, _| s.sidebar_pref = Some(false));
+    let mut before = side(&rt)[0];
+    let mut path = vec![before];
+    for _ in 0..90 { rt.frame(1.0 / 60.0); before = side(&rt)[0]; path.push(before); }
+    assert!((side(&rt)[2] - half(&rt)).abs() < 1.0, "{} of {}", side(&rt)[2], half(&rt));
+    let travel = (path[0] - before).abs();
+    assert!(travel > 50.0 && path.windows(2).all(|two| (two[1] - two[0]).abs() < travel * 0.5), "{path:?}");
 }
 
 #[test]

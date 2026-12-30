@@ -1392,7 +1392,6 @@ impl State {
     }
 
     fn close_file(&mut self) {
-        if self.ctx_open { self.ctx_selected = true; }
         self.ctx_sheet = false;
         self.term.reset();
         self.term_rx = None;
@@ -1403,6 +1402,9 @@ impl State {
         self.files_rx = None;
         self.project_files = None;
         code_ui::reset_for_file(self);
+        if self.ctx_open { self.ctx_selected = true; }
+        // The chat beside that waited behind the file comes back before the context panel does.
+        if self.side.open && !side_ui::on_screen(self) { self.ctx_selected = false; }
     }
 
     fn read_file(&mut self, path: &str) {
@@ -2108,7 +2110,8 @@ impl State {
         self.status_place = place;
         let island = context_ui::in_island(self);
         self.ctx_open = !island && self.prefs.flag("context.open");
-        self.ctx_selected = !island && self.file_open.is_none() && !self.side.open;
+        self.ctx_selected = !island && self.file_open.is_none();
+        if self.side.open && !side_ui::on_screen(self) { self.ctx_selected = false; }
         self.ctx_sheet = false;
         self.island.dirty = true;
     }
@@ -2443,7 +2446,7 @@ impl State {
         self.perm_open = false;
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
-        self.side.menu = false;
+        self.side.menu = None;
         self.more_open = false;
         self.composer.send_menu = false;
         self.composer.then_menu = false;
@@ -2452,7 +2455,7 @@ impl State {
         self.dashboard.filter_menu = None;
         self.remote.presence = None;
         // An open picker owns its own close (Escape returns focus to the composer); it is not a pop.
-        if self.side_question.open { self.side_question.text.focused = true; } else if self.picker.is_some() { self.draft.focused = true; }
+        if self.side_question.open { self.side_question.text.focused = true; } else if self.picker.as_ref().is_some_and(|p| p.host == picker_ui::PickerHost::Beside) { self.side.draft.focused = true; } else if self.picker.is_some() { self.draft.focused = true; }
         self.picker = None;
         self.side_question.menu = None;
         if self.worker_plan_menu.is_some() { self.worker_plan_menu = None; }
@@ -2465,7 +2468,7 @@ impl State {
             || self.nav.view_menu
             || self.nav.unified_options
             || self.nav.row_menu.is_some()
-            || self.tab_controls.action.is_some() || self.tab_controls.overflow || self.side.menu
+            || self.tab_controls.action.is_some() || self.tab_controls.overflow || self.side.menu.is_some()
     }
 
     /// Whether the fold with this key is open.
@@ -3177,6 +3180,7 @@ impl State {
             return crate::picker_ui::start_stops(self).len();
         }
         if self.side_question.menu == Some("effort") { return side_ui::stops(self).len(); }
+        if self.side.menu == Some(side_tabs_ui::Menu::Effort) { return side_ui::levels(self).len(); }
         crate::ui::level_count(&self.levels)
     }
 
@@ -3382,8 +3386,6 @@ impl State {
         self.room_ui.view = false;
         self.picker = None;
         self.timeline.open = false;
-        self.ops.bump(crate::r2::Destination::Side);
-        self.side.open = false;
         self.remote = crate::remote_ui::RemoteLink { chat: self.session.as_ref().map(|s| s.chat_id.clone()), ..Default::default() };
         let from = self.shown_tab();
         self.capture_tab_session();
@@ -3787,12 +3789,6 @@ pub(crate) fn read_current_theme(s: &mut State) {
 }
 
 
-fn open_beside(s: &mut State) {
-    let opened = !s.side.open;
-    s.ops.bump(crate::r2::Destination::Side);
-    if opened { side_ui::show(s); } else { s.close_file(); s.side.close(); }
-}
-
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     performance::begin(s);
     let changed = poll_app(s, t, tx);
@@ -3825,6 +3821,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(left) = s.prefs.settle() { wake_again(tx, left); }
     crate::context_ui::sync_autopen(s);
     let popped = popout::poll(s, tx);
+    side_ui::follow_main(s);
     s.take_operations(tx);
     if let Some(rx) = &s.worker_plan.models_rx {
         match rx.try_recv() {
@@ -4080,6 +4077,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The second Session folds from its own server snapshot and arrives in its own work-pane fold.
     if s.side.session.as_mut().is_some_and(performance::drain) {
         performance::fold(s.overlay, || s.side.fold());
+        s.keep_beside();
         changed = true;
     }
     let mut applied_native_offset = false;
@@ -6997,7 +6995,14 @@ fn main() {
             ("room-light", |s| { crate::room_ui::open(s, "release"); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); s.appearance.show_status_bar = true; s.appearance.server_version = "0.0.3".into(); }),
             ("r2-side", scene_side),
             ("side-tabs", side_tabs_ui::scene),
-            ("side-tabs-menu", |s| { side_tabs_ui::scene(s); s.side.menu = true; }),
+            ("side-tabs-menu", |s| { side_tabs_ui::scene(s); s.side.menu = Some(side_tabs_ui::Menu::All); }),
+            ("side-tabs-add", |s| { side_tabs_ui::scene(s); s.side.menu = Some(side_tabs_ui::Menu::Add); }),
+            ("side-split", side_ui::scene_split),
+            ("side-split-light", |s| { side_ui::scene_split(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("side-split-base16", |s| { side_ui::scene_split(s); scene_base16_theme(s); }),
+            ("side-split-context", |s| { side_ui::scene_split(s); s.ctx_open = true; s.ctx_selected = true; }),
+            ("side-split-effort", side_ui::scene_effort),
+            ("side-split-picker", side_ui::scene_picker),
             ("side-tabs-discard", |s| { side_tabs_ui::scene(s); s.side.discard = side_tabs_ui::Discard::Asked; }),
             ("r2-timing", scene_timing),
             ("timing-0", scene_timing),

@@ -1,10 +1,11 @@
-//! The work-pane side chat: a second live Session, not an alias of the main chat.
-//! Its state is folded from that session alone. The work-pane's shared width and resizer apply unchanged.
+//! The chat beside: the window's right half (the web's `SidePane`), a second live Session and never an alias of the main one.
+//! Its state is folded from that session alone. The strip over it is `side_tabs_ui.rs`; its width and divider `code_ui::split`.
 use rune::{El, GrowthSpec, LoopSpec, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::*;
 use serde_json::Value;
 use crate::theme::{self, Theme};
-use crate::ui::{hairline, icon, icon_button, icons};
+use crate::side_tabs_ui::{Beside, Key, Menu};
+use crate::ui::{icon, icons};
 use crate::{State, session};
 use awui_view::model::Request;
 use awui_view::side::SidePick;
@@ -74,8 +75,21 @@ pub(crate) struct SideState {
     pub tabs: std::collections::HashMap<String, awui_view::side::SideTabs>,
     /// Unsent words by chat (`session_key`), for the chats beside that are not on screen.
     pub drafts: std::collections::HashMap<String, TextEdit>,
-    /// The "All side chats" menu.
-    pub menu: bool,
+    /// The ordinary chats open here, whichever chat is on the left, for as long as the window lives.
+    pub beside: Vec<Beside>,
+    /// The ordinary chat being opened: its tab is the shown one before it is here.
+    pub heading: Option<Beside>,
+    /// The tab the pane was closed on.
+    pub last: Option<Key>,
+    /// Chats started here and not written to yet: one of these is let go of as its tab closes.
+    made: std::collections::HashSet<String>,
+    /// The chat on the left when last looked at.
+    main: Option<String>,
+    /// The strip's or the composer's open menu.
+    pub menu: Option<Menu>,
+    pub hover_tab: Option<usize>,
+    /// Where the open effort menu's slider stands.
+    pub effort_stop: usize,
     pub discard: crate::side_tabs_ui::Discard,
 }
 
@@ -127,12 +141,17 @@ impl SideState {
         if let Some(session) = self.session.as_ref().filter(|_| !draft.text.trim().is_empty()) { self.drafts.insert(session_key(&session.value), draft); }
         *self = Self {
             open: self.open, opening: self.opening.take(), picker: std::mem::take(&mut self.picker), parent: self.parent.take(), target: self.target.take(),
-            tabs: std::mem::take(&mut self.tabs), drafts: std::mem::take(&mut self.drafts), ..Default::default()
+            ..self.kept()
         };
+    }
+    /// What outlives the chat on show.
+    fn kept(&mut self) -> Self {
+        use std::mem::take;
+        Self { tabs: take(&mut self.tabs), drafts: take(&mut self.drafts), beside: take(&mut self.beside), last: self.last.take(), made: take(&mut self.made), main: self.main.take(), ..Default::default() }
     }
     pub fn close(&mut self) {
         self.leave();
-        *self = Self { tabs: std::mem::take(&mut self.tabs), drafts: std::mem::take(&mut self.drafts), ..Default::default() };
+        *self = self.kept();
     }
 }
 
@@ -149,29 +168,139 @@ pub(crate) fn open_beside_session(s: &mut State, session: &awui_view::session_gr
     open_session(s, session);
 }
 
-/// Give the slot beside the chat to the side pane: a file or the context panel holding it would leave the chat opened out of sight.
+/// What stands in the page's own right slot: a work pane by its kind, or the context panel.
+fn work(s: &State) -> Option<&'static str> {
+    if s.file_open.is_some() && !(s.ctx_open && s.ctx_selected && !crate::ui::narrow()) { return Some(crate::code_ui::slot_kind(s)); }
+    (s.room_ui.members_open || (s.ctx_open && s.ctx_selected && !crate::ui::narrow())).then_some("context")
+}
+
+/// The width the page and the chat beside share.
+pub(crate) fn room(s: &State) -> f32 {
+    let window = crate::ui::window_width();
+    if crate::ui::narrow() { window } else { window - crate::ui::sidebar_target(s, crate::ui::sidebar_shown_at(s, window), window) }
+}
+
+/// Whether the window has room for the chat beside and the page's own pane at once, each still worth reading.
+/// Where it has not, the one opened last has the place and the other waits behind it. A review needs both halves.
+fn fits(s: &State) -> bool {
+    match work(s) {
+        None => true,
+        Some("side") => false,
+        Some(kind) => !crate::ui::narrow() && room(s) >= 480.0 + awui_view::pane_widths::pane_min(kind).unwrap_or_default() as f32 + 24.0 + 420.0,
+    }
+}
+
+/// The chat beside is on screen, not only open behind a pane.
+pub(crate) fn on_screen(s: &State) -> bool { s.side.open && fits(s) }
+
+/// The two panes a wide window shows at once share this room (`code_ui::set_shared`).
+pub(crate) fn shared(s: &State) -> Option<(f32, &'static str)> { on_screen(s).then(|| work(s)).flatten().map(|kind| (room(s), kind)) }
+
+/// Open the pane, in front of whatever leaves it no room.
 pub(crate) fn show(s: &mut State) {
     s.side.open = true;
-    s.close_file();
-    s.ctx_selected = false;
+    if !fits(s) && s.file_open.is_some() { s.close_file(); }
+    if !fits(s) { s.ctx_selected = false; }
+}
+
+/// Close the pane. Its chats go on, and its tabs are there when it is opened again.
+pub(crate) fn shut(s: &mut State) {
+    s.ops.bump(crate::r2::Destination::Side);
+    crate::side_tabs_ui::note_last(s);
+    s.side.close();
+    s.side.menu = None;
+    if s.ctx_open && s.file_open.is_none() { s.ctx_selected = true; }
+}
+
+/// The header's Split: the pane away while it is on screen, else in front again as it was left.
+pub(crate) fn toggle(s: &mut State) {
+    if on_screen(s) { shut(s) } else if s.side.open { show(s) } else { s.reopen_beside() }
+}
+
+/// The chat on the left changed: the one beside stays, unless it is that same chat, or what was on its way belongs to the chat that left.
+pub(crate) fn follow_main(s: &mut State) {
+    let Some(main) = s.session.as_ref().map(|x| x.chat_id.clone()) else { return };
+    if s.side.main.as_ref() == Some(&main) { return; }
+    let first = s.side.main.replace(main.clone()).is_none();
+    s.side.made.remove(&main);
+    if first || !s.side.open { return; }
+    if crate::ui::narrow() || (s.side.opening.is_some() && s.side.heading.is_none()) { return shut(s); }
+    s.settle_beside();
+}
+
+/// The list of chats to open one from.
+pub(crate) fn pick_another(s: &mut State) {
+    s.ops.bump(crate::r2::Destination::Side);
+    s.side.leave();
+    (s.side.parent, s.side.target, s.side.opening) = (None, None, None);
+    s.side.picker.focused = true;
+    s.draft.focused = false;
 }
 
 fn open_session(s: &mut State, session: &awui_view::session_groups::ProjectSession) {
-    let Some(main) = s.session.as_ref() else { return };
-    let session = session.clone();
+    open_chat(s, Beside::of_session(session));
+}
+
+/// Bring an ordinary chat here: attached to while it is live, else resumed from its session.
+pub(crate) fn open_chat(s: &mut State, chat: Beside) {
+    let row = s.sessions.sessions.iter().find(|row| chat.same(&Beside::of_session(row))).cloned();
+    load(s, chat.clone(), move |base| match row {
+        Some(row) => match row.live_chat_id.as_deref() {
+            Some(id) => session::Session::open(base, id),
+            None => session::Session::resume(base, &row.harness_id, &row.workspace_id, &row.id),
+        },
+        // A chat that is not listed (nothing was said in it yet) is only reachable while it is live.
+        None => session::Session::open(base, &chat.chat),
+    });
+}
+
+/// A chat of its own beside this one, in the same project with the same harness.
+pub(crate) fn new_chat(s: &mut State) {
+    let Some(main) = &s.session else { return };
+    let (harness, workspace) = (main.value["harnessId"].as_str().unwrap_or_default().to_string(), main.workspace_id());
+    load(s, Beside { harness: harness.clone(), title: "New chat".into(), ..Default::default() }, move |base| {
+        let chat = awui_client::Client::new(base).and_then(|client| client.create_chat(&harness, &workspace)).map_err(|e| e.to_string())?;
+        session::Session::open(base, &chat.chat_id)
+    });
+}
+
+fn load(s: &mut State, chat: Beside, open: impl FnOnce(&str) -> Result<session::Session, String> + Send + 'static) {
+    let Some(base) = s.session.as_ref().map(|main| main.base.clone()).or_else(|| s.base.clone()) else { return };
     s.ops.bump(crate::r2::Destination::Side);
-    let expected = s.ops.expected[crate::r2::Destination::Side as usize];
+    let serial = s.ops.expected[crate::r2::Destination::Side as usize];
     s.side.leave();
     (s.side.parent, s.side.target) = (None, None);
-    s.side.opening = Some(session.title.clone());
-    let base = main.base.clone();
+    s.side.opening = Some(if chat.title.is_empty() { "the chat".into() } else { chat.title.clone() });
+    s.side.heading = Some(chat);
     s.ops.spawn(move |out| {
-        let result = match session.live_chat_id.as_deref() {
-            Some(id) => session::Session::open(&base, id),
-            None => session::Session::resume(&base, &session.harness_id, &session.workspace_id, &session.id),
-        };
-        let _ = out.send(crate::r2::Reply::Open { destination: crate::r2::Destination::Side, serial: expected, source: String::new(), session: crate::chat_page::opened(result) });
+        let _ = out.send(crate::r2::Reply::Open { destination: crate::r2::Destination::Side, serial, source: String::new(), session: crate::chat_page::opened(open(&base)) });
     });
+}
+
+/// The chat asked for is here, or why not.
+pub(crate) fn opened(s: &mut State, result: Result<crate::chat_page::Opened, String>) {
+    let new = s.side.heading.take().is_some_and(|chat| chat.chat.is_empty() && chat.session.is_none());
+    s.side.opening = None;
+    match result {
+        Ok(session) => {
+            s.side.adopt(session);
+            if new && let Some(session) = &s.side.session {
+                s.side.made.insert(session.chat_id.clone());
+                s.side.draft.focused = true;
+                s.draft.focused = false;
+            }
+            s.keep_beside();
+        }
+        Err(error) => s.side.error = Some(error),
+    }
+}
+
+/// The tab of the chat on show was closed: one that was started here and never written to is not worth keeping.
+pub(crate) fn drop_unused(s: &mut State) {
+    let Some(session) = &s.side.session else { return };
+    if !s.side.made.remove(&session.chat_id) || !s.side.items.is_empty() || s.side.working || !s.side.draft.text.trim().is_empty() { return; }
+    let (client, chat) = (session.chat_client(), session.chat_id.clone());
+    std::thread::spawn(move || { let _ = client.close(&chat); });
 }
 
 pub(crate) fn sessions(s: &State) -> Vec<awui_view::session_groups::ProjectSession> {
@@ -185,6 +314,7 @@ pub(crate) fn sessions(s: &State) -> Vec<awui_view::session_groups::ProjectSessi
 pub(crate) fn make_main(s: &mut State) {
     let Some(side) = s.side.session.take() else { return };
     let Some(main) = s.session.replace(side) else { return };
+    if let Some(new) = s.session.as_ref().map(|x| Beside::of(&x.value)) { s.side.beside.retain(|open| !open.same(&new)); }
     s.side.session = Some(main);
     (s.side.parent, s.side.target) = (None, None);
     s.apply_session();
@@ -197,83 +327,57 @@ pub(crate) fn make_main(s: &mut State) {
     s.open = transfer;
     std::mem::swap(&mut s.draft, &mut s.side.draft);
     s.turn_menu = None;
+    s.keep_beside();
     s.open_row = s.rows.iter().position(|r| s.session.as_ref().is_some_and(|x| x.value["sessionId"].as_str() == Some(r.id.as_str())));
 }
 
 pub(crate) fn send(s: &mut State) {
-    if s.side.session.is_none() { return; }
+    use crate::composer_send::{SendMode, effective_followup};
+    let Some(session) = &s.side.session else { return };
     let text = s.side.draft.text.trim().to_string();
-    if text.is_empty() || s.side.working { return; }
+    if text.is_empty() { return; }
+    let mode = if s.side.working { effective_followup(s.followup_mode.as_ref(), session.capability("supportsSteer"), session.capability("supportsFollowUp")) } else { SendMode::Normal };
     s.side.error = None;
-    s.side_request(crate::r2::SideRequest::Send(text));
+    s.side_request(crate::r2::SideRequest::Send(text, mode));
 }
 
 pub(crate) fn panel(s: &State) -> El {
     let t = &s.theme;
-    crate::code_ui::frame(t, if s.side.has_chat() {
-        live(s, t)
-    } else {
-        col().key("side-pane-body").w_full().h_full().child(pane_head(s, t)).child(hairline(t)).child(body(s, t))
-    })
-}
-
-/// This chat's side chats get their tabs; any other chat beside its own name.
-fn pane_head(s: &State, t: &Theme) -> El { crate::side_tabs_ui::head(s, t).unwrap_or_else(|| head(s, t)) }
-
-fn head(s: &State, t: &Theme) -> El {
-    let title = s.side.session.as_ref().and_then(|x| x.value["title"].as_str()).unwrap_or(if s.side.recording_title.is_empty() { "Beside" } else { &s.side.recording_title });
-    let mut controls = row().gap(5.0).center_y();
-    if s.side.session.is_some() {
-        controls = controls.child(icon_button("side-timeline", icons::CLOCK, "File timeline beside", t.muted, t).on_press(|s: &mut State| s.open_file_timeline(true)));
-        controls = controls.child(icon_button("side-main", icons::SWAP, "Make main", t.muted, t).on_press(make_main));
-    }
-    controls = controls.child(icon_button("side-pick", icons::SEARCH, "Pick a chat beside", t.muted, t).on_press(|s: &mut State| {
-        s.ops.bump(crate::r2::Destination::Side);
-        s.side.leave();
-        s.side.opening = None;
-    }));
-    controls = controls.child(icon_button("side-close", icons::X, "Close the chat beside", t.muted, t).on_press(|s: &mut State| {
-        s.ops.bump(crate::r2::Destination::Side);
-        s.side.close();
-    }));
-    let title_el = text(title).font(TextStyle::new(16.0, 600.0).lh(20.0)).color(t.text).truncate();
-    let status_word = if !s.side.requests.is_empty() { "Needs you" } else if s.side.working { "Working" } else { "Idle" };
-    let status = text(status_word).font(theme::label()).color(if s.side.requests.is_empty() { t.muted } else { t.warn });
-    let subline = row().gap(8.0).child(status).child(text(if s.side.recording_title.is_empty() { "" } else { "recorded" }).font(theme::label()).color(t.muted));
-    let labels = col().grow(1.0).min_w(0.0).gap(3.0).child(title_el).child(subline);
-    row().key("side-head").w_full().min_h(57.0).px(16.0).py(10.0).gap(8.0).center_y().child(labels).child(controls)
+    crate::code_ui::split(t, col().key("side-pane-body").w_full().h_full()
+        .child(crate::side_tabs_ui::strip(s, t)).children(crate::side_tabs_ui::facts(s, t)).child(if s.side.has_chat() { live(s, t) } else { body(s, t) }))
 }
 
 fn body(s: &State, t: &Theme) -> El {
-    if s.side.has_chat() { return live(s, t); }
-    if let Some(error) = &s.side.error {
-        return col().key("side-error").w_full().px(16.0).py(20.0).gap(16.0).fill(t.danger.alpha(0.08))
-            .child(text(error.clone()).font(theme::small()).color(t.danger).wrap().grow(1.0))
-            .child(Button::new("Dismiss").variant(ButtonVariant::Outline).on_press(|s: &mut State| s.side.error = None).build(&s.kit).key("side-dismiss"));
-    }
     if let Some(title) = &s.side.opening {
-        return col().w_full().h_full().center().gap(12.0)
+        return col().w_full().grow(1.0).center().gap(12.0)
             .child(crate::indicator::indicator(icon("side-loading", icons::RAYS, 20.0, t.accent), LoopSpec::rotation(0.8)))
-            .child(text(format!("Opening {title}…")).font(theme::small()).color(t.muted));
+            .child(text(format!("Opening {title}…")).font(theme::small()).color(t.muted).truncate());
     }
-    let mut body = col().key("side-picker").w_full().grow(1.0).scroll(rune::ScrollSpec { stick_bottom: false }).px(16.0).py(20.0).gap(14.0);
+    let mut body = col().key("side-picker").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).px(16.0).py(20.0).gap(14.0);
+    if let Some(error) = &s.side.error {
+        body = body.child(row().key("side-error").w_full().px(12.0).py(10.0).gap(12.0).center_y().radius(8.0).fill(t.danger.alpha(0.08))
+            .child(text(error.clone()).font(theme::small()).color(t.danger).wrap().grow(1.0))
+            .child(Button::new("Dismiss").variant(ButtonVariant::Outline).on_press(|s: &mut State| s.side.error = None).build(&s.kit).key("side-dismiss")));
+    }
+    // A side chat that would not open again is told on its own tab.
+    if s.side.target.is_some() { return body; }
     body = body.child(text("Open a chat beside").font(TextStyle::new(20.0, 600.0).lh(26.0)).color(t.text));
     body = body.child(text("Watch two runs at once, or give two harnesses the same task.").font(theme::small()).color(t.muted).wrap());
     body = body.child(TextInput::new(&s.side.picker).label("Find a chat to open beside").width(None).placeholder("Find a chat…")
         .on_edit(|s: &mut State| &mut s.side.picker).build(&s.kit).key("side-search"));
     for (i, session) in sessions(s).iter().enumerate() {
-        body = body.child(row().key(format!("side-pick-{i}")).w_full().px(10.0).py(9.0).gap(10.0).radius(8.0).hover(t.hover())
+        body = body.child(row().key(format!("side-pick-{i}")).w_full().px(10.0).py(9.0).gap(10.0).radius(8.0).center_y().hover(t.hover())
             .role("button").label(format!("Open {} beside", session.title)).focusable(true).on_press(move |s: &mut State| pick(s, i))
             .child(el().size(8.0, 8.0).radius(4.0).fill(if awui_view::session_groups::is_busy(session.status.as_ref()) { t.ok } else { t.hairline_strong() }))
             .child(col().grow(1.0).min_w(0.0).gap(3.0)
                 .child(text(session.title.clone()).font(theme::body_medium_13()).color(t.text).truncate())
-                .child(text(session.harness_id.clone()).font(theme::label()).color(t.muted).truncate())));
+                .child(text(s.harnesses.iter().find(|h| h.id == session.harness_id).map_or(session.harness_id.clone(), |h| h.display_name.clone())).font(theme::label()).color(t.muted).truncate())));
     }
     body
 }
 
 fn live(s: &State, t: &Theme) -> El {
-    let mut log = col().key("side-transcript").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: true }).gap(18.0).py(14.0);
+    let mut log = col().key("side-transcript").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: true }).px(4.0).gap(18.0).py(14.0);
     let own = own_from(s);
     if own.is_some() { log = log.child(context_line(s, t)); }
     for (i, turn) in s.side.turns.iter().enumerate().skip(own.unwrap_or(0)) {
@@ -282,15 +386,116 @@ fn live(s: &State, t: &Theme) -> El {
     for (i, request) in s.side.requests.iter().enumerate() {
         log = log.child(side_request(s, request, i));
     }
-    let is_live = s.side.session.is_some();
-    let draft = TextInput::new(&s.side.draft).label("Message the chat beside").width(None).placeholder(if is_live { "Message the chat beside…" } else { "Recorded fixture; no network" })
-        .disabled(!is_live).on_edit(|s: &mut State| &mut s.side.draft).on_submit(|s: &mut State, _tx| send(s)).build(&s.kit).key("side-input");
-    let send_button = if is_live { icon_button("side-send", if s.side.working { icons::STOP } else { icons::ARROW_UP }, if s.side.working { "Stop the chat beside" } else { "Send" }, t.accent, t).on_press(stop_or_send) } else { el() };
-    let actions = row().child(text(if is_live { "A second live chat · its own stream" } else { "Recorded fixture · no second live session" }).font(theme::label()).color(t.muted)).child(el().grow(1.0)).child(send_button);
-    let composer = col().w_full().px(12.0).py(12.0).gap(8.0).fill(t.dock()).border(1.0, t.hairline()).child(draft).child(actions);
-    col().key("side-live").w_full().h_full().child(pane_head(s, t)).child(hairline(t)).child(log)
-        .children(s.side.error.as_ref().filter(|_| is_live).map(|error| text(error.clone()).font(theme::small()).color(t.danger).wrap().px(16.0).py(8.0)))
-        .child(composer)
+    col().key("side-live").w_full().grow(1.0).min_h(0.0).child(log)
+        .children(s.side.error.as_ref().filter(|_| s.side.session.is_some()).map(|error| text(error.clone()).font(theme::small()).color(t.danger).wrap().px(16.0).py(8.0)))
+        .child(col().w_full().px(12.0).pb(12.0).child(composer(s, t)))
+}
+
+/// The main composer's card with what a chat beside needs of it: the draft, its model and level, and Send or Stop.
+fn composer(s: &State, t: &Theme) -> El {
+    let live = s.side.session.is_some();
+    let words = if !live { "Recorded fixture; no network" } else if s.side.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the chat beside…" };
+    let field = rune_kit::TextArea::new(&s.side.draft).label("Message the chat beside").plain().width(None).rows(1).auto_grow(1, 8).max_height(180.0).wrap_anywhere().disabled(!live)
+        .placeholder(words).on_edit(|s: &mut State| &mut s.side.draft).on_submit(|s: &mut State, _tx| send(s))
+        .on_focus_change(|s: &mut State, focused, _tx| s.side.draft.focused = focused)
+        .build(&crate::composer_ui::text_kit(s)).key("side-input").px(2.0).py(4.0);
+    let card = col().key("side-composer").w_full().px(14.0).pt(12.0).pb(10.0).radius(20.0).fill(t.dock())
+        .border(1.0, if s.side.draft.focused { rune::Color::TRANSPARENT } else { t.hairline() })
+        .child(field)
+        .child(row().w_full().h(40.0).mt(6.0).gap(8.0).center_y().children(pill(s, t)).child(el().grow(1.0)).child(send_button(s, t)));
+    crate::ui::composer_surface(card, t, s.side.draft.focused, "side-composer")
+}
+
+/// Who answers, on what model and how hard: the composer's joined pill.
+fn pill(s: &State, t: &Theme) -> Option<El> {
+    use crate::start_ui::{segment, segment_chevron, segment_words};
+    let session = s.side.session.as_ref()?;
+    let phone = crate::ui::narrow();
+    let id = session.value["harnessId"].as_str().unwrap_or_default();
+    let harness = s.harnesses.iter().find(|h| h.id == id);
+    let ink = crate::tab_browser::harness_ink(s, id);
+    let mark = match harness {
+        Some(h) => crate::start_extras_ui::harness_mark_el(h, 16.0, ink, "beside-agent-mark"),
+        None => crate::start_extras_ui::fallback_mark_el(16.0, ink, "beside-agent-mark"),
+    };
+    let radius = if phone { 22.0 } else { crate::composer_ui::CAPSULE_R };
+    let mut pill = row().key("beside-pill").h(if phone { 44.0 } else { 32.0 }).min_w(0.0).shrink().radius(radius).clip_rounded(radius).fill(t.hover()).center_y()
+        .child(row().h_full().pl(12.0).pr(8.0).center_y().shrink_by(0.0).label(harness.map_or(id, |h| &h.display_name).to_string()).child(mark));
+    if session.capability("supportsModelSelection") {
+        let open = s.picker.as_ref().is_some_and(|p| p.host == crate::picker_ui::PickerHost::Beside);
+        let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&models(s), session.value["config"]["model"].as_str(), None, None, "Default model"), false);
+        let model = segment(t, "beside-model", words.clone(), open).px(8.0).shrink_by(20.0).min_w(0.0)
+            .on_press(|s: &mut State| if s.picker.is_some() { crate::picker_ui::close(s) } else { s.open_model_picker_on(crate::picker_ui::PickerHost::Beside, "") })
+            .child(crate::composer_ui::segment_rule(t, phone)).child(segment_words(t, words, open).truncate().min_w(0.0)).child(segment_chevron(t, open));
+        pill = pill.child(crate::ripple::on(model, "beside-model", 0.0, t.text, 0.14));
+    }
+    if session.capability("supportsThinkingLevel") && levels(s).len() > 1 {
+        let open = s.side.menu == Some(Menu::Effort);
+        let level = session.value["config"]["thinkingLevel"].as_str().unwrap_or("default");
+        let effort = segment(t, "beside-effort", "Effort", open).pl(8.0).pr(12.0).on_press(toggle_effort)
+            .child(crate::composer_ui::segment_rule(t, phone)).child(segment_words(t, awui_view::model_label::level_title(level), open)).child(segment_chevron(t, open));
+        pill = pill.child(crate::ripple::on(effort, "beside-effort", 0.0, t.text, 0.14));
+    }
+    Some(pill)
+}
+
+/// The models the chat beside can run on, as its own harness lists them.
+pub(crate) fn models(s: &State) -> Vec<awui_client::ModelInfo> {
+    s.side.session.as_ref().and_then(|x| serde_json::from_value(x.value["config"]["models"].clone()).ok()).unwrap_or_default()
+}
+
+pub(crate) fn levels(s: &State) -> Vec<String> {
+    s.side.session.as_ref().and_then(|x| serde_json::from_value(x.value["config"]["thinkingLevels"].clone()).ok()).unwrap_or_default()
+}
+
+fn toggle_effort(s: &mut State) {
+    let open = s.side.menu != Some(Menu::Effort);
+    s.close_pops();
+    if !open { return; }
+    s.side.menu = Some(Menu::Effort);
+    let level = s.side.session.as_ref().and_then(|x| x.value["config"]["thinkingLevel"].as_str()).unwrap_or_default().to_string();
+    s.side.effort_stop = crate::picker_ui::seat_effort(s, &levels(s), &level);
+}
+
+fn set_effort(s: &mut State, stop: usize) {
+    let levels = levels(s);
+    let stop = stop.min(levels.len().max(2) - 1);
+    if stop == s.side.effort_stop { return; }
+    s.side.effort_stop = stop;
+    s.side_request(crate::r2::SideRequest::Config(serde_json::json!({ "thinkingLevel": crate::ui::level_at(stop, &levels) })));
+}
+
+/// The composer's open menu: its model list or its effort slider.
+pub(crate) fn composer_menu(s: &State) -> Option<El> {
+    let host = crate::picker_ui::PickerHost::Beside;
+    if s.picker.as_ref().is_some_and(|p| p.host == host) {
+        return Some(crate::picker_ui::model_menu(s, &crate::picker_ui::source_of(s, host), crate::picker_ui::model_popup(host)));
+    }
+    if s.side.menu != Some(Menu::Effort) || !s.side.open { return None; }
+    let levels = levels(s);
+    let title = awui_view::model_label::level_title(&crate::ui::level_at(s.side.effort_stop, &levels));
+    Some(crate::menus_ui::popup(&s.theme, "beside-effort-menu", "beside-effort", crate::ui::TRACK_W + 24.0).px(12.0).py(10.0)
+        .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.side.menu = None; tx.focus("beside-effort", true); })
+        .child(crate::ui::effort_body(s, s.side.effort_stop, levels.len(), crate::ui::TRACK_W, &title, set_effort)))
+}
+
+/// The main composer's round button: Send, or Stop while it works (Enter steers or queues then, as there).
+fn send_button(s: &State, t: &Theme) -> El {
+    let stop = s.side.working;
+    let enabled = s.side.session.is_some() && (stop || !s.side.draft.text.trim().is_empty());
+    let face = el().key("side-send").role("button").label(if stop { "Stop the chat beside" } else { "Send" }).disabled(!enabled).focusable(enabled).size(40.0, 40.0).radius(20.0).center().shrink_by(0.0)
+        .motion(theme::PRESS).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP);
+    let (face, glyph, size, ink) = if stop {
+        (face.fill(t.danger.alpha(0.30)).hover(t.danger.alpha(0.40)).border(1.0, t.danger.alpha(0.55)), icons::STOP, 14.0, t.danger)
+    } else if enabled {
+        (face.fill(t.accent).hover(t.accent_hover), icons::ARROW_UP, 16.0, t.accent_fg)
+    } else {
+        (face.fill(t.hover()).hover(t.hover()), icons::ARROW_UP, 16.0, t.muted)
+    };
+    let face = face.child(icon(if stop { "side-stop" } else { "side-arrow" }, glyph, size, ink)
+        .transition(Transition::scale(0.85).combined(Transition::opacity())).transition_motion(theme::PRESS_DOWN, theme::LEAVE).transition_opacity_motion(theme::PRESS_DOWN, theme::LEAVE));
+    if !enabled { return face; }
+    crate::ripple::on(face.on_press(stop_or_send), "side-send", 20.0, ink, 0.30)
 }
 
 /// Where a side chat's own turns begin, or none for an ordinary chat: the parent's before it are one line, never drawn again.
@@ -304,7 +509,7 @@ fn own_from(s: &State) -> Option<usize> {
 /// The web's `.side-context`: what the side chat knows from its parent, as one quiet row.
 fn context_line(s: &State, t: &Theme) -> El {
     let parent = s.session.as_ref().filter(|_| crate::side_tabs_ui::shown(s).is_some()).and_then(|x| x.value["title"].as_str()).filter(|title| !title.is_empty());
-    let name = parent.map_or_else(|| "the main chat".to_string(), awui_view::plain_title::plain_title);
+    let name = parent.map_or_else(|| "another chat".to_string(), awui_view::plain_title::plain_title);
     row().key("side-context").w_full().px(8.0).gap(8.0).center_y().label(format!("Context from {name}"))
         .child(icon("side-context-mark", icons::CHAT, 14.0, t.muted))
         .child(text("Context from").font(theme::small()).color(t.muted).shrink_by(0.0))
@@ -326,8 +531,7 @@ fn view_turn(s: &State, turn: &awui_view::model::Turn, i: usize) -> El {
     let mut card = col().key(format!("side-turn-{i}")).w_full().px(8.0).clip_rounded(8.0).growth(GrowthSpec::default());
     let mut spaced = false;
     if !turn.prompt.is_empty() {
-        let bubble = col().padding(12.0).radius(18.0).fill(t.raised()).border(1.0, t.hairline()).child(text(turn.prompt.clone()).font(theme::body()).color(t.text).wrap());
-        card = card.child(row().w_full().justify_end().child(bubble));
+        card = card.child(row().w_full().justify_end().child(crate::chat_ui::prompt_bubble(s, turn)));
         spaced = true;
     }
     if let Some(process) = &turn.process {
@@ -335,14 +539,16 @@ fn view_turn(s: &State, turn: &awui_view::model::Turn, i: usize) -> El {
             let key = process.id.clone();
             let open = s.side.process_open.contains(&key);
             let label = process.label.clone();
-            let mut header = row().w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(8.0).fill(t.surface).border(1.0, t.hairline())
-                .role("button").label(label.clone()).focusable(true)
+            // The main transcript's card head: its words, then the chevron at the right edge.
+            let mut header = row().w_full().h(40.0).px(12.0).gap(10.0).center_y().radius(12.0).fill(t.card()).border(1.0, t.hairline()).hover(t.hover())
+                .role("button").label(label.clone()).expanded(open).focusable(true)
                 .on_press(move |s: &mut State| {
                     if !s.side.process_open.remove(&key) { s.side.process_open.insert(key.clone()); }
                 })
-                .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("side-process-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)))
-                .child(text(label).font(theme::label()).color(if process.live { t.ok } else { t.muted }));
-            if spaced { header = header.mt(8.0); }
+                .child(text(label).font(theme::heading()).color(if process.live { t.ok } else { t.text }).truncate().min_w(0.0).shrink())
+                .child(el().grow(1.0))
+                .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("side-process-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)));
+            if spaced { header = header.mt(12.0); }
             card = card.child(header);
             spaced = true;
             // The steps wrapper stays mounted while shut at zero height (chat_ui's
@@ -370,7 +576,7 @@ fn view_turn(s: &State, turn: &awui_view::model::Turn, i: usize) -> El {
     }
     if !turn.answer.is_empty() {
         let mut answer = crate::ui::markdown_part(s, i, 250, &turn.answer, turn.running, None);
-        if spaced { answer = answer.mt(8.0); }
+        if spaced { answer = answer.mt(12.0); }
         card = card.child(answer);
         let turn_id = turn.id.clone();
         let more = crate::ui::icon_button(format!("side-turn-more-{i}"), icons::MORE, "More actions for this reply", t.muted, t)
@@ -693,6 +899,36 @@ fn close_question(s: &mut State) {
     ask.error = None;
     // A list still being read has nowhere to land.
     ask.seq += 1;
+}
+
+/// Two chats of their own beside the main one, the shown one with work in it, for a still.
+pub(crate) fn scene_split(s: &mut State) {
+    crate::side_tabs_ui::scene(s);
+    let mut chat: Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json"))).expect("recorded chat");
+    chat["chatId"] = "beside".into();
+    chat["sessionId"] = "fake-b:9".into();
+    chat["harnessId"] = "fake-b".into();
+    chat["title"] = "Measure the scroll cost".into();
+    chat["capabilities"] = serde_json::json!({"supportsModelSelection":true,"supportsThinkingLevel":true,"supportsSteer":true});
+    chat["config"] = serde_json::json!({"model":"fake/tiny","models":[{"key":"fake/tiny","provider":"fake","id":"tiny","name":"Tiny"},{"key":"fake/large","provider":"fake","id":"large","name":"Large"}],"thinkingLevel":"medium","thinkingLevels":["low","medium","high"]});
+    s.side.leave();
+    s.side.parent = None;
+    s.side.beside = vec![Beside { chat: "other".into(), harness: "claude".into(), title: "Rename the settings module".into(), ..Default::default() }];
+    s.side.session = Some(session::Session::recorded("http://127.0.0.1:1", "beside", chat));
+    s.side.fold();
+    s.keep_beside();
+}
+
+/// The effort menu over it, for a still.
+pub(crate) fn scene_effort(s: &mut State) {
+    scene_split(s);
+    toggle_effort(s);
+}
+
+/// The list of chats to pick from, for a still.
+pub(crate) fn scene_picker(s: &mut State) {
+    scene_split(s);
+    pick_another(s);
 }
 
 /// The form with another harness picked, for a still.

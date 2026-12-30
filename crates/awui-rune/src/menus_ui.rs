@@ -212,7 +212,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
                 .child(el().key("more-rule").w_full().h(1.0).my(4.0).fill(t.hairline()));
         }
         if s.session.as_ref().is_some_and(|session| session.value["sessionId"].is_string()) {
-            m = m.child(tool_item(t, "more-beside", icons::SPLIT, "Open a chat beside", |s| crate::open_beside(s)));
+            m = m.child(tool_item(t, "more-beside", icons::SPLIT, "Open a chat beside", |s| crate::side_ui::toggle(s)));
             m = m.child(if crate::popout::is_child() { tool_item(t, "more-popout", icons::NEW_TAB, crate::popout::BACK, crate::popout::give_back) }
                 else { tool_item(t, "more-popout", icons::NEW_TAB, crate::popout::OUT, crate::popout::out_shown) });
             m = m.child(tool_item(t, "more-timeline", icons::CLOCK, "File timeline", |s| s.open_file_timeline(false)));

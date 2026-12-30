@@ -266,7 +266,7 @@ fn run_command(s: &mut State, index: usize) {
                 let at = s.active_tab;
                 s.close_tab(at);
             }
-            Act::Beside => crate::open_beside(s),
+            Act::Beside => crate::side_ui::toggle(s),
             Act::PopOut => crate::popout::out_shown(s),
             Act::PopBack => crate::popout::give_back(s),
             Act::Document => s.toggle_document(),

@@ -796,6 +796,8 @@ fn code(t: &Theme) -> opencode_ui::palette::Code {
 // the shell can both call; the device's prefs file keeps them across runs (`paneWidth.<kind>`, saved only once set).
 thread_local! {
     /// Per-window width cache: each runtime (and each parallel test) builds its own layout on its own thread.
+    static SHARED: std::cell::Cell<Option<(f32, &'static str)>> = const { std::cell::Cell::new(None) };
+    static ROOM: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     static PANE_SET: std::cell::Cell<[f32; 5]> = const { std::cell::Cell::new([0.0; 5]) };
 }
 
@@ -837,7 +839,7 @@ fn default_pane_width(kind: &str, root_w: f32) -> f32 {
     let room = root_w - crate::ui::SIDEBAR_W;
     match kind {
         "github" => (room * 0.32).clamp(380.0, 520.0),
-        "side" => (room * 0.50).clamp(420.0, 640.0),
+        "side" => (ROOM.with(std::cell::Cell::get).unwrap_or(room) * 0.50).max(420.0),
         "context" => (root_w * 0.20).clamp(240.0, 280.0),
         _ => (room * 0.42).clamp(420.0, 640.0),
     }
@@ -871,9 +873,27 @@ pub(crate) fn record_main_width(s: &mut State, width: f32) {
 /// Record one pane slot's measured width from a layout pass.
 pub(crate) fn record_drawn(s: &mut State, kind: &str, width: f32) { s.pane_drawn[pane_index(kind)] = width; }
 
+/// What the sidebar as it stands leaves the page and the chat beside: the split is in half of this, open rail or folded.
+pub(crate) fn set_room(room: f32) { ROOM.with(|cell| cell.set(Some(room))); }
+
+/// Whether the chat beside and a pane of the page share the window (their room, and that pane's kind), as the view last found it.
+pub(crate) fn set_shared(shared: Option<(f32, &'static str)>) { SHARED.with(|cell| cell.set(shared)); }
+
+/// The bounds of two panes on screen at once, from the room alone: each measured against the other's last frame would never settle.
+/// The chat beside leaves the page and its pane their least, and the page's pane has what is left.
+fn shared_bounds(kind: &str) -> Option<awui_view::pane_widths::PaneBounds> {
+    use awui_view::pane_widths::{clamp_pane, pane_bounds, pane_min};
+    let (room, work) = SHARED.with(std::cell::Cell::get)?;
+    let gutter = if work == "context" { 24.0 } else { 0.0 };
+    let side = pane_bounds("side", 0.0, room as f64 - gutter - pane_min(work).unwrap_or_default());
+    if kind == "side" { return Some(side); }
+    (kind == work).then(|| pane_bounds(work, 0.0, room as f64 - gutter - clamp_pane(raw_pane_width("side") as f64, side)))
+}
+
 /// The pane's bounds from its drawn width and the chat's actual width, through the shared `pane_widths` model
 /// (the chat keeps `MAIN_MIN` = 360 px).
 fn pane_bounds_now(kind: &str) -> awui_view::pane_widths::PaneBounds {
+    if let Some(bounds) = shared_bounds(kind) { return bounds; }
     let raw = raw_pane_width(kind);
     let drawn = drawn_pane_width(kind, raw);
     awui_view::pane_widths::pane_bounds(kind, drawn as f64, main_width() as f64)
@@ -881,6 +901,7 @@ fn pane_bounds_now(kind: &str) -> awui_view::pane_widths::PaneBounds {
 
 /// Handler-side bounds from the measured layout (the view memo is not readable inside event handlers).
 fn pane_bounds_in(s: &State, kind: &str) -> awui_view::pane_widths::PaneBounds {
+    if let Some(bounds) = shared_bounds(kind) { return bounds; }
     let raw = raw_pane_width(kind);
     let drawn = s.pane_drawn[pane_index(kind)];
     let drawn = if drawn > 0.0 { drawn } else { raw };
@@ -950,7 +971,8 @@ pub(crate) fn resizer(t: &Theme, kind: &'static str) -> El {
         .hover(t.accent.alpha(0.10))
         .focus_fill(t.accent.alpha(0.16))
         .no_focus_ring()
-        .child(el().absolute(0.0, 0.0).w(2.0).h_full().fill(t.hairline()))
+        // The split's line is one with the hairlines it meets; a card's handle is a grip in the open.
+        .child(el().absolute(0.0, 0.0).w(if kind == "side" { 1.0 } else { 2.0 }).h_full().fill(t.hairline()))
         .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
             tx.instant();
             match d.phase {
@@ -1023,6 +1045,18 @@ pub(crate) fn slot_width(kind: &str) -> f32 {
 pub(crate) fn terminal_fit_width(s: &State) -> f32 {
     let window = crate::ui::window_width();
     if window < awui_view::sidebar_layout::PHONE_BELOW as f32 { window } else { pane_width_in(s, "terminal") }
+}
+
+/// The chat beside: the window's other half, flush to its edges with one line between them (`.side-pane-slot`), never a card.
+/// It is as wide as the card's slot was, and comes and goes on the same motion.
+pub(crate) fn split(t: &Theme, body: El) -> El {
+    let slot = el().key(slot_key("side")).w(slot_width("side")).h_full().fill(t.bg)
+        .child(row().key("side-split").w_full().h_full().child(body));
+    let slot = if crate::ui::narrow() { slot } else { slot.child(resizer(t, "side")) };
+    slot.transition(rune::Transition::offset(16.0, 0.0).combined(rune::Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .on_layout_tx(move |s: &mut State, [_, _, width, _], tx| { tx.live_only(); record_drawn(s, "side", width); })
 }
 
 /// Work is a rounded card 12 px from its occupied row boundaries. On a phone it keeps full width and

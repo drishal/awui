@@ -9,7 +9,8 @@ use crate::{State, timeline_ui, session};
 pub enum Destination { Main, Side }
 
 pub enum SideRequest {
-    Send(String),
+    Send(String, crate::composer_send::SendMode),
+    Config(Value),
     Stop,
     Approval { id: String, request: serde_json::Value, answer: crate::session::Answer },
 }
@@ -81,10 +82,11 @@ impl Operations {
 impl State {
     pub(super) fn open_side_chat(&mut self, chat_id: &str) {
         let Some((base, expected, source)) = self.new_open(Destination::Side) else { return };
-        crate::side_ui::show(self);
         self.side.leave();
         (self.side.parent, self.side.target) = (None, None);
         self.side.opening = Some("that chat".into());
+        self.side.heading = Some(crate::side_tabs_ui::Beside { chat: chat_id.into(), title: "Chat".into(), ..Default::default() });
+        crate::side_ui::show(self);
         let id = chat_id.to_string();
         self.ops.spawn(move |out| {
             let session = Session::open(&base, &id);
@@ -256,7 +258,8 @@ impl State {
         self.ops.spawn(move |out| {
             let result = (|| match awui_client::Client::new(&base) {
                 Ok(client) => match &request {
-                    SideRequest::Send(text) => client.send_message(&chat_id, text).map_err(|error| error.to_string()),
+                    SideRequest::Send(text, mode) => client.send_message_mode(&chat_id, text, mode.as_str()).map_err(|error| error.to_string()),
+                    SideRequest::Config(patch) => client.patch_config(&chat_id, patch).map(|_| ()).map_err(|error| error.to_string()),
                     SideRequest::Stop => client.stop(&chat_id).map_err(|error| error.to_string()),
                     SideRequest::Approval { id, request, answer } => {
                         let wire: Result<awui_api::InteractionAnswer, String> = match answer {
@@ -296,12 +299,12 @@ impl State {
             Reply::SideAction(answer) => {
                 if self.side.session.as_ref().map(|session| session.chat_id.as_ref()) != Some(answer.chat_id.as_str()) {
                     // Sent, then another chat was put beside: the words kept for it are no longer unsent.
-                    if let (Ok(()), SideRequest::Send(sent)) = (&answer.result, &answer.request) && self.side.drafts.get(&answer.key).is_some_and(|draft| draft.text.trim() == sent) { self.side.drafts.remove(&answer.key); }
+                    if let (Ok(()), SideRequest::Send(sent, _)) = (&answer.result, &answer.request) && self.side.drafts.get(&answer.key).is_some_and(|draft| draft.text.trim() == sent) { self.side.drafts.remove(&answer.key); }
                     return;
                 }
                 match answer.result {
                     Ok(_) => {
-                        if let SideRequest::Send(text) = answer.request {
+                        if let SideRequest::Send(text, _) = answer.request {
                             if self.side.draft.text.trim() == text { self.side.draft = rune::TextEdit::new(""); }
                         }
                     }
@@ -327,7 +330,7 @@ impl State {
                         }
                     }
                     Err(error) => {
-                        if shown && self.side.session.is_none() { self.side.open = false; }
+                        if shown && self.side.session.is_none() { crate::side_ui::shut(self); }
                         match sent {
                             // The form has no place for an attachment, and is no longer this chat's once the pane moved on.
                             Some((chat, sent)) if !(shown && waited && sent.images.is_empty() && sent.pastes.is_empty()) => {
@@ -372,11 +375,7 @@ impl State {
                     }
                     }
                     (Destination::Side, result) => {
-                        self.side.opening = None;
-                        match result {
-                            Ok(session) => self.side.adopt(session),
-                            Err(error) => self.side.error = Some(error),
-                        }
+                        crate::side_ui::opened(self, result);
                     }
                 }
             }
