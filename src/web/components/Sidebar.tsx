@@ -984,10 +984,18 @@ function ActiveWash() {
   const domChanged = useRef(false);
   const domObserver = useRef<MutationObserver | null>(null);
   const previous = useRef<{ row: HTMLElement | null; box: Box | null }>({ row: null, box: null });
+  // How far the list was scrolled when that box was read: a scroll moves the wash on screen and no render follows.
+  const scrolled = useRef(0);
+  const scrollTop = (el: HTMLElement) => el.closest<HTMLElement>(".session-list")?.scrollTop ?? 0;
+  const lastBox = (el: HTMLElement): Box | null => {
+    const { box } = previous.current;
+    return box && { left: box.left, top: box.top + scrolled.current - scrollTop(el), width: box.width, height: box.height };
+  };
   const following = useRef<number | null>(null);
   const wake = useRef<() => void>(() => {});
   const place = (el: HTMLElement, row: HTMLElement): Box => {
     const box = row.getBoundingClientRect();
+    scrolled.current = scrollTop(el);
     // Where the row rests, not where it is drawn: one that just arrived drops its last 4px in (sidebar.css), one that
     // changed section glides from the other (UnifiedRecentSidebar.tsx), and a wash measured during either stays off it.
     for (const moving of [row, row.closest(".session-item")]) {
@@ -1072,7 +1080,7 @@ function ActiveWash() {
       const targetBox = target && !list.contains(target) ? target.getBoundingClientRect() : null;
       if (target && targetBox && targetBox.height >= 1) {
         el.hidden = false;
-        const from = previous.current.box;
+        const from = lastBox(el);
         place(el, target);
         el.dataset.moved = "true";
         const run = glide(from ?? targetBox, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
@@ -1114,7 +1122,7 @@ function ActiveWash() {
       // Its last visible box wanted the row where it was. A different list's wash, the one whose row the click
       // just carried, claims it in `land`: the highlight is one thing across this list's siblings, not one per
       // list, so it travels instead of two of them being on the page at once.
-      handoff("session-active", previous.current.box);
+      handoff("session-active", lastBox(el));
       previous.current = { row: null, box: null };
       leavingSince.current = 0;
       stopFollowing();
@@ -1125,8 +1133,8 @@ function ActiveWash() {
     carrying.current?.cancel();
     carrying.current = null;
     el.hidden = incomingWash.has(row);
+    const from = { row: previous.current.row, box: lastBox(el) };
     const box = place(el, row);
-    const from = previous.current;
     const onscreen = (r: Box) => r.top + r.height > 0 && r.top < window.innerHeight;
     // `land` is the cross-list case: the open row just moved here, so the highlight did too, and the list it
     // left has already handed its last box over. Without one, the wash must come from its own old row, or else

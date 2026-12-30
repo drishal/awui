@@ -106,6 +106,30 @@ test("selection glides and the session title lands in the header, without replay
   await expect(page.locator("main.main.is-swapping")).toHaveCount(0);
 });
 
+isolatedTest("the selection glides from where the list was scrolled to", async ({ page }) => {
+  await openSessions(page, "scrolled");
+  const wash = sidebar(page).locator(".session-sublist").last().locator(".session-active-bg");
+  // A window this short puts the open row below the fold until the list is scrolled.
+  await page.setViewportSize({ width: 1280, height: 330 });
+  const list = sidebar(page).locator(".session-list");
+  await list.evaluate((el) => { el.scrollTop = 0; });
+  await page.waitForTimeout(400);
+  const target = row(page, "scrolled first session");
+  const open = row(page, "scrolled third session");
+  await target.evaluate((el) => el.scrollIntoView({ block: "end" }));
+  const before = (await open.boundingBox())!.y;
+  await target.evaluate((el) => (el as HTMLElement).click());
+  await expect(target).toHaveAttribute("aria-current", "true");
+  const start = await wash.evaluate((el) => {
+    const run = el.getAnimations().find((a) => a.id === "morph:session-active");
+    if (!run) return null;
+    run.currentTime = 0;
+    return el.getBoundingClientRect().y;
+  });
+  expect(start).not.toBeNull();
+  expect(Math.abs(start! - before)).toBeLessThan(2);
+});
+
 test("reduced motion makes the same session switch instant", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await openSessions(page, "still");
