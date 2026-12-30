@@ -1167,10 +1167,10 @@ export class ClaudeAdapter implements HarnessAdapter {
     supportsPermissionMode: true,
     supportsReadOnlyOpen: true,
     supportsResumeCommand: true,
-    // Backgrounded Bash lives in a task file the CLI keeps across restarts; the file is the truth.
     readOnlyHarness: false,
     supportsAccountSelection: false,
-    jobsSurviveRestart: true,
+    // The CLI kills its background commands when it exits, and writes no end for them.
+    jobsSurviveRestart: false,
     supportsProjectFolders: true,
     webOnly: false,
   };

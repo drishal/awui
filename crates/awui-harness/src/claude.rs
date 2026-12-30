@@ -1140,7 +1140,8 @@ impl Adapter for ClaudeAdapter {
             supports_resume_command: true,
             supports_project_folders: true,
             web_only: false,
-            jobs_survive_restart: true,
+            // The CLI kills its background commands when it exits, and writes no end for them.
+            jobs_survive_restart: false,
         }
     }
     fn bind_state_dir(&self, dir: &Path) {
