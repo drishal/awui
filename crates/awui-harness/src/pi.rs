@@ -659,7 +659,7 @@ impl Reopen {
         chat.ensure_config()?;
         if let Ok(mut fold) = chat.fold.lock() { fold.unrecorded_model = Some(model.clone()); }
         // A handed-off session's seed names awui's placeholder model: nothing the person chose went away.
-        if gone != "handoff/handoff" { let _ = chat.events.send(HarnessEvent::Notice { level: NoticeLevel::Info, text: format!("This session's model ({gone}) is not available any more, so it continues on {model}.") }); }
+        if gone != "handoff/handoff" { let _ = chat.events.send(HarnessEvent::Notice { level: NoticeLevel::Info, text: format!("This session's model ({gone}) is not available any more, so it opened on {model}.") }); }
         Ok(())
     }
 }
@@ -1472,7 +1472,7 @@ mod tests {
                         _ => {}
                     }
                 }
-                assert_eq!(notices,["This session's model (opencode-go/retired-1) is not available any more, so it continues on fakeomp/m1."]);
+                assert_eq!(notices,["This session's model (opencode-go/retired-1) is not available any more, so it opened on fakeomp/m1."]);
                 assert_eq!(chat.native_id(),"s1");
                 chat.prompt("hello again".to_string(),None);
                 let mut said = String::new();

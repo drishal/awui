@@ -337,6 +337,32 @@ describe("hibernation", () => {
 		await manager.shutdown();
 	});
 
+	it("a chat that slept on a model now gone sends nothing until another is picked", async () => {
+		const adapter = new FakeAdapter({ chunkDelayMs: 1 });
+		const manager = new ChatManager(60 * 60_000);
+		const chat = await manager.create(adapter, WORKSPACE);
+		await chat.send("hello", "normal");
+		await until(() => chat.status === "idle");
+		expect(await chat.tryPark()).toBe(true);
+		// The provider dropped the model while the chat slept.
+		const slept = chat as unknown as { parkedConfig: { model: string | null } };
+		slept.parkedConfig.model = "fake/gone";
+		await expect(chat.send("lost", "normal")).rejects.toMatchObject({ code: "harness_init_failed", message: expect.stringContaining("no longer takes fake/gone") });
+		await expect(chat.setConfig({ thinkingLevel: "low" })).rejects.toMatchObject({ code: "harness_init_failed" });
+		expect(chat.parked).toBe(true);
+		await chat.setConfig({ model: "fake/slow" });
+		expect(chat.snapshot().config.model).toBe("fake/slow");
+		await chat.send("after", "normal");
+		await until(() => chat.status === "idle");
+		expect(chat.userTurns()).toEqual(["hello", "after"]);
+		// A pick that cannot wake the chat leaves it the model it slept on.
+		expect(await chat.tryPark()).toBe(true);
+		adapter.sessions.delete(chat.nativeId as string);
+		await expect(chat.setConfig({ model: "fake/echo" })).rejects.toMatchObject({ code: "session_not_found" });
+		expect(slept.parkedConfig.model).toBe("fake/slow");
+		await manager.shutdown();
+	});
+
 	it("failed wake sends nothing and says so", async () => {
 		const adapter = new FakeAdapter({ chunkDelayMs: 1 });
 		const manager = new ChatManager(60 * 60_000);

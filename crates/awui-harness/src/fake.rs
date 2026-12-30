@@ -836,6 +836,8 @@ impl LiveChat for FakeChat {
     /// The stand-in takes any model, thinking level or role its catalogue offers: the
     /// chat holds the chosen value, and the answer reports it as a harness reports its own.
     fn set_config(&self, patch: &serde_json::Value) -> bool {
+        // A model its provider has withdrawn.
+        if patch.get("model").is_some_and(|model| model == "fake/gone") { return false; }
         if let Some(model) = patch.get("model").and_then(serde_json::Value::as_str)
             && let Ok(mut held) = self.model.lock()
         {

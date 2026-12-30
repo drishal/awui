@@ -1831,10 +1831,10 @@ impl Chat {
         let (live, mut rx) = adapter.open(Some(&native), std::path::Path::new(&self.workspace.path), options);
         let live: Arc<dyn LiveChat> = Arc::from(live);
         let started = self.startup(&mut rx).map_err(|message| WakeError::new(502, "harness_init_failed", format!("{name} failed to resume: {message}")))
-            .and_then(|events| self.restore(&*live, name, &native, wanted).map(|()| events))
+            .and_then(|events| self.restore(&*live, name, &native, wanted).map(|restored| (events, restored)))
             .and_then(|events| if self.is_closing() { Err(WakeError::new(410, "chat_closed", "This chat was closed")) } else { Ok(events) });
-        let events = match started {
-            Ok(events) => events,
+        let (events, restored) = match started {
+            Ok(started) => started,
             Err(error) => {
                 live.dispose();
                 self.drop_tools();
@@ -1849,6 +1849,8 @@ impl Chat {
             if let Some(hook) = chats.chat_open_hook.get() { hook(&self.chat_id); }
         }
         for event in events { self.apply(event); }
+        // What the child opened with was said before its settings were given back.
+        if restored && let Some(config) = live.config() { self.apply(HarnessEvent::Config { config }); }
         if let Some(chat) = self.self_ref.get().and_then(std::sync::Weak::upgrade) { chat.spawn_pump(live, rx, generation); }
         Ok(())
     }
@@ -1879,14 +1881,15 @@ impl Chat {
         }
     }
 
-    /// Give a resumed child the settings this chat last had. One it will not take back refuses the wake.
-    fn restore(&self, live: &dyn LiveChat, name: &str, native: &str, wanted: Option<Value>) -> Result<(), WakeError> {
+    /// Give a resumed child the settings this chat last had, and say whether any had to be. A model it will not take
+    /// back refuses the wake, so no prompt runs on one nobody chose; picking another lifts that ([`Self::set_config`]).
+    fn restore(&self, live: &dyn LiveChat, name: &str, native: &str, wanted: Option<Value>) -> Result<bool, WakeError> {
         // Anything but this very session would write someone else's.
         let opened = live.native_id();
         if !opened.is_empty() && opened != native {
             return Err(WakeError::new(409, "session_changed", format!("{name} resumed a different session: open this one again from the session list")));
         }
-        let Some(wanted) = wanted else { return Ok(()) };
+        let Some(wanted) = wanted else { return Ok(false) };
         let actual = live.config().unwrap_or(Value::Null);
         // Only a mode the person picked here is put back (`OpenChat::permission_mode`, before this). One that is still
         // another is never replayed: a mode is a grant, so such a session is opened afresh.
@@ -1895,14 +1898,21 @@ impl Chat {
         }
         let caps = &self.capabilities;
         let mut patch = serde_json::Map::new();
-        for (key, allowed) in [("model", caps.supports_model_selection), ("thinkingLevel", caps.supports_thinking_level), ("agent", caps.supports_agent_selection)] {
+        for (key, allowed) in [("model", caps.supports_model_selection), ("agent", caps.supports_agent_selection)] {
             if allowed && let Some(want) = wanted[key].as_str().filter(|want| !want.is_empty()) && actual[key].as_str() != Some(want) { patch.insert(key.into(), json!(want)); }
         }
-        if caps.supports_thinking_default && wanted["thinkingLevel"].as_str().is_none_or(str::is_empty) && actual["thinkingLevel"].as_str().is_some_and(|level| !level.is_empty()) {
-            patch.insert("thinkingLevel".into(), json!(""));
+        let chosen = !patch.is_empty();
+        if chosen && !live.set_config(&Value::Object(patch.clone())) {
+            let what = patch.get("model").or(patch.get("agent")).and_then(Value::as_str).unwrap_or_default();
+            return Err(WakeError::new(502, "harness_init_failed", format!("{name} no longer takes {what}, which this chat was using: pick another to go on")));
         }
-        if patch.is_empty() || live.set_config(&Value::Object(patch)) { return Ok(()); }
-        Err(WakeError::new(502, "harness_init_failed", format!("{name} could not restore the chosen settings")))
+        // The level is the model's own, so it goes after it; one that is not offered any more is left where the harness has it.
+        let level = wanted["thinkingLevel"].as_str().unwrap_or_default();
+        let now = if chosen { live.config().unwrap_or(Value::Null) } else { actual };
+        let levelled = now["thinkingLevel"].as_str().unwrap_or_default() != level
+            && if level.is_empty() { caps.supports_thinking_default } else { caps.supports_thinking_level }
+            && live.set_config(&json!({ "thinkingLevel": level }));
+        Ok(chosen || levelled)
     }
 
     /// Consume one child's event stream for as long as its generation is current.
@@ -2140,7 +2150,16 @@ impl Chat {
     }
 
     pub fn set_config(&self, patch: &Value) -> Result<Value, (u16, &'static str)> {
-        let _child = self.with_child().map_err(|error| (error.status, error.code))?;
+        // A sleeping chat is not asked to take back the choice being replaced: that one may be gone, and then no pick could ever land.
+        let edit = |edit: &mut dyn FnMut(&mut Value)| if let Ok(mut parked) = self.parked.lock() && let Some(config) = parked.as_mut().and_then(|parked| parked.config.as_mut()) { edit(config); };
+        let mut replaced = Vec::new();
+        edit(&mut |config| for key in ["model", "agent"] {
+            if patch.get(key).is_some() && let Some(slept_on) = config.get_mut(key) { replaced.push((key, slept_on.take())); }
+        });
+        let _child = self.with_child().map_err(|error| {
+            edit(&mut |config| for (key, slept_on) in &replaced { config[*key] = slept_on.clone(); });
+            (error.status, error.code)
+        })?;
         let idle = matches!(self.status(), Status::Idle | Status::Error);
         let wants_model = patch.get("model").is_some();
         let wants_thinking = patch.get("thinkingLevel").is_some();
@@ -6077,6 +6096,31 @@ mod tests {
         let given = recorder.lock().unwrap().clone();
         assert!(given[2].contains(&("AWUI_ORCH_TOKEN".into(), second)) && given[2].iter().filter(|(name, _)| name == "AWUI_ORCH_TOKEN").count() == 1);
         assert!(given[3].is_empty() && token(&bare).is_none(), "a chat opened without tools wakes without them");
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_slept_on_a_model_now_gone_sends_nothing_until_another_is_picked() {
+        let (_adapter, _chats, chat) = parked_chat(FakeAdapter::default()).await;
+        let slept = json!({ "model": "fake/gone", "thinkingLevel": "high" });
+        chat.parked.lock().unwrap().as_mut().unwrap().config = Some(slept.clone());
+        chat.send("after");
+        assert!(chat.is_parked() && said(&chat) == ["hello"], "no prompt runs on a model nobody chose");
+        assert!(chat.items().iter().any(|item| item["kind"] == "notice" && item["text"].as_str().is_some_and(|text| text.contains("fake/gone") && text.contains("pick another"))), "{:?}", chat.items());
+        assert_eq!(chat.set_config(&json!({ "thinkingLevel": "low" })).unwrap_err().1, "harness_init_failed");
+        assert_eq!(chat.set_config(&json!({ "model": "fake/slow" })).unwrap()["model"], "fake/slow");
+        assert!(chat.has_live());
+        chat.send("after");
+        settled(&chat).await;
+        assert_eq!(said(&chat), ["hello", "after"]);
+    }
+
+    #[tokio::test]
+    async fn a_wake_that_fails_keeps_the_model_the_chat_slept_on() {
+        let (_adapter, _chats, chat) = parked_chat(FakeAdapter::default().with_park_failure("held")).await;
+        let slept = json!({ "model": "fake/slow" });
+        chat.parked.lock().unwrap().as_mut().unwrap().config = Some(slept.clone());
+        assert_eq!(chat.set_config(&json!({ "model": "fake/other" })).unwrap_err().1, "session_held");
+        assert_eq!(chat.parked.lock().unwrap().as_ref().unwrap().config, Some(slept));
     }
 
     #[tokio::test]

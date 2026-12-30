@@ -1136,7 +1136,7 @@ class OmpLiveChat implements LiveChat {
       await this.start(resumeId, file, next);
       this.unrecordedModel = next;
       // A handed-off session's seed names awui's placeholder model (session-files.ts): nothing the person chose went away.
-      if (gone !== "handoff/handoff") this.hub.emit({ type: "notice", level: "info", text: `This session's model (${gone}) is not available any more, so it continues on ${next}.` });
+      if (gone !== "handoff/handoff") this.hub.emit({ type: "notice", level: "info", text: `This session's model (${gone}) is not available any more, so it opened on ${next}.` });
     }
   }
 

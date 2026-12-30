@@ -4767,7 +4767,9 @@ pub(crate) async fn patch_chat_config(
             let message = match code {
                 "busy" => "Settings can only change while the agent is idle",
                 "config_rejected" => "The harness refused the change",
-                _ => "This harness has no such setting",
+                "unsupported" => "This harness has no such setting",
+                "session_held" => "This session is open in another program: close it there first",
+                _ => "The agent could not be started again for this chat",
             };
             error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None)
         }

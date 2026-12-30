@@ -1573,7 +1573,10 @@ export class Chat implements CheckpointHost {
     }
   }
 
-  /** The woken child's settings, made what this chat last accepted; a choice it will not take back refuses the wake. */
+  /**
+   * The woken child's settings, made what this chat last accepted. A model it will not take back refuses the wake, so no
+   * prompt runs on one nobody chose; picking another lifts that (setConfig).
+   */
   private async restoreConfig(live: LiveChat): Promise<ChatConfig> {
     const actual = await live.getConfig();
     const wanted = this.parkedConfig;
@@ -1584,15 +1587,19 @@ export class Chat implements CheckpointHost {
     const caps = this.adapter.capabilities;
     const patch: ConfigPatch = {};
     if (wanted.model !== null && actual.model !== wanted.model && caps.supportsModelSelection) patch.model = wanted.model;
-    if (wanted.thinkingLevel !== null && actual.thinkingLevel !== wanted.thinkingLevel && caps.supportsThinkingLevel) patch.thinkingLevel = wanted.thinkingLevel;
-    if (wanted.thinkingLevel === null && actual.thinkingLevel !== null && caps.supportsThinkingDefault) patch.thinkingLevel = "";
     if (wanted.agent !== null && (actual.agent ?? null) !== wanted.agent && caps.supportsAgentSelection) patch.agent = wanted.agent;
-    if (Object.keys(patch).length === 0) return actual;
-    await live.setConfig(patch);
-    const now = await live.getConfig();
-    const refused = patch.model && now.model !== patch.model ? `model "${patch.model}"` : patch.thinkingLevel && now.thinkingLevel !== patch.thinkingLevel ? `thinking level "${patch.thinkingLevel}"` : patch.agent && now.agent !== patch.agent ? `primary agent "${patch.agent}"` : null;
-    if (refused) throw new ChatError(502, "harness_init_failed", `${this.adapter.displayName} could not restore the ${refused}`);
-    return now;
+    let now = actual;
+    if (Object.keys(patch).length > 0) {
+      const took = await live.setConfig(patch).then(() => true, () => false);
+      now = await live.getConfig();
+      const refused = patch.model !== undefined && (!took || now.model !== patch.model) ? patch.model : patch.agent !== undefined && (!took || (now.agent ?? null) !== patch.agent) ? patch.agent : null;
+      if (refused !== null) throw new ChatError(502, "harness_init_failed", `${this.adapter.displayName} no longer takes ${refused}, which this chat was using: pick another to go on`);
+    }
+    // The level is the model's own, so it goes after it; one that is not offered any more is left where the harness has it.
+    const level = wanted.thinkingLevel;
+    if (now.thinkingLevel === level || !(level === null ? caps.supportsThinkingDefault : caps.supportsThinkingLevel)) return now;
+    await live.setConfig({ thinkingLevel: level ?? "" }).catch(() => undefined);
+    return live.getConfig();
   }
 
   /** The bound child, waking a parked shell first (once, however many ask); passive reads never call this. */
@@ -2348,7 +2355,15 @@ export class Chat implements CheckpointHost {
   }
 
   async setConfig(patch: ConfigPatch): Promise<void> {
-    await this.withLiveCommand((live) => this.setConfigInner(live, patch));
+    // A sleeping chat is not asked to take back the choice being replaced: that one may be gone, and then no pick could ever land.
+    const slept = this.parkedConfig;
+    if (slept) this.parkedConfig = { ...slept, ...(patch.model !== undefined ? { model: null } : {}), ...(patch.agent !== undefined ? { agent: null } : {}) };
+    try {
+      await this.withLiveCommand((live) => this.setConfigInner(live, patch));
+    } catch (error) {
+      if (this.parked) this.parkedConfig = slept;
+      throw error;
+    }
   }
 
   /** A person's own change from the chat's pickers: a permission mode among it is this session's from now on. */
