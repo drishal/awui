@@ -241,7 +241,8 @@ fn ended_note(input: &Input) -> Option<Note> {
         .chain(input.background.iter().filter(|job| !input.seen.contains(&job.id)).map(|job| ("Job", job.label.as_str(), how(job.status == "done", job.status == "failed"))))
         .collect();
     let failed = over.iter().filter(|one| one.2 == "failed").count();
-    let (mark, short) = if failed > 0 { (Mark::Failed, "Failed") } else { (Mark::Done, "Done") };
+    let stopped = over.iter().filter(|one| one.2 == "stopped").count();
+    let (mark, short) = if failed > 0 { (Mark::Failed, "Failed") } else if stopped > 0 { (Mark::Warn, "Stopped") } else { (Mark::Done, "Done") };
     match over.as_slice() {
         [] => None,
         [(what, label, how)] => Some(Note::new("ended", Section::Activity, mark, one_line(label), short).detail(format!("{what} {how}"))),
@@ -249,7 +250,7 @@ fn ended_note(input: &Input) -> Option<Note> {
             let count = |what: &str| over.iter().filter(|one| one.0 == what).count();
             let words = [(count("Agent"), "agent"), (count("Job"), "job")].iter().filter(|(n, _)| *n > 0).map(|(n, one)| plural(*n, one)).collect::<Vec<_>>().join(", ");
             let note = Note::new("ended", Section::Activity, mark, format!("{words} finished"), short);
-            Some(if failed > 0 { note.detail(format!("{failed} failed")) } else { note })
+            Some(if failed > 0 { note.detail(format!("{failed} failed")) } else if stopped > 0 { note.detail(format!("{stopped} stopped")) } else { note })
         }
     }
 }
@@ -425,6 +426,12 @@ mod tests {
         let job = Job { id: "j".into(), label: "Tests".into(), status: "failed".into() };
         let all = notes(&Input { tasks: vec![done.clone()], background: vec![job], ..idle() });
         assert_eq!((all[0].label.as_str(), all[0].detail.as_deref(), all[0].mark), ("1 agent, 1 job finished", Some("1 failed"), Mark::Failed));
+        // Stopped is not success: no green tick.
+        let cut = Job { id: "c".into(), label: "TickShot".into(), status: "stopped".into() };
+        let all = notes(&Input { background: vec![cut.clone()], ..idle() });
+        assert_eq!((all[0].label.as_str(), all[0].detail.as_deref(), all[0].mark), ("TickShot", Some("Job stopped"), Mark::Warn));
+        let all = notes(&Input { tasks: vec![done.clone()], background: vec![cut], ..idle() });
+        assert_eq!((all[0].detail.as_deref(), all[0].mark), (Some("1 stopped"), Mark::Warn));
         assert_eq!(ids(&Input { tasks: vec![done, task("b")], ..idle() }), ["workers", "git"]);
     }
 

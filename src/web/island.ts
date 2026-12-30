@@ -165,16 +165,17 @@ function endedNote(input: IslandInput, seen: ReadonlySet<string>): IslandNote | 
   ];
   if (over.length === 0) return null;
   const failed = over.filter((one) => one.how === "failed").length;
+  const stopped = over.filter((one) => one.how === "stopped").length;
   const count = (what: string) => over.filter((one) => one.what === what).length;
   const words = [count("Agent") > 0 ? plural(count("Agent"), "agent") : "", count("Job") > 0 ? plural(count("Job"), "job") : ""].filter(Boolean).join(", ");
   const only = over.length === 1 ? over[0]! : null;
   return {
     id: "ended",
     section: "activity",
-    mark: failed > 0 ? "failed" : "done",
+    mark: failed > 0 ? "failed" : stopped > 0 ? "warn" : "done",
     label: only ? oneLine(only.label) : `${words} finished`,
-    ...(only ? { detail: `${only.what} ${only.how === "done" ? "finished" : only.how}` } : failed > 0 ? { detail: `${failed} failed` } : {}),
-    short: failed > 0 ? "Failed" : "Done",
+    ...(only ? { detail: `${only.what} ${only.how === "done" ? "finished" : only.how}` } : failed > 0 ? { detail: `${failed} failed` } : stopped > 0 ? { detail: `${stopped} stopped` } : {}),
+    short: failed > 0 ? "Failed" : stopped > 0 ? "Stopped" : "Done",
   };
 }
 

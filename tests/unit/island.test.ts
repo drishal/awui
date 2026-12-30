@@ -67,6 +67,10 @@ describe("what the island says", () => {
     expect(islandNotes(over, new Set(["a", "b1"])).map((note) => note.id)).toEqual(["git"]);
     expect(islandSections(over)).toContain("activity");
     expect(islandNotes({ ...idle, tasks: [done], background: [job] })[0]).toMatchObject({ label: "1 agent, 1 job finished", detail: "1 failed", mark: "failed" });
+    // Stopped is not success: no green tick.
+    const cut = { ...job, id: "c", label: "TickShot", status: "stopped" } as IslandInput["background"][number];
+    expect(islandNotes({ ...idle, background: [cut] })[0]).toMatchObject({ label: "TickShot", detail: "Job stopped", mark: "warn" });
+    expect(islandNotes({ ...idle, tasks: [done], background: [cut] })[0]).toMatchObject({ label: "1 agent, 1 job finished", detail: "1 stopped", mark: "warn" });
     expect(ids({ ...idle, tasks: [done, task("b")] })).toEqual(["workers", "git"]);
   });
 
