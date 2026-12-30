@@ -100,8 +100,8 @@ Rules
    npm run build
    npm run build:binary              # server and terminal client, into target/release
    (cd crates/awui-rune && cargo build --profile fast)     # desktop client
-   If Zig itself crashes (a signal, not a compile error) while building libghostty-vt, note the exact
-   processor model: that crash is Zig's own and depends on it.
+   If Zig itself crashes (a signal, not a compile error) while building libghostty-vt, a package it
+   needs could not be downloaded: run `node scripts/zig-packages.mjs` and the same command again.
    If one fails, keep the first error in full, then go on with whatever does not depend on it. You may
    try a small fix in this folder: keep it as a diff and say what it changes.
 
@@ -167,7 +167,7 @@ npm.cmd run build:binary     # native package under dist\packages
 Unpack the `.zip` it writes there and run `awui-serve.exe`; the web UI and API come up on `http://127.0.0.1:4783`. Two things to know while building:
 
 - PowerShell's default execution policy refuses npm's `.ps1` shims, so call `npm.cmd` (and `pi.cmd`, `codex.cmd`, …) or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. awui itself starts the `.cmd` shims and is not affected.
-- If Zig's build runner crashes on the terminal engine, run the build again: the crash is Zig's own and does not repeat every time.
+- If Zig's build runner crashes on the terminal engine, a package it needs could not be downloaded: run `node scripts/zig-packages.mjs` and build again.
 
 **The harnesses** install with their own Windows installers and must be signed in there, as anywhere else. awui finds them on the `PATH` it was started with, so start it from a shell opened after installing them.
 

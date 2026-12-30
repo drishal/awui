@@ -139,6 +139,7 @@ function buildPair() {
   const profile = path.basename(path.dirname(binary)) === "debug" ? "dev" : "release";
   const build = [portable ? "zigbuild" : "build", "-p", "awui-serve", "-p", "awui-tui", "--profile", profile, ...(portable ? ["--target", `${triple}.${GLIBC_FLOOR}`] : [])];
   const env = { ...(portable ? portableEnv(targetDir, triple) : process.env), AWUI_TUI_EMBED: tuiDefault, AWUI_TUI_BINARY: tuiDefault };
+  execFileSync(process.execPath, [path.join(import.meta.dirname, "zig-packages.mjs")], { stdio: "inherit" });
   for (const only of [["--bin", "awui-tui"], ["--bin", "awui-serve"]]) {
     console.log(`  cargo ${[...build, ...only].join(" ")}`);
     try {

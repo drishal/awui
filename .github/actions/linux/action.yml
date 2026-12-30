@@ -44,5 +44,8 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
         key: cargo-linux-${{ hashFiles('Cargo.lock', 'crates/awui-rune/Cargo.lock') }}
+    - if: inputs.native == 'true'
+      shell: bash
+      run: node scripts/zig-packages.mjs
     - shell: bash
       run: npm ci --no-audit --no-fund
