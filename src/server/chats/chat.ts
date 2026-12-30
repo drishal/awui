@@ -43,7 +43,7 @@ import { carryParts } from "../harness/context-reading.js";
 import { promises as fs } from "node:fs";
 import { boundText, categoryOf, editShape, exitCodeOf, extensionMessage, historyToItems, isObj, MAX_TOOL_ARGS_CHARS, NO_RESULT_TEXT, stringifyArgs, toolCategory, toolKindOf, toolPaths, toolSummary } from "../harness/agent-events.js";
 import { argsDiff, resultDiff } from "../harness/tool-diff.js";
-import { applyReports, detailReports, hasAgentCells, runsFromArgs, runsFromDetails, settleRuns, transcriptFile, transcriptRecords, type AgentReport } from "../harness/subagents.js";
+import { applyReports, detailReports, hasAgentCells, runsFromArgs, runsFromDetails, settledRuns, settleRuns, stopRuns, transcriptFile, transcriptRecords, type AgentReport } from "../harness/subagents.js";
 import { JOBWATCH_ID, JobFollower } from "../harness/job-files.js";
 import { applyJobReports, jobsFromCall, mergeCallJobs, mergeJob } from "../harness/jobs.js";
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "../harness/render-token.js";
@@ -83,21 +83,21 @@ export class ChatError extends Error {
 }
 
 /**
- * A chat opened from a transcript still carrying background jobs marked running. Jobs whose
+ * A chat opened from a transcript still carrying background work marked running. Jobs and agents whose
  * process died with the last harness generation do not resume; mark them stopped so the
- * status stack does not keep them ticking. Harnesses whose jobs live outside the process
- * (Claude Code's task files) pass `survivesRestart` and keep their stored state, and an
- * `awui jobwatch` job runs in tmux whatever the harness does: its own files say how it stands.
+ * status stack does not keep them ticking. A harness whose jobs live outside the process
+ * passes `survivesRestart` and keeps its stored state; an `awui jobwatch` job runs in tmux
+ * whatever the harness does (its own files say how it stands), and a pi-subagents run with
+ * a `ref` is a process of its own.
  */
 function reconcileLoadedJobs(item: ChatItem, survivesRestart: boolean): ChatItem {
-  if (survivesRestart || item.kind !== "tool" || !item.jobs) return item;
-  let changed = false;
-  const jobs = item.jobs.map((job) => {
-    if (job.status !== "running" || JOBWATCH_ID.test(job.id)) return job;
-    changed = true;
-    return { ...job, status: "stopped" as const, endedAt: job.endedAt ?? Date.now() };
-  });
-  return changed ? { ...item, jobs } : item;
+  if (survivesRestart || item.kind !== "tool") return item;
+  const lost = (job: BackgroundJob): boolean => job.status === "running" && !JOBWATCH_ID.test(job.id);
+  return {
+    ...item,
+    ...(item.jobs ? { jobs: item.jobs.map((job) => (lost(job) ? { ...job, status: "stopped" as const, endedAt: job.endedAt ?? Date.now() } : job)) } : {}),
+    ...(item.subagents ? { subagents: stopRuns(item.subagents, (run) => run.ref === undefined) } : {}),
+  };
 }
 
 export interface ChatSubscriber {
@@ -1030,12 +1030,14 @@ class EventReducer {
       if (item.kind !== "tool") continue;
       const orphanedJobs = item.jobs?.some((j) => j.kind === "task" && j.status === "running") ?? false;
       if (item.status !== "running" && !orphanedJobs) continue;
+      const jobs = item.jobs?.map((j) => (j.kind === "task" && j.status === "running" ? { ...j, status: "stopped" as const, endedAt: now } : j));
       this.put({
         ...item,
         ...(item.status === "running" ? { status: "done", output: item.output || note, endedAt: item.endedAt ?? now, unfinished: true as const } : {}),
         // A script closed with its row: a call it was still making is cut off with it.
         ...(item.status === "running" && item.script ? { script: settleScript(item.script) } : {}),
-        ...(orphanedJobs ? { jobs: item.jobs!.map((j) => (j.kind === "task" && j.status === "running" ? { ...j, status: "stopped" as const, endedAt: now } : j)) } : {}),
+        ...(orphanedJobs ? { jobs } : {}),
+        ...(item.subagents ? { subagents: settledRuns(item.subagents, item.status === "running", jobs) } : {}),
       });
     }
   }

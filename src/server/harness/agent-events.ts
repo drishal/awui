@@ -9,7 +9,7 @@ import { toolArgs, toolFacts, type ToolFacts } from "../../shared/output-facts.j
 import { isPlanCall, orchestrationTool } from "../../shared/tool-row.js";
 import { argsDiff, callPaths, resultDiff } from "./tool-diff.js";
 import { imageRefs } from "../image-store.js";
-import { applyReports, asyncReports, detailReports, hasAgentCells, isAgentTool, notifyReports, runsFromArgs, runsFromDetails, settleRuns, type AgentReport } from "./subagents.js";
+import { applyReports, asyncReports, detailReports, hasAgentCells, isAgentTool, notifyReports, runsFromArgs, runsFromDetails, settledRuns, settleRuns, type AgentReport } from "./subagents.js";
 import { htmlRenderFromDetails, htmlRenderRef, isHtmlRenderCall, scriptPage, splitRenderMarker } from "./render-token.js";
 import { planFromArgs } from "./plans.js";
 import { parseNumbered } from "./tool-diff.js";
@@ -1068,6 +1068,7 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
     if (tool.jobs?.some((j) => j.kind === "task" && j.status === "running")) {
       tool.jobs = tool.jobs.map((j) => (j.kind === "task" && j.status === "running" ? { ...j, status: "stopped", endedAt: now } : j));
     }
+    if (tool.subagents) tool.subagents = settledRuns(tool.subagents, tool.status === "running", tool.jobs);
     if (tool.status !== "running") continue;
     tool.status = "done";
     tool.unfinished = true;

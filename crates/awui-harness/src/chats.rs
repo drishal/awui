@@ -689,8 +689,10 @@ fn is_slash_command(words: &str) -> bool {
     rest[end..].is_empty() || rest[end..].starts_with(|c: char| c.is_whitespace())
 }
 
-/// A stored call can still say its job is running, but the job died with the harness process that ran it.
+/// A stored call can still say its job or its agent is running, but they died with the harness process that ran them.
 fn stop_loaded_jobs(items: &mut [Value]) {
+    // A pi-subagents run with a `ref` is a process of its own.
+    for info in items.iter_mut().filter_map(|item| item.get_mut("subagents")) { crate::subagents::stop_runs(info, |run| run["ref"].is_null()); }
     for job in items.iter_mut().filter_map(|item| item.get_mut("jobs").and_then(Value::as_array_mut)).flatten() {
         // An `awui jobwatch` job runs in tmux whatever the harness does: its own files say how it stands.
         if job["status"] != "running" || job["id"].as_str().is_some_and(crate::job_files::is_jobwatch_id) { continue; }
@@ -3637,6 +3639,7 @@ impl Chat {
                             orphaned = true;
                         }
                         if !running && !orphaned { continue; }
+                        crate::subagents::settle_row_runs(item, running);
                         if running {
                             item["status"] = json!("done");
                             item["unfinished"] = json!(true);
@@ -5413,9 +5416,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_stored_running_job_is_stopped_unless_its_harness_keeps_it() {
-        let call = vec![json!({"kind":"tool","id":"t1","name":"bash","jobs":[{"id":"j1","status":"running"},{"id":"j2","status":"completed"}]})];
+        let call = vec![json!({"kind":"tool","id":"t1","name":"bash","jobs":[{"id":"j1","status":"running"},{"id":"j2","status":"completed"}],
+            "subagents":{"background":true,"runs":[{"id":"a","status":"running","activity":["read"]},{"id":"0","ref":"run-1","status":"running"}]}})];
         let jobs = |chat: &Chat| chat.items()[0]["jobs"].clone();
-        let stopped = jobs(&Replaying::new().reopen(call.clone()));
+        let reopened = Replaying::new().reopen(call.clone());
+        // Its agents went the same way, but for one that is a process of its own.
+        assert_eq!(reopened.items()[0]["subagents"]["runs"], json!([{"id":"a","status":"stopped"},{"id":"0","ref":"run-1","status":"running"}]));
+        let stopped = jobs(&reopened);
         assert_eq!((stopped[0]["status"].as_str(), stopped[1]["status"].as_str()), (Some("stopped"), Some("completed")));
         assert!(stopped[0]["endedAt"].is_i64());
         let kept = Replaying { jobs_survive: true, ..Replaying::new() };

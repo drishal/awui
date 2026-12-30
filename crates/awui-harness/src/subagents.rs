@@ -586,6 +586,24 @@ pub fn settle_runs(info: &Value, output: &str, is_error: bool) -> Value {
     info
 }
 
+/// The open runs `gone` picks can never report again: stopped, with what they were doing dropped.
+pub fn stop_runs(info: &mut Value, gone: impl Fn(&Value) -> bool) {
+    for run in info.get_mut("runs").and_then(Value::as_array_mut).into_iter().flatten() {
+        if !matches!(run["status"].as_str(), Some("pending" | "running")) || !gone(run) { continue; }
+        run["status"] = json!("stopped");
+        if let Some(run) = run.as_object_mut() { run.remove("activity"); }
+    }
+}
+
+/// A settled row's runs: a call cut off (`cut_off`) takes its own agents with it, and omp's background agent ends with
+/// the job of its name.
+pub fn settle_row_runs(item: &mut Value, cut_off: bool) {
+    let jobs = item["jobs"].as_array().cloned().unwrap_or_default();
+    let Some(info) = item.get_mut("subagents") else { return };
+    let cut_off = cut_off && info["background"] != true;
+    stop_runs(info, |run| cut_off || jobs.iter().any(|job| job["kind"] == "task" && job["id"] == run["id"] && job["status"] != "running"));
+}
+
 /// The answer inside omp's `<task-result …>` text: its `<output>`, else its `<preview>`.
 fn result_body(raw: &str) -> Option<String> {
     let inside = |tag: &str, end: &str| -> Option<String> {

@@ -35,6 +35,14 @@ impl Drop for Scratch {
     }
 }
 
+pub async fn until(label: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{label} never came");
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+}
+
 /// Send "background please" to a scripted CLI, watch its command run on as a job, and wait until
 /// the end was told (and, where the harness wakes its agent, answered).
 pub async fn run_background_job(chat: &crate::chats::Chat, wakes: bool) {

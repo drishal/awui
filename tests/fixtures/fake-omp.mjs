@@ -160,6 +160,7 @@ if (args[0] === "acp") {
     rememberParent = id;
   };
 
+  let agent = null;
   async function runPrompt(id, message, images) {
     running = true;
     aborted = false;
@@ -213,6 +214,13 @@ if (args[0] === "acp") {
     if (/\bedit\b/.test(message)) {
       out({ type: "tool_execution_start", toolCallId: "tc2", toolName: "edit", args: { path: `${cwd ?? process.cwd()}/src/app.ts`, oldText: "a", newText: "b" } });
       out({ type: "tool_execution_end", toolCallId: "tc2", toolName: "edit", result: { content: [{ type: "text", text: "Edited src/app.ts (+1 -1)" }] }, isError: false });
+    }
+    if (/\blingering\b/.test(message)) {
+      // omp 19.1's background agent: the call returns at once, and an abort leaves the agent working until it is cancelled itself.
+      agent = { id: "Ticker", index: 0, agent: "task", agentSource: "bundled", description: "Tick", status: "running", task: "Tick" };
+      out({ type: "tool_execution_start", toolCallId: "tc3", toolName: "task", args: { tasks: [{ name: "Ticker", agent: "task", task: "Tick" }] } });
+      out({ type: "tool_execution_end", toolCallId: "tc3", toolName: "task", result: { content: [{ type: "text", text: "Spawned agent `Ticker` (job `Ticker`)." }], details: { progress: [agent], async: { state: "running", jobId: "Ticker", type: "task" } } }, isError: false });
+      while (!aborted) await delay(10);
     }
     out({ type: "message_start", messageId: "a", message: { role: "assistant", content: [], model: "m1" } });
     // "fail" ends the turn with an error instead of an answer.
@@ -348,6 +356,14 @@ if (args[0] === "acp") {
           resolve({ cancelled: true });
         }
         return ok(cmd.id, "abort");
+      case "get_subagents":
+        return ok(cmd.id, cmd.type, { subagents: agent ? [agent] : [] });
+      case "cancel_subagent": {
+        const cancelled = agent?.id === cmd.subagentId;
+        if (cancelled) agent = null;
+        save({ ...load(), cancelledAgents: [...(load().cancelledAgents ?? []), cmd.subagentId] });
+        return ok(cmd.id, cmd.type, { cancelled });
+      }
       case "set_model": {
         const s = load();
         s.lastModel = `${cmd.provider}|${cmd.modelId}`;

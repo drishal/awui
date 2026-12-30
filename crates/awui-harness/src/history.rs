@@ -353,6 +353,7 @@ impl History {
                     if let Some(plan) = tool.plan { row["plan"] = json!(plan); }
                     if let Some(info) = tool.subagents { row["subagents"] = info; }
                     if !tool.jobs.is_empty() { row["jobs"] = json!(tool.jobs.iter().map(crate::jobs::BackgroundJob::to_json).collect::<Vec<_>>()); }
+                    crate::subagents::settle_row_runs(&mut row, !completed);
                     if !tool.images.is_empty() { row["images"] = json!(tool.images); }
                     if let Some(render) = tool.render { row["htmlRender"] = render; }
                     if is_script(&tool.name) { row["toolKind"] = json!("script"); }

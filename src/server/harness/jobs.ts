@@ -311,7 +311,9 @@ export function backgroundTasksFromState(data: unknown): BackgroundJob[] | null 
 export function mergeJob(prior: BackgroundJob, report: BackgroundJob): BackgroundJob {
   if (prior.status !== "running" && report.status === "running") return prior;
   const label = report.label === report.id && prior.label !== prior.id ? prior.label : report.label;
-  return { ...prior, ...report, label };
+  // omp calls an agent it was told to cancel "failed".
+  const stopped = prior.status === "stopped" && report.status === "failed";
+  return { ...prior, ...report, ...(stopped ? { status: "stopped" as const } : {}), label };
 }
 
 /**

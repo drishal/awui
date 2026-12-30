@@ -128,6 +128,7 @@ describe("folding reports", () => {
   it("never takes a finished job back to running, and keeps a better label", () => {
     const done = { id: "b1", kind: "shell" as const, status: "done" as const, label: "npm test" };
     expect(mergeJob(done, { ...done, status: "running" })).toBe(done);
+    expect(mergeJob({ ...done, status: "stopped" }, { ...done, status: "failed" }).status).toBe("stopped");
     expect(mergeJob({ ...done, status: "running" }, { id: "b1", kind: "shell", status: "failed", label: "b1" }).label).toBe("npm test");
   });
 

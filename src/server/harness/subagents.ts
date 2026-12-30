@@ -24,7 +24,7 @@
 // Transcript paths stay on the server (keyed by tool call and run), so the
 // browser can ask for a run's transcript but never names a file.
 import { awuiDelegation } from "../../shared/tool-row.js";
-import type { SubagentRun, SubagentsInfo } from "../../shared/protocol.js";
+import type { BackgroundJob, SubagentRun, SubagentsInfo } from "../../shared/protocol.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -281,6 +281,25 @@ export function settleRuns(info: SubagentsInfo, output: string, isError: boolean
         : r,
     ),
   };
+}
+
+/** The open runs `gone` picks can never report again: stopped, with what they were doing dropped. */
+export function stopRuns(info: SubagentsInfo, gone: (run: SubagentRun) => boolean): SubagentsInfo {
+  const over = (r: SubagentRun): boolean => (r.status === "pending" || r.status === "running") && gone(r);
+  if (!info.runs.some(over)) return info;
+  return {
+    ...info,
+    runs: info.runs.map((r) => {
+      if (!over(r)) return r;
+      const { activity: _activity, ...rest } = r;
+      return { ...rest, status: "stopped" as const };
+    }),
+  };
+}
+
+/** A settled call's runs: a call cut off (`cutOff`) takes its own agents with it, and omp's background agent ends with the job of its name. */
+export function settledRuns(info: SubagentsInfo, cutOff: boolean, jobs: BackgroundJob[] = []): SubagentsInfo {
+  return stopRuns(info, (r) => (cutOff && !info.background) || jobs.some((j) => j.kind === "task" && j.id === r.id && j.status !== "running"));
 }
 
 export interface AgentReport {

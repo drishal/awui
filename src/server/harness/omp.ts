@@ -1501,6 +1501,10 @@ class OmpLiveChat implements LiveChat {
     for (const message of this.queue.steering) await rpc.command("remove_queued_message", { message, queue: "steering" }).catch(() => undefined);
     for (const message of this.queue.followUp) await rpc.command("remove_queued_message", { message, queue: "followUp" }).catch(() => undefined);
     await rpc.command("abort");
+    // omp's abort ends the run and leaves its background agents working: a stop is for them too.
+    const listed = await rpc.command<Obj>("get_subagents").catch(() => null);
+    const agents = listed && Array.isArray(listed.subagents) ? listed.subagents.filter(isObj) : [];
+    await Promise.all(agents.filter((agent) => agent.status === "running").map((agent) => rpc.command("cancel_subagent", { subagentId: agent.id }).catch(() => undefined)));
   }
 
   async setConfig(patch: { model?: string; thinkingLevel?: string }): Promise<void> {

@@ -329,6 +329,19 @@ describe("omp adapter (scripted omp)", () => {
     expect(chat.snapshot().pending).toEqual([]);
   });
 
+  it("a stop ends the agents omp leaves working in the background, and their rows with them", async () => {
+    const { chat } = await openChat();
+    await chat.send("lingering", "normal");
+    const tool = () => chat.snapshot().items.find((i) => i.kind === "tool");
+    await until(() => tool()?.jobs?.[0]?.status === "running");
+    expect(tool()?.subagents).toMatchObject({ background: true, runs: [{ id: "Ticker", status: "running" }] });
+    await chat.abort();
+    await until(() => chat.status === "idle");
+    expect(tool()?.jobs?.[0]?.status).toBe("stopped");
+    expect(tool()?.subagents?.runs[0]?.status).toBe("stopped");
+    expect((JSON.parse(readFileSync(state, "utf8")) as { cancelledAgents?: string[] }).cancelledAgents).toEqual(["Ticker"]);
+  });
+
   it("lists sessions through omp acp and resumes the exact session", async () => {
     const { chat, live } = await openChat();
     await chat.send("remember this", "normal");

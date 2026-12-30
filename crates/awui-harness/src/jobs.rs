@@ -634,7 +634,8 @@ pub fn merge_job(prior: &BackgroundJob, report: &BackgroundJob) -> BackgroundJob
     BackgroundJob {
         id: report.id.clone(),
         kind: report.kind,
-        status: report.status,
+        // omp calls an agent it was told to cancel "failed".
+        status: if prior.status == "stopped" && report.status == "failed" { prior.status } else { report.status },
         // A report that knows only the id does not take the command's name away.
         label: if report.label.is_empty() || report.label == report.id && prior.label != prior.id { prior.label.clone() } else { report.label.clone() },
         title: report.title.clone().or_else(|| prior.title.clone()),
@@ -815,6 +816,8 @@ mod tests {
         let merged = merge_job(&prior, &failed);
         assert_eq!(merged.status, "failed");
         assert_eq!(merged.output.as_deref(), Some("boom"));
+        let stopped = BackgroundJob { status: "stopped", ..prior.clone() };
+        assert_eq!(merge_job(&stopped, &failed).status, "stopped");
     }
 
     #[test]

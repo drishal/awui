@@ -122,6 +122,12 @@ impl LiveChat for PiChat {
     fn stop(&self) {
         if self.omp { self.remove_queued(); } else { let _ = self.method("clear_queue",json!({})); }
         let _ = self.method("abort",json!({}));
+        if !self.omp { return }
+        // omp's abort ends the run and leaves its background agents working: a stop is for them too.
+        let agents = self.method("get_subagents",json!({})).unwrap_or_default();
+        for agent in agents["subagents"].as_array().into_iter().flatten().filter(|agent| agent["status"] == "running") {
+            let _ = self.method("cancel_subagent",json!({"subagentId":agent["id"]}));
+        }
     }
     fn dispose(&self) {
         // Disposal wakes every outstanding command before the child is killed; none is allowed
@@ -1198,6 +1204,26 @@ mod tests {
                 assert!(commands.iter().all(|command|command["images"]==json!([image])));
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_ends_the_agents_omp_leaves_working_and_their_rows_with_them() {
+        let scratch = crate::testing::Scratch::new("omp-lingering");
+        let state = scratch.path.join("state.json");
+        let config = awui_core::user_config::LaunchSetting { command: Some("node".into()), args: vec![fixture("fake-omp.mjs")], env: awui_core::user_config::EnvMap(vec![
+            ("PI_CODING_AGENT_DIR".into(), scratch.path.join("agent").to_string_lossy().into_owned()),
+            ("FAKE_OMP_STATE".into(), state.to_string_lossy().into_owned()),
+        ]) };
+        let folder = awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: scratch.path.to_string_lossy().into_owned(), name: "scratch".into(), direnv: None };
+        let chat = crate::chats::Chats::new().create_bare(&PiAdapter::with_launch("omp", Some(&config)), folder, false);
+        let tool = || chat.items().into_iter().find(|item| item["kind"] == "tool").unwrap_or_default();
+        chat.send("lingering");
+        crate::testing::until("the agent", || tool()["jobs"][0]["status"] == "running").await;
+        assert_eq!(tool()["subagents"]["runs"][0]["status"], "running");
+        chat.abort_and_wait().await;
+        assert_eq!((&tool()["jobs"][0]["status"], &tool()["subagents"]["runs"][0]["status"]), (&json!("stopped"), &json!("stopped")));
+        crate::testing::until("omp's own cancel", || std::fs::read_to_string(&state).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).is_some_and(|state| state["cancelledAgents"] == json!(["Ticker"]))).await;
+        chat.dispose("done");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
