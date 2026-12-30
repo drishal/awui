@@ -168,7 +168,9 @@ impl LiveChat for PiChat {
         if let Some(model) = patch.get("model").and_then(Value::as_str) {
             let Some(slash) = model.find('/').filter(|slash| *slash > 0) else { return false };
             if self.method("set_model",json!({"provider":&model[..slash],"modelId":&model[slash + 1..]})).is_err() { return false }
-            if let Ok(mut fold) = self.fold.lock() { fold.unrecorded_model = None; }
+            // Levels are the model's own: the last model's would be offered for this one.
+            let levels = self.read_levels();
+            if let Ok(mut fold) = self.fold.lock() { fold.unrecorded_model = None; if levels.is_some() { fold.levels = levels; } }
         }
         if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
             if self.method("set_thinking_level",json!({"level":level})).is_err() { return false }
@@ -187,7 +189,14 @@ impl LiveChat for PiChat {
     }
     fn models(&self) -> Option<Value> { self.fold.lock().ok()?.models.clone().map(|models| json!(models)) }
     fn refresh_models(&self) -> bool {
-        if let Ok(mut fold) = self.fold.lock() { fold.models = None; fold.levels = None; }
+        // Neither has a refresh command: the list is asked for again, and the one already shown stays until the
+        // answer is in. Emptying it first drew the chat with "No model" and nothing to pick.
+        let Some(models) = self.read_models().ok().filter(|models| !models.is_empty()) else { return false };
+        let levels = self.read_levels();
+        if let Ok(mut fold) = self.fold.lock() {
+            fold.models = Some(models);
+            if levels.is_some() { fold.levels = levels; }
+        }
         true
     }
     fn usage(&self) -> Option<Value> { self.method("get_session_stats",json!({})).ok().and_then(|stats| Self::usage_of(&stats)) }
@@ -275,15 +284,23 @@ impl LiveChat for PiChat {
 }
 
 impl PiChat {
+    fn read_models(&self) -> Result<Vec<Value>, String> {
+        Ok(self.method("get_available_models",json!({}))?.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(|model| crate::pi_events::model_info(model,self.omp)).collect())
+    }
+    /// The levels of the model in use; None when the child could not say.
+    fn read_levels(&self) -> Option<Vec<String>> {
+        let answer = self.method("get_available_thinking_levels",json!({})).ok()?;
+        Some(answer.get("levels")?.as_array()?.iter().filter_map(|level| level.as_str().map(str::to_string)).collect())
+    }
     fn ensure_config(&self) -> Result<(), String> {
         if self.fold.lock().ok().is_some_and(|fold| fold.state.is_some() && fold.models.is_some() && fold.levels.is_some()) { return Ok(()) }
         let state = self.method("get_state",json!({}))?;
         if self.fold.lock().ok().is_some_and(|fold| fold.models.is_none()) {
-            let models = self.method("get_available_models",json!({}))?.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(|model| crate::pi_events::model_info(model,self.omp)).collect::<Vec<_>>();
+            let models = self.read_models()?;
             if let Ok(mut fold) = self.fold.lock() { fold.models = Some(models); }
         }
         if self.fold.lock().ok().is_some_and(|fold| fold.levels.is_none()) {
-            let levels = self.method("get_available_thinking_levels",json!({})).ok().and_then(|answer| answer.get("levels").and_then(Value::as_array).cloned()).unwrap_or_default().into_iter().filter_map(|level| level.as_str().map(str::to_string)).collect();
+            let levels = self.read_levels().unwrap_or_default();
             if let Ok(mut fold) = self.fold.lock() { fold.levels = Some(levels); }
         }
         // Cache the authoritative initial snapshot. The open coordinator publishes configuration
@@ -833,10 +850,8 @@ impl Adapter for PiAdapter {
                 ready_tx.send(result.is_ok()).ok();
                 match result {
                     Ok(()) => {
-                        if !deferred {
-                            let config = chat.fold.lock().map(|fold| fold.config()).unwrap_or(json!({}));
-                            let _ = events.send(HarnessEvent::Config { config });
-                        }
+                        let config = chat.fold.lock().map(|fold| fold.config()).unwrap_or(json!({}));
+                        let _ = events.send(HarnessEvent::Config { config });
                         if deferred { let _ = events.send(HarnessEvent::Ready); }
                     }
                     Err(error) => {
@@ -1476,6 +1491,34 @@ mod tests {
             assert_eq!(saved["sessions"]["s1"]["modelChanges"],json!([{"model":"fakeomp/m1","prompts":0}]));
             chat.dispose();
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refreshing_the_models_reads_them_again_and_keeps_the_current_one() {
+        let scratch = crate::testing::Scratch::new("omp-refresh");
+        let adapter = omp_adapter(&scratch);
+        let state = scratch.path.join("state.json");
+        let write = |extra: Value| { let mut whole = json!({"spawns":[],"sessions":{"s1":{"cwd":scratch.path,"title":"Old","messages":[]}}}); whole.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); std::fs::write(&state,whole.to_string()).unwrap(); };
+        write(json!({}));
+        let (chat,mut frames) = adapter.open(Some("s1"),&scratch.path,OpenChat { deferred:true,..OpenChat::default() });
+        // A reopened chat says its whole config by the time it is ready, never one with the models still missing.
+        let mut said = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(30),async {
+            while let Some(frame) = frames.recv().await {
+                match frame { HarnessEvent::Config { config } => said.push(config), HarnessEvent::Ready => break, HarnessEvent::Fatal { message } => panic!("{message}"), _ => {} }
+            }
+        }).await.unwrap();
+        assert!(!said.is_empty() && said.iter().all(|config| config["models"].as_array().is_some_and(|models| models.len() == 2)),"{said:?}");
+        write(json!({"addedModel":"back-again"}));
+        assert!(chat.refresh_models());
+        let config = chat.config().unwrap();
+        let keys: Vec<&str> = config["models"].as_array().unwrap().iter().filter_map(|model| model["key"].as_str()).collect();
+        assert_eq!(keys,["fakeomp/m1","fakeomp/org/m2","fakeomp/back-again"]);
+        assert_eq!((config["model"].as_str(),config["thinkingLevels"].as_array().unwrap().len()),(Some("fakeomp/m1"),4));
+        // A child that cannot answer leaves the list that was there.
+        chat.dispose();
+        assert!(!chat.refresh_models());
+        assert_eq!(chat.config().unwrap()["models"].as_array().unwrap().len(),3);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1028,6 +1028,8 @@ impl Chat {
     /// Re-read the models the harness offers and say the config that follows.
     pub fn refresh_models(&self) -> Value {
         let _child = self.with_child();
+        // The adapter's own kept list goes too, or the next new chat starts on the old one.
+        if let Some(adapter) = self.adapter.as_ref().and_then(std::sync::Weak::upgrade) { adapter.forget_models(); }
         if self.live().is_some_and(|live| blocking(move || live.refresh_models())) {
             self.refreshed.store(true, std::sync::atomic::Ordering::Relaxed);
         }

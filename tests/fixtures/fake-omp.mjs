@@ -265,6 +265,7 @@ if (args[0] === "acp") {
           models: [
             { provider: "fakeomp", id: "m1", name: "M1", reasoning: true, baseUrl: "http://secret", thinking: { mode: "effort", efforts: ["low", "high", "max"] } },
             { provider: "fakeomp", id: "org/m2", name: "M2" },
+            ...(load().addedModel ? [{ provider: "fakeomp", id: load().addedModel, name: load().addedModel }] : []),
           ],
         });
       case "get_available_thinking_levels":

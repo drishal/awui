@@ -741,9 +741,7 @@ impl LiveChat for GrokChat {
         let table = ModelTable::from_state(&raw);
         if table.models.is_empty() { return false }
         *self.state.models.lock().unwrap() = table.clone();
-        if let Some(current) = table.current.clone().filter(|current| table.models.iter().any(|entry| entry.get("key").and_then(Value::as_str) == Some(current.as_str()))) {
-            *self.state.model.lock().unwrap() = Some(current);
-        }
+        // `table.current` is the account's default, not this chat's model: only the list is taken from it.
         self.state.set_config_value();
         if let Some(file) = self.adapter.cache_file() {
             if let Some(parent) = file.parent() { let _ = std::fs::create_dir_all(parent); }
@@ -1471,6 +1469,9 @@ mod live {
         assert_eq!(chat.set_config(&json!({"thinkingLevel":"xhigh"})).unwrap_err(), (422, "config_rejected"));
         assert_eq!(scene.record("setConfig").len(), 1);
         chat.set_config(&json!({"thinkingLevel":"low"})).unwrap();
+        // Refresh reads the list again and leaves the chat on the model picked for it, not the account's default.
+        let refreshed = chat.refresh_models();
+        assert_eq!((refreshed["model"].as_str(), refreshed["models"].as_array().unwrap().len()), (Some("grok-4.5"), 2));
         assert_eq!(chat.snapshot()["config"]["thinkingLevel"], "low");
         assert_eq!(scene.record("setConfig").last(), Some(&json!({"configId":"reasoning_effort","value":"low"})));
         chat.dispose("done");

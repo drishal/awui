@@ -529,7 +529,7 @@ const server = http.createServer(async (req, res) => {
       const folder = q.get("location[directory]");
       if (process.env.FAKE_OPENCODE_LATE_MODELS && !modelsAsked.has(folder)) modelsAsked.set(folder, Date.now());
       const late = Date.now() - (modelsAsked.get(folder) ?? 0) < Number(process.env.FAKE_OPENCODE_LATE_MODELS ?? 0);
-      return send(res, 200, { location: { directory: folder }, data: late ? [] : MODELS });
+      return send(res, 200, { location: { directory: folder }, data: late ? [] : [...MODELS, ...(existsSync(process.env.FAKE_OPENCODE_MORE_MODELS ?? "") ? [{ ...MODELS[0], id: "added-later", name: "Added later" }] : [])] });
     }
     if (p === "/api/model/default") return send(res, 200, { data: MODELS[0] });
     if (p === "/api/command") return send(res, 200, { data: COMMANDS });

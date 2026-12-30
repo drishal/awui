@@ -50,7 +50,6 @@ impl PiFold {
 
     pub fn state_event(&mut self, state: &Value) -> Vec<HarnessEvent> {
         self.state = Some(state.clone());
-        self.models_pending = false;
         let mut out = Vec::new();
         if let Some(id) = state.get("sessionId").and_then(Value::as_str) {
             if self.session != id { self.session = id.to_string(); out.push(HarnessEvent::Session { native_id: id.to_string() }); }

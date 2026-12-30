@@ -854,7 +854,11 @@ impl LiveChat for OpenCodeChat {
         if !id.is_empty() { self.shared.server.forget_session(&id); }
     }
     fn models(&self)->Option<Value> { self.shared.catalog.lock().ok().and_then(|catalog|catalog.get("models").cloned()) }
-    
+    fn refresh_models(&self)->bool {
+        let Some(catalog)=self.shared.conn().and_then(|conn|conn.catalog(&self.shared.cwd).ok()).filter(has_models) else { return false };
+        if let Ok(mut known)=self.shared.catalog.lock() { *known=catalog; }
+        true
+    }
     fn raw_tool_names(&self) -> bool { true }
     fn config(&self)->Option<Value> { Some(OpenCodeChat::config(self)) }
     fn set_config(&self,_dirty:&Value)->bool {
@@ -1503,6 +1507,20 @@ mod tests {
         let (events,mut said) = tokio::sync::mpsc::unbounded_channel();
         assert!(has_models(&retry_catalog(&connection,&cwd,events)));
         assert!(said.try_recv().is_err(), "and nothing is reported as wrong");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refreshing_the_models_reads_opencodes_list_again() {
+        let more = crate::testing::Scratch::new("refresh-more");
+        let file = more.path.join("model");
+        let scene = Scene::new_with_env("refresh-models", &[("FAKE_OPENCODE_MORE_MODELS", &file.to_string_lossy())]);
+        let (live,_events) = scene.adapter.open(None,scene.path(),crate::types::OpenChat::default());
+        let count = || live.models().and_then(|models| models.as_array().map(Vec::len)).unwrap_or(0);
+        until(|| count() > 0).await;
+        let before = count();
+        std::fs::write(&file,"").unwrap();
+        assert!(live.refresh_models());
+        assert_eq!(count(),before + 1);
     }
 
     /// One shared scripted server on an OS-chosen port, and the scratch folder it serves. Its pid
