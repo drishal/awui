@@ -102,6 +102,14 @@ describe("opencode adapter (scripted server)", () => {
     expect(snap.title).toBe("hello there");
   });
 
+  it("shows the first message when the server's event stream is slow to attach", async () => {
+    adapter = new OpenCodeAdapter({ command: script, env: { ...process.env, FAKE_OPENCODE_STATE: state, FAKE_OPENCODE_EVENT_DELAY_MS: "350" } });
+    const { chat } = await openChat();
+    await chat.send("hello there", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "Echo: hello there"));
+    expect(prompts(chat)).toEqual(["hello there"]);
+  });
+
   it("takes a short reply that arrives whole, with no deltas", async () => {
     const { chat } = await openChat();
     await chat.send("short one", "normal");

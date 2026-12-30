@@ -16,6 +16,8 @@ import { StderrTail, terminateChild } from "./child-process.js";
 
 /** How long `opencode serve` may take to listen (its plugins load after). */
 const START_TIMEOUT_MS = 30_000;
+/** How long a started server may take to attach the event stream before it is used anyway. */
+const ATTACH_TIMEOUT_MS = 10_000;
 /** A request's limit; prompts and replies return once accepted, so only a wedged server reaches it. */
 const CALL_TIMEOUT_MS = 30_000;
 /** OpenCode answers 503 while a project's plugins are still activating: asked again within this. */
@@ -99,7 +101,8 @@ export class OpenCodeServer {
   /** The running server, started if need be. Never starts during disposal: first wait for a stop to finish. */
   private async ready(): Promise<Running> {
     if (this.stopping) await this.stopping.catch(() => undefined);
-    if (this.running && this.running.child.exitCode === null) return this.running;
+    // While it starts, `running` may be set with its event stream still attaching: that is not ready yet.
+    if (!this.starting && this.running && this.running.child.exitCode === null) return this.running;
     this.starting ??= this.start().finally(() => {
       this.starting = null;
     });
@@ -185,7 +188,14 @@ export class OpenCodeServer {
       const message = `opencode serve stopped (${signal ?? code})${this.tail()}`;
       for (const listener of this.exitListeners) listener(message);
     });
-    void this.readEvents(running);
+    // The stream replays nothing: a prompt sent before it is attached would run with its message and answer never seen.
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ATTACH_TIMEOUT_MS);
+      void this.readEvents(running, () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
     return running;
   }
 
@@ -194,8 +204,8 @@ export class OpenCodeServer {
     return reason ? `: ${reason}` : "";
   }
 
-  /** The event stream, read until the server goes; a dropped stream is opened again. */
-  private async readEvents(running: Running): Promise<void> {
+  /** The event stream, read until the server goes; a dropped stream is opened again. `attached` is told once events arrive, or none will. */
+  private async readEvents(running: Running, attached: () => void): Promise<void> {
     while (this.running === running && !running.events.signal.aborted) {
       try {
         const res = await fetch(`${running.url}/api/event`, { headers: { authorization: running.auth, accept: "text/event-stream" }, signal: running.events.signal });
@@ -206,6 +216,8 @@ export class OpenCodeServer {
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
+          // The first thing a server sends is that it is attached.
+          attached();
           buf += decoder.decode(value, { stream: true });
           // A frame past this is no event OpenCode sends; dropped rather than buffered forever.
           if (buf.length > 4 * 1024 * 1024) buf = "";
@@ -221,6 +233,7 @@ export class OpenCodeServer {
       }
       if (this.running === running && !running.events.signal.aborted) await new Promise((r) => setTimeout(r, 1000));
     }
+    attached();
   }
 
   private dispatch(event: OpenCodeEvent): void {
