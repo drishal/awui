@@ -404,6 +404,8 @@ fn resume_server() -> (String, std::sync::mpsc::Receiver<String>) {
                 snapshot("chat-b")
             } else if path == "/api/chats/chat-b" {
                 snapshot("chat-b")
+            } else if path.ends_with("/side") {
+                format!(r#"{{"snapshot":{}}}"#, snapshot("chat-b"))
             } else if path.starts_with("/api/sessions/resume-command") {
                 r#"{"command":"pi --session b","live":false,"held":true}"#.into()
             } else {
@@ -422,6 +424,23 @@ fn wait_for(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State) ->
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("timed out waiting for {what}");
+}
+
+/// A side chat's row in the Active work panel: one with no live chat (after a restart) opens too, and takes the slot from the panel.
+#[test]
+fn a_side_chats_row_opens_it_by_its_durable_id_in_the_panels_place() {
+    let (base, rx) = resume_server();
+    let mut s = listed_state(base.clone());
+    s.session = Some(crate::session::Session::recorded(&base, "pal", record()));
+    s.apply_session();
+    s.ctx_open = true;
+    s.ctx_selected = true;
+    let mut rt = runtime(s);
+    rt.update(|s, _| s.open_work_target(&awui_view::work::WorkTarget::SideChat("durable".into())));
+    assert!(rt.state.side.open && !rt.state.ctx_selected, "the pane shows at once, with its own opening state");
+    wait_for(&mut rt, "the side chat to open", |s| s.side.session.is_some());
+    assert_eq!(rt.state.side.session.as_ref().unwrap().chat_id, "chat-b");
+    assert!(rx.try_iter().any(|path| path == "/api/chats/pal/side"), "asked of its parent, not of a live chat id");
 }
 
 #[test]

@@ -75,6 +75,7 @@ impl Operations {
 impl State {
     pub(super) fn open_side_chat(&mut self, chat_id: &str) {
         let Some((base, expected, source)) = self.new_open(Destination::Side) else { return };
+        crate::side_ui::show(self);
         self.side.opening = Some("that chat".into());
         let id = chat_id.to_string();
         self.ops.spawn(move |out| {
@@ -82,15 +83,20 @@ impl State {
             let _ = out.send(Reply::Open { destination: Destination::Side, serial: expected, source, session: crate::chat_page::opened(session) });
         });
     }
-    pub(crate) fn open_overview_side(&mut self) {
+    /// Open one of this chat's side chats by its durable id (none is the latest): one with no live chat, after a restart say, is resumed.
+    pub(crate) fn reopen_side(&mut self, side_id: Option<&str>) {
         let Some(base) = self.base.clone() else { return };
         let Some(parent) = self.session.as_ref().map(|session| session.chat_id.clone()) else { return };
         self.ops.bump(Destination::Side);
         let serial = self.ops.expected[Destination::Side as usize];
-        self.side.opening = Some("your latest side chat".into());
-        self.side.open = true;
+        self.side.opening = Some(if side_id.is_some() { "that side chat" } else { "your latest side chat" }.into());
+        crate::side_ui::show(self);
+        let side_id = side_id.map(str::to_string);
         self.ops.spawn(move |out| {
-            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&parent, "", None, Default::default()).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
+            let result = awui_client::Client::new(&base).and_then(|client| match &side_id {
+                Some(id) => client.side_open(&parent, id),
+                None => client.side_thread(&parent, "", None, Default::default()),
+            }).map_err(|e| e.to_string()).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
             let _ = out.send(Reply::Open { destination: Destination::Side, serial, source: String::new(), session: crate::chat_page::opened(result) });
         });
     }

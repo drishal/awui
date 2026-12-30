@@ -114,11 +114,15 @@ pub(crate) fn pick(s: &mut State, i: usize) {
 /// the pane opens on it directly, without the picker's search list in between.
 pub(crate) fn open_beside_session(s: &mut State, session: &awui_view::session_groups::ProjectSession) {
     if s.session.is_none() { return; }
+    show(s);
+    open_session(s, session);
+}
+
+/// Give the slot beside the chat to the side pane: a file or the context panel holding it would leave the chat opened out of sight.
+pub(crate) fn show(s: &mut State) {
     s.side.open = true;
     s.close_file();
     s.ctx_selected = false;
-    s.ctx_sheet = false;
-    open_session(s, session);
 }
 
 fn open_session(s: &mut State, session: &awui_view::session_groups::ProjectSession) {
@@ -417,7 +421,7 @@ pub(crate) fn ask_now(s: &mut State, question: &str) {
     s.side_question.text = TextEdit::new(question);
     s.draft = TextEdit::new("");
     s.draft.focused = true;
-    s.side.open = true;
+    show(s);
     s.ask_side();
 }
 

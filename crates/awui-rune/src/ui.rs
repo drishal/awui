@@ -1949,7 +1949,7 @@ pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
             awui_view::chat_actions::ActionOutcome::Side { question: None, error, opened: _, .. } => {
                 s.draft = TextEdit::new("");
                 // The latest side chat, or the form when there is none to reopen.
-                if s.session.as_ref().is_some_and(|session| session.value["sideChats"].as_array().is_some_and(|sides| !sides.is_empty())) { s.open_overview_side(); } else if error.is_none() { crate::side_ui::ask(s, None); }
+                if s.session.as_ref().is_some_and(|session| session.value["sideChats"].as_array().is_some_and(|sides| !sides.is_empty())) { s.reopen_side(None); } else if error.is_none() { crate::side_ui::ask(s, None); }
                 if let Some(error) = error {
                     let now = s.now;
                     s.toasts.push("side-failed", &error, crate::toasts::Kind::Danger, now);

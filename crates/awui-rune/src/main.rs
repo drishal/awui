@@ -527,12 +527,6 @@ enum FileOpen {
     Terminal,
 }
 
-/// The ids an Active-work row needs to be followed that its card does not carry: a side chat's id to its live chat's id.
-#[derive(Default)]
-struct WorkLinks {
-    side_chats: std::collections::HashMap<String, String>,
-}
-
 /// A code fence's command result. Only the server supplies exit state and command output.
 #[derive(Debug, Default)]
 struct CodeRun {
@@ -734,9 +728,8 @@ struct State {
     work: awui_view::work::WorkView,
     work_chat: Option<String>,
     work_at: u64,
-    work_rx: Option<std::sync::mpsc::Receiver<(String, awui_view::work::WorkView, WorkLinks)>>,
+    work_rx: Option<std::sync::mpsc::Receiver<(String, awui_view::work::WorkView)>>,
     /// Where an Active-work row that is not a plain chat goes: a side chat's live chat, read with the cards.
-    work_links: WorkLinks,
     pub worker_plan: worker_plan_ui::PlanEditor,
     worker_plan_menu: Option<String>,
     /// The review comments view or the existing file-diff view; exactly one owns the slot.
@@ -1186,7 +1179,6 @@ impl State {
             work_chat: None,
             work_at: 0,
             work_rx: None,
-            work_links: WorkLinks::default(),
             worker_plan: Default::default(),
             worker_plan_menu: None,
             view_comments: true,
@@ -3485,17 +3477,12 @@ impl State {
 
     /// Open a chat the Active work panel names (a delegated child, a second opinion's chat): its sidebar row when there is one,
     /// else the live chat on its own, with no tab of its own.
-    /// Follow an Active-work row: a chat opens; a side chat opens its live chat when it has one (one stopped by a restart has
-    /// none, and its row says so); a review comment opens the Review pane. A race has no Rune detail view yet.
+    /// Follow an Active-work row: a chat opens; a side chat opens beside this one; a review comment opens the Review pane. A race has no Rune detail view yet.
     fn open_work_target(&mut self, target: &awui_view::work::WorkTarget) {
         use awui_view::work::WorkTarget;
         match target {
             WorkTarget::Chat(chat) => self.open_work_chat(&chat.clone()),
-            WorkTarget::SideChat(side) => {
-                if let Some(chat) = self.work_links.side_chats.get(side).cloned() {
-                    self.open_side_chat(&chat);
-                }
-            }
+            WorkTarget::SideChat(side) => self.reopen_side(Some(side)),
             WorkTarget::Review(_) => self.open_review(),
             WorkTarget::Race(race) => self.open_race(Some(race.clone())),
             WorkTarget::Task(_) => {}
@@ -3799,7 +3786,7 @@ fn open_beside(s: &mut State) {
     let opened = !s.side.open;
     s.side.open = opened;
     s.ops.bump(crate::r2::Destination::Side);
-    s.close_file();
+    if opened { side_ui::show(s); } else { s.close_file(); }
     if !opened { s.side.session = None; s.side.turns.clear(); }
 }
 
@@ -4777,11 +4764,10 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // Active work's server-backed cards: read when a chat opens, and again every few seconds while the panel is up.
     if let Some(rx) = &s.work_rx {
         match rx.try_recv() {
-            Ok((chat, view, links)) => {
+            Ok((chat, view)) => {
                 s.work_rx = None;
                 if s.session.as_ref().is_some_and(|x| x.chat_id == chat) {
                     s.work = view;
-                    s.work_links = links;
                     s.island.dirty = true;
                     changed = true;
                 }
@@ -4808,8 +4794,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     let races = client.races().unwrap_or_default();
                     let opinions = client.second_opinions(&chat).unwrap_or_default();
                     let threads = client.review_threads(&chat).unwrap_or_default();
-                    let links = WorkLinks { side_chats: sides.iter().filter_map(|side| Some((side.id.clone(), side.chat_id.clone()?))).collect() };
-                    let _ = wtx.send((chat, awui_view::work::WorkView::from_responses(&tasks, &sides, &races, &workspace, &opinions, &threads), links));
+                    let _ = wtx.send((chat, awui_view::work::WorkView::from_responses(&tasks, &sides, &races, &workspace, &opinions, &threads)));
                 });
                 tx.wake_after(Duration::from_millis(50));
             }

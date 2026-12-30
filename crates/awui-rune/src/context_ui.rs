@@ -886,12 +886,11 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
             Some(note) => format!("{} · {note}", r.meta),
             None => r.meta.clone(),
         };
-        // A row that leads somewhere is a button: a chat, a side chat that still has its live chat, a review comment (the
-        // Review pane), a race (the Races room). A side chat stopped by a restart stays a plain row; there is nowhere honest to go.
+        // A row that leads somewhere is a button: a chat, a side chat (resumed when it has no live chat any more), a review comment (the
+        // Review pane), a race (the Races room).
         let target = r.target.clone();
         let opens = match &target {
-            awui_view::work::WorkTarget::Chat(_) | awui_view::work::WorkTarget::Review(_) | awui_view::work::WorkTarget::Race(_) => true,
-            awui_view::work::WorkTarget::SideChat(side) => s.work_links.side_chats.contains_key(side),
+            awui_view::work::WorkTarget::Chat(_) | awui_view::work::WorkTarget::SideChat(_) | awui_view::work::WorkTarget::Review(_) | awui_view::work::WorkTarget::Race(_) => true,
             _ => false,
         };
         let mut row = context_row(s, format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(readout(tone, r.readout.word, t)), opens.then(|| arrow(t)), false);
