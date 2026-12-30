@@ -223,6 +223,27 @@ async fn images_have_paths_and_follow_the_models_declared_vision() {
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_large_paste_is_named_to_the_agent_and_a_bad_one_sends_nothing() {
+    let f = fixture().await;
+    let chat = chat(&f).await;
+    let id = chat["chatId"].as_str().unwrap();
+    let (code, paste) = request(&f, "POST", &format!("/api/chats/{id}/pastes"), Some(json!({"text":"line\n".repeat(1_233)}))).await;
+    assert_eq!(code, 201, "{paste}");
+    // An id the chat does not hold refuses the send rather than dropping the words quietly.
+    let (code, bad) = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"read it","attachments":[{"id":"nothing-here"}]}))).await;
+    assert_eq!((code, bad["code"].as_str()), (404, Some("paste_gone")));
+    let (code, bad) = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"read it","attachments":["a"]}))).await;
+    assert_eq!((code, bad["code"].as_str()), (400, Some("bad_paste")));
+    assert!(f.state.chats().get(id).unwrap().items().is_empty());
+    let answer = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"read it","attachments":[{"id":paste["id"]}]}))).await;
+    assert_eq!(answer.0, 202, "{answer:?}");
+    let items = f.state.chats().get(id).unwrap().items();
+    let user = items.iter().find(|item| item["kind"] == "user").expect("the prompt");
+    let path = paste["path"].as_str().unwrap();
+    assert_eq!(user["text"], format!("[Pasted content is saved as {path} (1,234 lines). Read that file with your tools rather than asking me to resend it.]\n\nread it"));
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn an_images_bytes_must_match_its_declared_raster_type() {
     let f = fixture().await;
     let chat = chat(&f).await;

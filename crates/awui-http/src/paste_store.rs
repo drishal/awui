@@ -221,6 +221,27 @@ pub fn resolve_paste(chat_id: &str, id: &str) -> Result<PathBuf, PasteProblem> {
     confined(chat_id, id)
 }
 
+/// `text` with a line in front for each paste the body's `attachments` name: the agent is told where the words are, since
+/// the message itself carries only their ids.
+pub fn name_pastes(chat_id: &str, attachments: Option<&Value>, text: &str) -> Result<String, PasteProblem> {
+    let pastes = match attachments {
+        None => return Ok(text.to_string()),
+        Some(Value::Array(pastes)) if pastes.len() <= 4 => pastes,
+        Some(_) => return Err(problem(400, "invalid_request", "attachments: at most 4 are accepted")),
+    };
+    let mut parts = Vec::new();
+    for paste in pastes {
+        let file = resolve_paste(chat_id, paste.get("id").and_then(Value::as_str).unwrap_or_default())?;
+        let lines = std::fs::read(&file).map_err(|_| problem(404, "paste_gone", "That attachment is no longer on disk"))?.iter().filter(|byte| **byte == b'\n').count() + 1;
+        let digits = lines.to_string();
+        // "12,345", as the reference's toLocaleString writes it.
+        let grouped = digits.char_indices().flat_map(|(i, digit)| (i > 0 && (digits.len() - i) % 3 == 0).then_some(',').into_iter().chain([digit])).collect::<String>();
+        parts.push(format!("[Pasted content is saved as {} ({grouped} lines). Read that file with your tools rather than asking me to resend it.]", file.to_string_lossy()));
+    }
+    parts.push(text.to_string());
+    Ok(parts.join("\n\n"))
+}
+
 /// The file a paste id names, when it is really inside that chat's folder and still fresh.
 fn confined(chat_id: &str, id: &str) -> Result<PathBuf, PasteProblem> {
     let dir = root().join(chat_id);

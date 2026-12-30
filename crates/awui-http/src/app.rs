@@ -3576,7 +3576,9 @@ pub(crate) async fn send_message(
         Ok(images) => images,
         Err(response) => return response,
     };
-    let (text, mut images) = match crate::paste_store::prepare_images(&chat.chat_id, text, &raw_images, &chat.config_json()) {
+    let prepared = crate::paste_store::name_pastes(&chat.chat_id, body.get("attachments"), text)
+        .and_then(|text| crate::paste_store::prepare_images(&chat.chat_id, &text, &raw_images, &chat.config_json()));
+    let (text, mut images) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => return paste_refusal(error),
     };
