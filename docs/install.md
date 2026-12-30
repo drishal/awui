@@ -4,7 +4,7 @@
 
 The packaged product is the native Rust server **awui-serve**: the web bundle, harness extensions, and orchestration skills are embedded, and the native terminal client `awui-tui` is staged beside it (and embedded when packaging builds it). Take the tarball, AppImage, or `.deb` from the [releases page](https://github.com/drishal/awui/releases), or build it from a checkout ([what that needs](#from-source)).
 
-The Linux packages run on any distribution with **glibc 2.28 or later** (Debian 10, Ubuntu 20.04, Fedora, Arch, and newer; `ldd --version` prints yours). They need nothing else installed. Alpine and other musl systems build from source.
+The Linux packages run on any distribution with **glibc 2.28 or later** (Debian 10, Ubuntu 20.04, Fedora, Arch, and newer; `ldd --version` prints yours). They need nothing else installed. Alpine and other musl systems build from source. There is a `.zip` for Windows x64. macOS and Linux on arm64 have no package ([building it there](#macos-and-linux-on-arm64-not-tested)).
 
 `./setup.sh` in a checkout asks, builds with the pinned toolchain, links `~/.local/bin/awui` to the native server, and enables the user service. If `awui` is already on your PATH it stops and points you at `./setup.sh --update`, which asks before it starts whether to restart the service afterwards (defaulting to no when chats are live), so you can step away while it pulls, rebuilds, relinks, and restarts; it also rebuilds `awui-rune` and relinks `~/.local/bin/awui-rune` when the desktop client is installed. Add `--rune` to install the desktop client too (`./setup.sh --rune` on a machine that already has awui builds and links only `awui-rune`). Where devenv is installed it builds inside `devenv shell`; anywhere else, or with `--no-devenv`, it uses the tools on your PATH, and says what is missing or too old before it builds anything. Both build the release profile (the desktop client uses thin LTO by default); pass `--debug` to either mode to build the debug profile instead, or `--fast` to build `awui-rune` with the fast release-codegen profile (no cross-crate LTO, more codegen units, incremental). By hand:
 
@@ -67,6 +67,91 @@ cd awui
 A package built this way (`npm run build:binary`) runs on that machine and on newer ones. `npm run build:release` builds the one that runs from glibc 2.28 on; it also needs [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), and refuses to package a binary that still points into `/nix/store` or asks for a newer glibc. `scripts/check-linux.sh` proves both in clean containers (see [Testing](testing.md#linux-distributions)).
 
 The agents (`pi`, `omp`, `hermes`, `claude`, `codex`, `opencode`, `grok`, `dsh`) are installed and logged in separately. A missing one shows as unavailable instead of crashing the app. The reference web server is `npm run dev`, or `npm run build` then `npm start`. From a checkout the Tern client runs under Bun 1.3.14+ as `npm run tern`; its dependencies (`@stencil-hq/tern`, `solid-js`, `zod`) are the root lock's pinned versions, resolved from the root `node_modules` (the vendored package is not a separate install). The compiled native server carries `awui-tui`; the Rune desktop client (`crates/awui-rune`) is a separate package and `awui desktop` launches it.
+
+### macOS and Linux on arm64 (not tested)
+
+There is no package for macOS or for Linux on arm64: nobody working on awui has a machine to test one on. The code still has its macOS parts, so a build from source may well work. If you have such a machine, please try it and [open an issue](https://github.com/drishal/awui/issues) with what you find, including when everything works.
+
+The quickest way is to give this prompt to a coding agent on that machine. It builds in a new folder, runs awui on another port with settings and state of its own, and asks before it installs or posts anything.
+
+```text
+Build awui from source on this computer, test it, and write me a report. awui is a local web UI for
+coding agents: https://github.com/drishal/awui. macOS and Linux on arm64 are not tested by its
+maintainers, so what works matters as much as what fails.
+
+Rules
+- Work in a new folder, ~/awui-port-test. Do not run setup.sh, `awui install`, or anything with sudo.
+- Leave any awui already on this computer alone: its server on port 4783, ~/.config/awui and
+  ~/.local/state/awui.
+- If a tool is missing, tell me the command that installs it and wait for my yes.
+- Do not send a prompt to a real model. The built-in "fake" agent is enough.
+- Report only what you ran and saw. Mark what you could not check as "not checked".
+
+1. Record the computer
+   OS version, CPU (`uname -m`), and the versions of node, npm, rustc, zig and the C compiler.
+   Needed: git, curl, a C compiler (macOS: `xcode-select --install`), Node 22.19 or later, Rust 1.96
+   or later, and Zig 0.17 exactly (another series does not build). On Linux, the desktop client also
+   needs pkg-config and ALSA's development files.
+
+2. Build
+   git clone https://github.com/drishal/awui.git ~/awui-port-test && cd ~/awui-port-test
+   Check out the newest release tag, and note it and the commit.
+   npm ci
+   npm run build
+   npm run build:binary              # server and terminal client, into target/release
+   (cd crates/awui-rune && cargo build --profile fast)     # desktop client
+   If Zig itself crashes (a signal, not a compile error) while building libghostty-vt, run the same
+   command again: that crash is Zig's own and is rare. Note that it happened.
+   If one fails, keep the first error in full, then go on with whatever does not depend on it. You may
+   try a small fix in this folder: keep it as a diff and say what it changes.
+
+3. Run the tests
+   cargo test --workspace --locked --no-fail-fast
+   (cd crates/awui-rune && cargo test --locked --profile fast)
+   npm test
+   List every failure by name with its message. Run a failed test once more by itself, and say whether
+   it failed again.
+
+4. Start the server, kept apart from any other awui
+   mkdir -p /tmp/awui-port/config /tmp/awui-port/state /tmp/awui-port/projects/demo
+   git -C /tmp/awui-port/projects/demo init
+   AWUI_CONFIG_DIR=/tmp/awui-port/config AWUI_STATE_DIR=/tmp/awui-port/state \
+   WORKSPACE_ROOTS=/tmp/awui-port/projects AWUI_HARNESSES=fake AWUI_HERDR=0 PORT=4799 \
+   ./target/release/awui-serve
+   On macOS, if the program is "killed" at once, its signature is the likely cause: note it, run
+   `codesign --force --sign - <file>` on it, and try again.
+   Run `./target/release/awui-serve doctor` with the same variables and keep its output.
+
+5. Check each part, with a screenshot where you can take one
+   Web, at http://127.0.0.1:4799
+   - Start a chat in the demo project and send "tool", then "edit", then "ask", and answer the question.
+   - Send "slow and long" and stop it while it runs.
+   - Open the terminal panel: type, resize it, run `ls`. Run `sleep 300`, close the panel, and check
+     that no `sleep 300` is left running.
+   - Reload the page: the chat is still there.
+   Terminal client: ./target/release/awui-tui --url http://127.0.0.1:4799
+   - Open the same chat, send "tool", scroll, and quit. The terminal must be left clean.
+   Desktop client: AWUI_RUNE_STATE=/tmp/awui-port/rune \
+     ./crates/awui-rune/target/fast/awui-rune --live http://127.0.0.1:4799
+   - The window opens, text is sharp, and scrolling is smooth. Send "tool", open and close its card,
+     open the terminal, copy and paste, and resize the window.
+   - On macOS, check that the shortcuts use the Command key.
+
+6. Clean up
+   Stop the server you started, by its process id. Tell me which folders you made; delete them only if
+   I say so.
+
+7. Report, in Markdown
+   - The computer and versions from step 1, and the awui tag and commit.
+   - A table with one row each for: server build, desktop build, Rust tests, desktop tests, Node tests,
+     web, web terminal, terminal client, desktop client. Each is works, broken or not checked, with one
+     line of detail.
+   - For each problem: the exact command, the first error, and how to make it happen again.
+   - The diff of any fix you tried.
+   Take out my user name, computer name, home folder path and any tokens. Show me the report first, and
+   open an issue at https://github.com/drishal/awui/issues only if I say yes. Title it
+   "Port report: <OS> <version> on <CPU>".
+```
 
 ### Windows
 

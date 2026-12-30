@@ -12,7 +12,7 @@ Each agent keeps its own models, logins, settings, tools, and session files. awu
 
 ### From a release (beta)
 
-Download the native `awui-serve` package for your platform from the [releases page](https://github.com/drishal/awui/releases): the tarball, the AppImage, or the `.deb` (Linux with glibc 2.28 or later: Debian 10, Ubuntu 20.04, Fedora, Arch, and newer), a macOS tarball, or the Windows `.zip`. The native `awui-tui` terminal client is staged beside the server and embedded in the packaged binary; the `awui-rune` desktop client is a separate package. No Node or Bun is needed for either.
+Download the native `awui-serve` package for your platform from the [releases page](https://github.com/drishal/awui/releases): the tarball, the AppImage, or the `.deb` (Linux with glibc 2.28 or later: Debian 10, Ubuntu 20.04, Fedora, Arch, and newer), or the Windows `.zip`. Both are x64 only. macOS and Linux on arm64 are not tested and have no package; [you can help by building it there](docs/install.md#macos-and-linux-on-arm64-not-tested). The native `awui-tui` terminal client is staged beside the server and embedded in the packaged binary; the `awui-rune` desktop client is a separate package. No Node or Bun is needed for either.
 
 ```bash
 tar xzf awui-serve-<version>-<triple>.tar.gz
@@ -20,7 +20,7 @@ tar xzf awui-serve-<version>-<triple>.tar.gz
 ./awui-serve tui        # the native terminal client
 ```
 
-Open http://127.0.0.1:4783. macOS and Windows builds are unsigned, so the system will ask you to allow them; checksums are on the release page.
+Open http://127.0.0.1:4783. Windows builds are unsigned, so the system will ask you to allow them; checksums are on the release page.
 
 ### From source
 
