@@ -81,7 +81,13 @@ pub struct Recap { pub counts: String, pub failed: bool }
 
 /// One side chat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Side { pub id: String, pub title: String, pub status: String }
+pub struct Side {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    /// Its last run was cut by an awui restart: there is nothing in it to answer.
+    pub interrupted: bool,
+}
 
 impl Side {
     fn name(&self) -> &str { if self.title.is_empty() { "Side chat" } else { &self.title } }
@@ -154,7 +160,7 @@ pub fn notes(input: &Input) -> Vec<Note> {
         note.detail = task.asking.as_deref().map(one_line).filter(|words| !words.is_empty());
         notes.push(note);
     }
-    if let Some(side) = input.sides().iter().find(|side| side.status == "needs_attention") {
+    if let Some(side) = input.sides().iter().find(|side| side.status == "needs_attention" && !side.interrupted) {
         notes.push(Note::new(format!("side-ask:{}", side.id), Section::Activity, Mark::Ask, format!("{} needs you", side.name()), "Asking"));
     }
     if let Some(reason) = input.chain_paused.as_ref().filter(|_| !input.chain.is_empty()) {
@@ -165,6 +171,10 @@ pub fn notes(input: &Input) -> Vec<Note> {
     }
     if let Some(notice) = &input.notice {
         notes.push(Note::new("notice", Section::Activity, Mark::Warn, one_line(notice), "Waiting"));
+    }
+    // A run a restart cut has nothing to answer: below what does, above what only runs.
+    if let Some(side) = input.sides().iter().find(|side| side.interrupted) {
+        notes.push(Note::new(format!("side-cut:{}", side.id), Section::Activity, Mark::Warn, one_line(side.name()), "Stopped").detail("Stopped when awui restarted"));
     }
     let done = input.todos.iter().filter(|todo| is_done(&todo.status)).count();
     let total = input.todos.len();
@@ -475,9 +485,14 @@ mod tests {
 
     #[test]
     fn a_side_chat_counts_as_a_worker_and_one_that_waits_leads() {
-        let side = |id: &str, status: &str| Side { id: id.into(), title: format!("Side {id}"), status: status.into() };
+        let side = |id: &str, status: &str| Side { id: id.into(), title: format!("Side {id}"), status: status.into(), interrupted: false };
         let one = &notes(&holding(Panel { sides: vec![side("a", "running")], ..Panel::default() }))[0];
         assert_eq!((one.label.as_str(), one.detail.as_deref()), ("Side a", Some("Agent running")));
+        // One a restart stopped has nothing to answer: a real request comes first, wherever it is in the list.
+        let cut = Side { interrupted: true, ..side("cut", "needs_attention") };
+        let mixed = holding(Panel { sides: vec![cut, side("b", "needs_attention"), side("a", "running")], ..Panel::default() });
+        assert_eq!(ids(&mixed)[..3], ["side-ask:b", "side-cut:cut", "workers"]);
+        assert_eq!((notes(&mixed)[1].mark, notes(&mixed)[1].detail.as_deref()), (Mark::Warn, Some("Stopped when awui restarted")));
         let asks = &notes(&holding(Panel { sides: vec![side("a", "running"), side("b", "needs_attention")], ..Panel::default() }))[0];
         assert_eq!((asks.id.as_str(), asks.label.as_str(), asks.mark), ("side-ask:b", "Side b needs you", Mark::Ask));
     }

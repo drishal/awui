@@ -156,7 +156,7 @@ pub(crate) fn tasks(s: &State) -> Vec<DelegatedTaskView> {
 fn sides(s: &State) -> Vec<Side> {
     let Some(list) = s.session.as_ref().and_then(|session| session.value.get("sideChats")).and_then(serde_json::Value::as_array) else { return Vec::new() };
     let word = |side: &serde_json::Value, key: &str| side.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-    list.iter().map(|side| Side { id: word(side, "id"), title: word(side, "title"), status: word(side, "status") }).collect()
+    list.iter().map(|side| Side { id: word(side, "id"), title: word(side, "title"), status: word(side, "status"), interrupted: side["interrupted"].as_bool() == Some(true) }).collect()
 }
 
 /// The chat as the island reads it.

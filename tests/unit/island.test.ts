@@ -105,6 +105,10 @@ describe("Live Island: standing in for the Active work panel", () => {
 
   it("names a side chat that needs you, and counts a running one as an agent", () => {
     expect(islandNotes({ ...idle, panel: panel({ more: 1, sides: [side("needs_attention")] }) })[0]).toMatchObject({ mark: "ask", label: "Try the other way needs you" });
+    // One a restart stopped has nothing to answer: a real request comes first, wherever it is in the list.
+    const cut = { ...side("needs_attention", "Cut off"), id: "s0", interrupted: true as const };
+    expect(ids({ ...idle, notice: "Slow", panel: panel({ more: 3, sides: [cut, side("needs_attention"), { ...side("running"), id: "s2" }] }) }).slice(0, 4)).toEqual(["side-ask:s1", "notice", "side-cut:s0", "workers"]);
+    expect(islandNotes({ ...idle, panel: panel({ more: 1, sides: [cut] }) })[0]).toMatchObject({ mark: "warn", label: "Cut off", detail: "Stopped when awui restarted" });
     expect(islandNotes({ ...idle, panel: panel({ more: 1, sides: [side("running")] }) })[0]).toMatchObject({ id: "workers", label: "Try the other way" });
     expect(ids({ ...idle, panel: panel({ more: 1, sides: [side("done")] }) })).toEqual(["git", "context"]);
   });

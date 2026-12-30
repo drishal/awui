@@ -53,7 +53,7 @@ export interface IslandInput {
 export interface IslandPanel {
   /** Rows only the panel lists: agent runs, the parent chat, ended jobs, side chats, comparisons, second opinions, review comments. */
   more: number;
-  sides: readonly Pick<SideChatSummary, "id" | "title" | "status">[];
+  sides: readonly Pick<SideChatSummary, "id" | "title" | "status" | "interrupted">[];
   /** The share of the context window in use, 0 to 100; null where the harness reports none. */
   percent: number | null;
 }
@@ -86,11 +86,14 @@ export function islandNotes(input: IslandInput, seen: ReadonlySet<string> = NONE
   if (input.asking) notes.push({ id: "ask", section: "activity", mark: "ask", label: "Waiting for your answer", short: "Asking" });
   const childAsks = input.tasks.find((task) => taskLive(task) && task.asking);
   if (childAsks) notes.push({ id: `task-ask:${childAsks.id}`, section: "activity", mark: "ask", label: `${childAsks.title} needs an answer`, detail: oneLine(childAsks.asking ?? ""), short: "Asking" });
-  const sideAsks = input.panel?.sides.find((side) => side.status === "needs_attention");
+  const sideAsks = input.panel?.sides.find((side) => side.status === "needs_attention" && !side.interrupted);
   if (sideAsks) notes.push({ id: `side-ask:${sideAsks.id}`, section: "activity", mark: "ask", label: `${sideAsks.title || "Side chat"} needs you`, short: "Asking" });
   if (input.chainPaused && input.chain.length > 0) notes.push({ id: "paused", section: "queue", mark: "warn", label: "Next steps paused", detail: oneLine(input.chainPaused), short: "Paused" });
   if (input.lost) notes.push({ id: "lost", section: "activity", mark: "warn", label: "Your edit is in the composer", detail: "The message ran first", short: "Edit" });
   if (input.notice) notes.push({ id: "notice", section: "activity", mark: "warn", label: oneLine(input.notice), short: "Waiting" });
+  // A run a restart cut has nothing to answer: below what does, above what only runs.
+  const sideCut = input.panel?.sides.find((side) => side.interrupted);
+  if (sideCut) notes.push({ id: `side-cut:${sideCut.id}`, section: "activity", mark: "warn", label: oneLine(sideCut.title) || "Side chat", detail: "Stopped when awui restarted", short: "Stopped" });
   const { agents, jobs } = liveWorkers(input);
   if (agents + jobs > 0) {
     const words = [agents > 0 ? plural(agents, "agent") : "", jobs > 0 ? plural(jobs, "job") : ""].filter(Boolean).join(", ");
