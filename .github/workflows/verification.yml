@@ -93,16 +93,6 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libwayland-client0 libxkbcommon0 mesa-vulkan-drivers libvulkan1 fonts-dejavu-core
-      # Zig 0.17.1 sometimes dies on a signal while it builds libghostty-vt. Only the compile is tried again; the tests run once.
-      - name: Compile the desktop client and its tests
-        working-directory: crates/awui-rune
-        run: |
-          grep -m1 'model name' /proc/cpuinfo
-          for attempt in 1 2 3; do
-            cargo test --locked --profile fast --no-run && exit 0
-            echo "::warning::Compile attempt $attempt failed"
-          done
-          exit 1
       - working-directory: crates/awui-rune
         run: cargo test --locked --profile fast
 

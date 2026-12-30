@@ -100,9 +100,8 @@ Rules
    npm run build
    npm run build:binary              # server and terminal client, into target/release
    (cd crates/awui-rune && cargo build --profile fast)     # desktop client
-   If Zig itself crashes (a signal, not a compile error) while building libghostty-vt, run the same
-   command again: that crash is Zig's own and comes and goes. Note how often it
-   happened.
+   If Zig itself crashes (a signal, not a compile error) while building libghostty-vt, note the exact
+   processor model: that crash is Zig's own and depends on it.
    If one fails, keep the first error in full, then go on with whatever does not depend on it. You may
    try a small fix in this folder: keep it as a diff and say what it changes.
 
