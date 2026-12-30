@@ -323,6 +323,11 @@ pub struct ComputerProfile {
     pub folders: Vec<String>,
 }
 
+impl ComputerProfile {
+    /// Whether a call's `computer` means this one: its id, its name, or the start of its id (as the link's own host matches).
+    fn is(&self, name: &str) -> bool { self.id.eq_ignore_ascii_case(name) || self.name.eq_ignore_ascii_case(name) || (name.len() >= 6 && self.id.starts_with(&name.to_ascii_lowercase())) }
+}
+
 impl DispatchContext {
     pub fn new(caller: CallContext) -> Self {
         let launch = LaunchSpec { role: RoleId::parse("general").expect("caller role"), brief: String::new(), harness: caller.harness_id.clone(), model: None, thinking_level: None, access: crate::Access::Write, isolation: Isolation::None, fallback_harness: None };
@@ -447,6 +452,12 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                     return Err(OrchestrationError::new("invalid_request", "profile, permissionMode and workspaceId name things on this computer; a linked one is given harness, model, role and folder"));
                 }
                 let harness = args.harness.as_deref().map(|name| HarnessId::parse(name.strip_prefix("harness:").unwrap_or(name)).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
+                // The link always carries a harness, so only this side can tell a role named alone (a typo when unknown) from a label beside a target.
+                if let Some(role) = args.role.as_deref().filter(|_| args.harness.is_none() && args.model.is_none() && args.thinking_level.is_none())
+                    && let Some(computer) = args.computer.as_deref().and_then(|name| context.computers.iter().find(|row| row.is(name)))
+                    && !computer.roles.is_empty() && !computer.roles.iter().any(|id| id == role) {
+                    return Err(OrchestrationError::new("launch_refused", format!("{role}: unknown role on {}. Valid role ids: {}", computer.name, computer.roles.join(", "))));
+                }
                 DelegateRequest {
                     brief: args.brief.clone(), harness: harness.or_else(|| Some(context.caller_launch.harness.clone())), model: args.model, thinking_level: args.thinking_level,
                     role: args.role.clone(), access: Some(args.access.unwrap_or(context.caller_launch.access)), computer: args.computer, folder: args.folder, ..base
