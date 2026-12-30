@@ -2925,6 +2925,8 @@ impl State {
             self.toasts.push("remote-read-only", "The linked chat is read only", toasts::Kind::Warn, self.now);
             return;
         }
+        // A side question never lands in this chat, so a run in progress and what its harness can take do not matter.
+        let mode = if awui_view::chat_actions::side_command(&self.draft.text).is_some() { crate::composer_send::SendMode::Normal } else { mode };
         let (steer, follow_up) = (self.supports_steer(), self.supports_follow_up());
         // Refuse the modes the harness cannot take before any HTTP call, with the server's wording.
         if matches!(mode, crate::composer_send::SendMode::Steer) && !steer {
@@ -2961,13 +2963,14 @@ impl State {
         }
         // Sending a prompt stops any reply still being read aloud (web App.tsx send).
         crate::voice_ui::stop_reading(self);
-        // Only a normal Enter interprets slash commands. A steer, queued follow-up or stop-and-send
+        // A side question comes before the mode: typed while this chat runs, it must not land in the run.
+        if awui_view::chat_actions::side_command(&raw).is_some() {
+            crate::ui::send(self, tx);
+            return;
+        }
+        // Only a normal Enter interprets the other slash commands. A steer, queued follow-up or stop-and-send
         // carries its text through the mode chosen for the active run, never as a command.
         if mode == "normal" {
-            if awui_view::chat_actions::side_command(&raw).is_some() {
-                crate::ui::send(self, tx);
-                return;
-            }
             if let Some(cmd) = awui_view::commands::app_command(&raw) {
                 // /compact and /rename are server-driven, /new opens the start screen; others aren't
                 // in the catalogue, so fall through as a plain-prompt send (web: chat-actions.ts).

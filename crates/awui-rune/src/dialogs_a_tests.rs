@@ -1133,7 +1133,7 @@ fn the_side_chat_forms_pickers_open_over_it_and_close_before_it() {
     assert!(rt.state.side_question.text.text.ends_with("why?"), "the question has the keyboard again: {}", rt.state.side_question.text.text);
 }
 
-/// `/btw` with its question works with the side pane closed, and a refusal gives the words back in the form.
+/// `/btw` with its question works with the side pane closed and past a run in progress, and a refusal gives the words back in the form.
 #[test]
 fn btw_asks_with_the_pane_closed_and_a_refusal_returns_the_question() {
     let mut s = dialog_base();
@@ -1141,7 +1141,9 @@ fn btw_asks_with_the_pane_closed_and_a_refusal_returns_the_question() {
     s.draft = rune::TextEdit::new("/btw why this file?");
     assert!(!s.side.open);
     let mut rt = runtime(s);
-    rt.update(|s, tx| crate::ui::send(s, tx));
+    // Enter's mode while the agent works: the question must not steer the run.
+    rt.update(|s, tx| s.send_mode(crate::composer_send::SendMode::Steer, tx));
+    assert!(!rt.state.sending());
     assert!(rt.state.side.open && rt.state.side_question.busy && !rt.state.side_question.open, "asked at once, with no form in the way");
     assert!(rt.state.draft.text.is_empty());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
