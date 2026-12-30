@@ -201,7 +201,7 @@ export function MemoryDialog({ at, onClose, onToast }: { /** The open chat or wo
         <span className="memory-group-count">{countWords(rows.length, "chapter")}</span>
       </button>
       <div id={`memory-group-${id}`}>
-        <Collapse open={openGroups.has(id)} unfurl>
+        <Collapse open={openGroups.has(id)} unfurl fill>
           <div className="memory-group-list">{rows.map((chapter) => <ChapterButton key={chapter.rel} chapter={chapter} active={selected?.rel === chapter.rel} onOpen={(c) => void openChapter(c)} />)}</div>
         </Collapse>
       </div>
@@ -249,7 +249,7 @@ export function MemoryDialog({ at, onClose, onToast }: { /** The open chat or wo
               <button type="button" className="memory-section-head" aria-expanded={openSections.has(section.heading)} onClick={() => setOpenSections((current) => { const next = new Set(current); if (next.has(section.heading)) next.delete(section.heading); else next.add(section.heading); return next; })}>
                 <IconChevronDown size={13} className={`fold-chevron${!openSections.has(section.heading) ? " is-folded" : ""}`} /><span>{section.heading}</span><span className="memory-group-count">{section.rows.length ? countWords(section.rows.length, "note") : ""}</span>
               </button>
-              <Collapse open={openSections.has(section.heading)} unfurl>
+              <Collapse open={openSections.has(section.heading)} unfurl fill>
                 <div className="memory-section-body">
                   {section.rows.length ? <ul className="memory-note-rows" aria-label={`${section.heading} notes`}>{section.rows.map((row) => { const edit = editing?.old === row.note && editing?.section === section.heading && editing?.rel === document.rel ? editing : null; return <li className="memory-note-row" key={`${section.heading}-${row.key}`}>
                     {edit ? <div className="memory-edit"><input className="input" aria-label={`Edit note ${row.label}`} value={edit.text} disabled={busy} autoFocus onChange={(e) => setEditing((current) => current ? { ...current, text: e.target.value } : current)} onKeyDown={(e) => editKey(e, () => void saveEdit(), () => setEditing(null))} /><div className="memory-note-actions"><button type="button" className="btn btn-small btn-ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button type="button" className="btn btn-small btn-primary" disabled={busy || !edit.text.trim()} onClick={() => void saveEdit()}>Save</button></div>{edit.error ? <p className="memory-error" role="alert">{edit.error}</p> : null}</div> : <>

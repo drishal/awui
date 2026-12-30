@@ -2,7 +2,7 @@
 // thought. It animates grid rows from 0fr to 1fr (no height is measured, and
 // Firefox does it as Chromium does, unlike interpolate-size), and keeps the
 // content mounted until it has shrunk, so closing moves as opening does.
-// A thought, a notice or a memory recall (`fill`) also fills down: a soft fade along the moving edge, widest as it
+// Every fold of the transcript (`fill`: a tool card, a call, a thought, a notice) also fills down: a soft fade along the moving edge, widest as it
 // starts and gone as it lands, so each line fades in as the spring's edge reaches it instead of being cut in half.
 // Reduced motion turns the transition off (tokens.css); the timers still end
 // the close, since a transition that never runs sends no transitionend.
@@ -32,6 +32,9 @@ const LOST_FRAME_MS = 120;
 /** How far the soft edge reaches into the text as it fills down (px): wide while the edge starts, gone as it lands. */
 const FILL_FADE = 26;
 
+/** How far above its place a filling body starts (px): under the head it comes out of. */
+const DROP = 24;
+
 /** The box of the first visible character under `root` (a text's first glyph), or null when it has no text. */
 export function firstGlyph(root: Element | null): DOMRect | null {
   if (!root) return null;
@@ -51,7 +54,7 @@ export function firstGlyph(root: Element | null): DOMRect | null {
 
 /**
  * `unfurl`: a tool card's body, which unfurls on the spring instead of growing on grid rows (motion.css).
- * `fill` (with `unfurl`): a small disclosure's text also fades in along the moving edge (a thought, a notice).
+ * `fill` (with `unfurl`): the body also drops out from under its head and fades in along the moving edge.
  * `from`: where the body's words were drawn folded (the first glyph of a thought's one-line preview, read before the
  * row opened). The body's first line starts there and glides down into place on the spring while the rest unrolls
  * under the edge, so the folded line itself reads as expanding down into the paragraph. `anchor` runs it backwards
@@ -157,6 +160,9 @@ export function Collapse({
         line = body.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration, easing });
         line.finished.then(lift, () => undefined);
       } else lift();
+    } else if (fill && body) {
+      // No preview to come from: the body drops out from under its head, clipped there, on the same spring.
+      line = body.animate([{ transform: `translateY(${-DROP}px)` }, { transform: "none" }], { duration, easing });
     }
     // Shut again mid-grow: the shrink takes over from the rows' transition.
     return () => {

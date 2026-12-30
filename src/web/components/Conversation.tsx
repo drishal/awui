@@ -341,7 +341,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
           </button>
         </div>
         {progress ? <TestMeter progress={progress} /> : null}
-        <Collapse open={open} unfurl>
+        <Collapse open={open} unfurl fill>
           <div className="drow-body">
             {item.subagents ? (
               <AgentsCard item={item} renderItem={(it) => <ProcessItem item={it} workspace={workspace} />} />
@@ -1405,7 +1405,7 @@ function ProcessFold({
           <span className="process-thought-text">{thought}</span>
         </div>
       ) : null}
-      <Collapse open={open || single} unfurl>
+      <Collapse open={open || single} unfurl fill>
         <div className="process-body" id={bodyId}>
           {(() => {
             // The answer's own thought sits where the answer came, before any work that followed it.

@@ -82,7 +82,7 @@ function RunRow({ run, onOpen }: { run: SubagentRun; onOpen: () => void }) {
           <code>{run.activity[run.activity.length - 1]}</code>
         </div>
       ) : null}
-      <Collapse open={open} unfurl>
+      <Collapse open={open} unfurl fill>
         <div className="run-body">
           {run.task ? (
             <section>

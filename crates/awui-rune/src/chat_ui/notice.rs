@@ -11,7 +11,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-use super::process::{fold_body_filled, fold_chevron, spinner};
+use super::process::{fold_body, fold_chevron, spinner};
 
 /// The notice's ink by level (`.notice-error` / `.notice-warning` / the row's muted rest).
 fn level_ink(th: &Theme, notice: &Notice) -> rune::Color {
@@ -266,7 +266,7 @@ fn detail_row(s: &State, notice: &Notice, detail: &str, in_fold: bool) -> El {
     let detail = detail.to_string();
     let id = notice.id.clone();
     let body_key = key.clone();
-    r = r.child(fold_body_filled(s, &body_key, open, Some((34.0, 12.0, 10.0)), None, move || {
+    r = r.child(fold_body(s, &body_key, open, Some((34.0, 12.0, 10.0)), move || {
         // `.drow-body`'s 8px under the words: an open detail never sits on the rule below it.
         let mut body = col()
             .key(format!("{key}-body-scroll"))

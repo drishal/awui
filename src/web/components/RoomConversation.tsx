@@ -276,7 +276,7 @@ function ConsultationFold({
           {outcome === "requested" && runs.length === 0 ? <Spinner size={11} /> : null}
         </span>
       </button>
-      <Collapse open={open} unfurl>
+      <Collapse open={open} unfurl fill>
         <div className="consult-body">
           <blockquote className="consult-question">{consult.question}</blockquote>
           {consult.reason ? <p className="consult-reason">{consult.reason}</p> : null}

@@ -508,7 +508,7 @@
   transition: transform var(--dur-open) var(--spring);
 }
 
-/* A thought, a notice or a memory recall also fills down (Collapse.tsx's `fill`), on top of the spring above: the moving
+/* A fold of the transcript (a tool card, a call, a thought, a notice) also fills down (Collapse.tsx's `fill`), on top of the spring above: the moving
    edge is soft, a mask whose fade (--fill-fade, animated with the open) is widest as the edge starts and gone as it
    lands, so each line fades in as the edge reaches it instead of being cut in half. It is off once settled, so a focus
    ring or a code block's shadow is never masked. */

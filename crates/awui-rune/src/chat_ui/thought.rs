@@ -14,7 +14,7 @@ use crate::theme;
 use crate::ui::{icon, icons};
 use crate::State;
 
-use super::process::{fold_body_filled, fold_chevron, turned};
+use super::process::{fold_body_from, fold_chevron, turned};
 
 pub(super) fn thought_row(s: &State, id: &str, body: &str, took: Option<&str>, streaming: bool, has_rail: bool) -> El {
     let th = &s.theme;
@@ -132,7 +132,7 @@ pub(super) fn thought_row(s: &State, id: &str, body: &str, took: Option<&str>, s
     let line = (driving && previewed).then(|| line(s, &key, &parts, body_col)).flatten();
     let mut r = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s)).child(head);
     r = r.fold_glide(crate::fold_give::spring(s, open));
-    r = r.child(fold_body_filled(s, &key, open, Some((body_col, 12.0, 10.0)), line, || {
+    r = r.child(fold_body_from(s, &key, open, Some((body_col, 12.0, 10.0)), line, || {
         // The body's words start under the summary's column (`.drow-body`'s 30px from the row's edge,
         // here past the head's gutter, lead and gap), so opening reads as the first
         // line unfurling rather than a jump. Capped like the web (360px, scrolling inside): fold

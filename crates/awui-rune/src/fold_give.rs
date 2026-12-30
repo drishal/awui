@@ -6,10 +6,11 @@
 //! `linear()` in `theme::SPRING_STOPS`) over `--dur-open`, 0.38 s: past the body by 5.5 % at 45 %,
 //! then back. Shutting, it runs Collapse.tsx's keyframes under CSS `ease-out` over 260 ms: to nothing
 //! at 72 %, `min(8, 5 %)` px back up at 88 %, nothing again, and the body stays mounted until 330 ms.
-//! While it shuts, its contents ride 10 px up on `--ease-spring` over 220 ms at full strength; a fresh
-//! open neither fades nor rides them (a body mounted open starts at its open style). A thought or a
-//! notice also fills down (`fill`): its moving edge is a soft fade, 26 px deep as it starts opening
-//! and gone as it lands (`ease-out`, 380 ms), and 26 px deep again as it shuts (`ease-in`, 208 ms).
+//! While it shuts, its contents ride 10 px up on `--ease-spring` over 220 ms at full strength; opening,
+//! they drop out from under the head, 24 px down into place on the height's own spring (a thought's first
+//! line comes from its preview instead). Every transcript fold also fills down (`fill`): its moving edge is
+//! a soft fade, 26 px deep as it starts opening and gone as it lands (`ease-out`, 380 ms), and 26 px deep
+//! again as it shuts (`ease-in`, 208 ms).
 //!
 //! Rune does the same: a pressed fold's body takes its height from these curves at the frame's
 //! clock (the poll hook steps it), and while any fold is driven every fold glide and the transcript's
@@ -36,6 +37,8 @@ pub(crate) const MOUNTED: f64 = 0.33;
 /// How far a shutting body's contents ride up, and over how long (`.collapse.is-unfurl > * > *`).
 const RIDE: f32 = 10.0;
 const RIDE_S: f64 = 0.22;
+/// How far above its place an opening body's contents start (`Collapse.tsx`'s `DROP`): under the head.
+const DROP: f32 = 24.0;
 /// How deep a filling body's moving edge fades (`Collapse.tsx`'s `FILL_FADE`), and how long its shut fade takes.
 const FILL_FADE: f32 = 26.0;
 const FILL_SHUT_S: f64 = SHUT * 0.8;
@@ -88,6 +91,11 @@ fn shut_height_key(t: f64, from: f32, key: &str) -> f32 {
 /// A shutting body's contents' ride `t` seconds in (points, up is negative).
 pub(crate) fn ride_at(t: f64) -> f32 {
     -RIDE * EASE_SPRING.eval(((t / RIDE_S) as f32).clamp(0.0, 1.0))
+}
+
+/// An opening body's contents' drop `t` seconds in: from under the head to their place, on the height's spring.
+pub(crate) fn drop_at(t: f64) -> f32 {
+    -DROP * (1.0 - spring_at(t / OPEN))
 }
 
 /// How deep a filling body's moving edge fades `t` seconds into an opening or a shut (points).
@@ -289,9 +297,9 @@ pub(crate) fn driving(s: &State, key: &str) -> bool {
     s.gives.driving.contains_key(key)
 }
 
-/// A shutting body's contents' ride this frame.
+/// A driven body's contents' ride this frame: down out of the head as it opens, up a little as it shuts.
 pub(crate) fn ride(s: &State, key: &str) -> Option<f32> {
-    s.gives.driving.get(key).filter(|d| !d.opening && !quick_close(key)).map(|d| ride_at(d.at))
+    s.gives.driving.get(key).filter(|_| !quick_close(key)).map(|d| if d.opening { drop_at(d.at) } else { ride_at(d.at) })
 }
 
 /// A filling body's soft edge this frame, as the share of its `height` the fade covers.

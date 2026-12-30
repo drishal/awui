@@ -4,8 +4,8 @@
 //!
 //! The web (sampled from the built UI with the Web Animations API, `.todo` evidence
 //! `20261216-fold-motion`): opening, the body's height runs `--spring` over 0.38 s (1.055 of it at
-//! 45 %), the chevron turns on the same clock, and the contents neither fade nor ride (a fresh mount
-//! starts at its open style). Shutting, the height runs Collapse.tsx's keyframes (to nothing at 72 %,
+//! 45 %), the chevron turns on the same clock, and the contents drop 24 px into place from under the
+//! head on it at full strength (a thought's line comes from its preview instead). Shutting, the height runs Collapse.tsx's keyframes (to nothing at 72 %,
 //! `min(8, 5 %)` back up at 88 %, nothing) under `ease-out` over 0.26 s, the contents ride 10 px up on
 //! `--ease-spring` over 0.22 s at full strength, and the chevron turns back on `--spring` over 0.38 s.
 
@@ -40,6 +40,11 @@ pub(crate) fn web_chevron(t: f64, opening: bool) -> f32 {
 /// The web contents' ride while shutting (px, negative is up): `--ease-spring` over 220 ms.
 pub(crate) fn web_ride(t: f64) -> f32 {
     -10.0 * rune::Easing::cubic(0.34, 1.4, 0.64, 1.0).eval(((t / 0.22) as f32).clamp(0.0, 1.0))
+}
+
+/// The web contents' drop while opening (px, negative is up): `--spring` over `--dur-open`.
+pub(crate) fn web_drop(t: f64) -> f32 {
+    -24.0 * (1.0 - web_open(t, 1.0))
 }
 
 pub(crate) fn turn() -> Turn {
@@ -272,10 +277,10 @@ fn every_pressed_fold_opens_on_the_web_spring() {
         assert_follows(&format!("{key} open: body"), &open, |t| web_open(t, h), |f| f.body);
         assert_follows(&format!("{key} open: row below"), &open, |t| web_open(t, h), |f| f.below);
         assert_follows(&format!("{key} open: chevron"), &open, |t| web_chevron(t, true), |f| f.chev);
-        // A fresh mount starts at its open style: full strength, and (but for a thought's line) no ride.
+        // Full strength throughout; the contents drop from under the head (a thought's come from its preview).
         assert!(open.iter().all(|f| f.opacity.is_none_or(|o| (o - 1.0).abs() < 1e-3)), "{key}'s contents never fade in: {open:?}");
         if key != "thought-th1" {
-            assert!(open.iter().all(|f| f.ride.is_none_or(|y| y.abs() < 0.01)), "{key}'s contents never ride in: {open:?}");
+            assert_follows(&format!("{key} open: contents"), &open, web_drop, |f| f.ride.unwrap_or(0.0));
         }
         press_and_sample(&mut rt, key, below, 0.0, 60);
     }
