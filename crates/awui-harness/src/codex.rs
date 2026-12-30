@@ -162,6 +162,21 @@ struct State {
     drafts: HashMap<String, (String, String, bool)>,
     /// The commands still running, by item id; one the turn left behind goes on as a background job.
     commands: std::collections::BTreeMap<String, OpenCommand>,
+    /// The agents Codex spawned, by their own thread.
+    agents: std::collections::BTreeMap<String, AgentThread>,
+}
+
+/// `turn` while the agent works, `call` once its spawn is on the page.
+#[derive(Default)]
+struct AgentThread { call: String, name: String, turn: String, status: &'static str, activity: Vec<String>, output: String }
+impl AgentThread {
+    /// The agent as the row its spawn's card folds; its thread's rollout is the transcript.
+    fn details(&self, id: &str) -> Value {
+        let mut row = json!({ "id": id, "agent": self.name, "status": self.status });
+        if !self.output.is_empty() { row["output"] = json!(self.output); }
+        if !self.activity.is_empty() { row["recentTools"] = json!(self.activity); }
+        json!({ "background": true, (if self.status == "running" { "progress" } else { "results" }): [row] })
+    }
 }
 
 struct OpenCommand { command: String, output: String, left: bool }
@@ -184,6 +199,9 @@ fn catalog_window(home: &Path, model: &str) -> Option<f64> {
 }
 
 impl State {
+    fn agent(&mut self, thread: &str) -> &mut AgentThread {
+        self.agents.entry(thread.to_string()).or_insert_with(|| AgentThread { name: "agent".into(), status: "running", ..Default::default() })
+    }
     fn queue_event(&self) -> HarnessEvent {
         HarnessEvent::Queue {
             steering: self.steering.iter().map(|entry| entry.text.clone()).collect(),
@@ -337,14 +355,22 @@ impl LiveChat for CodexChat {
         if let Some(effort) = effort { fields["effort"] = json!(effort); }
         self.call("turn/start", fields, true);
     }
+    /// A spawned agent's conversation: its thread keeps a rollout of its own.
+    fn subagent_transcript(&self, _parent: &str, child: &str) -> Option<Vec<Value>> {
+        let file = crate::codex_transcript::find_rollout_file(&self.home.join("sessions"), child)?;
+        crate::codex_transcript::cached_rollout_items(&file, &self.cwd).map(|items| (*items).clone())
+    }
     fn stop(&self) {
-        let (id, turn, running) = self.state.lock().map(|state| (state.thread.clone(), state.turn.clone(), state.running)).unwrap_or_default();
+        let (id, turn, running, kept) = self.state.lock().map(|state| {
+            let kept: std::collections::BTreeSet<String> = state.commands.iter().filter(|(_, open)| open.left).map(|(id, _)| id.clone()).collect();
+            (state.thread.clone(), state.turn.clone(), state.running, kept)
+        }).unwrap_or_default();
         if let Ok(mut state) = self.state.lock() {
             state.queue.clear();
             state.steering.clear();
             let _ = self.events.send(state.queue_event());
         }
-        let client = Arc::clone(&self.client); let events = self.events.clone();
+        let client = Arc::clone(&self.client); let events = self.events.clone(); let state = Arc::clone(&self.state);
         tokio::spawn(async move {
             if id.is_empty() { return; }
             if let Ok(list) = client.call("thread/queue/list", json!({ "threadId": id })).await {
@@ -352,7 +378,10 @@ impl LiveChat for CodexChat {
                     let _ = client.call("thread/queue/delete", json!({ "threadId": id, "queuedSubmissionId": old })).await;
                 }
             }
-            if let Some(turn) = turn { let _ = client.call("turn/interrupt", json!({ "threadId": id, "turnId": turn })).await; }
+            // The turn first, so it does not start another agent; Codex leaves the ones it has working.
+            if let Some(turn) = turn { interrupt(&client, &id, &turn, &kept).await; }
+            let working: Vec<(String, String)> = state.lock().map(|state| state.agents.iter().filter(|(_, agent)| !agent.turn.is_empty()).map(|(id, agent)| (id.clone(), agent.turn.clone())).collect()).unwrap_or_default();
+            for (thread, turn) in working { interrupt(&client, &thread, &turn, &kept).await; }
             if !running { let _ = events.send(HarnessEvent::Settled); }
         });
     }
@@ -621,12 +650,47 @@ fn mcp_name(item: &Value) -> String {
     format!("{}.{}", { let server = string_field(item.get("server")); if server.is_empty() { "mcp".to_string() } else { server } }, { let tool = string_field(item.get("tool")); if tool.is_empty() { "tool".to_string() } else { tool } })
 }
 
+fn fold_agent(method: &str, params: &Value, thread: &str, state: &mut State) -> Option<HarnessEvent> {
+    let agent = state.agent(thread);
+    let item = &params["item"];
+    match (method, item["type"].as_str()) {
+        ("turn/started", _) => (agent.turn, agent.status) = (string_field(params["turn"].get("id")), "running"),
+        ("turn/completed", _) => {
+            agent.turn.clear();
+            agent.activity.clear();
+            agent.status = match params["turn"]["status"].as_str() { Some("completed") => "done", Some("interrupted") => "stopped", _ => "failed" };
+        }
+        ("item/started", Some("commandExecution")) => {
+            agent.activity.push(crate::codex_transcript::shell_command(&string_field(item.get("command"))));
+            if agent.activity.len() > 4 { agent.activity.remove(0); }
+        }
+        ("item/completed", Some("agentMessage")) => agent.output = string_field(item.get("text")),
+        _ => return None,
+    }
+    (!agent.call.is_empty()).then(|| HarnessEvent::ToolUpdate { tool_call_id: agent.call.clone(), output: String::new(), details: Some(agent.details(thread)) })
+}
+
+/// Codex's interrupt leaves the turn's commands going, while their rows say they were cut off: end those too, not what
+/// an earlier turn left (`kept`).
+async fn interrupt(client: &Transport, thread: &str, turn: &str, kept: &std::collections::BTreeSet<String>) {
+    let _ = client.call("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await;
+    let terminals = client.call("thread/backgroundTerminals/list", json!({ "threadId": thread })).await.unwrap_or_default();
+    for terminal in terminals["data"].as_array().into_iter().flatten().filter(|terminal| !kept.contains(terminal["itemId"].as_str().unwrap_or_default())) {
+        let _ = client.call("thread/backgroundTerminals/terminate", json!({ "threadId": thread, "processId": terminal["processId"] })).await;
+    }
+}
+
 /// Event fold: accumulated draft state is protected only around synchronous extraction. No lock
 /// is held across an RPC `.await`; queue refresh is scheduled after that state guard is released.
 fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, events: &UnboundedSender<HarnessEvent>) -> bool {
     let mut folded = Vec::new();
     if let Ok(mut state) = state.lock() {
         let state = &mut *state;
+        // An agent Codex spawned speaks on this connection too, under its own thread: never this chat's turn, text or usage.
+        if let Some(from) = params.get("threadId").and_then(Value::as_str).filter(|from| !from.is_empty() && !state.thread.is_empty() && *from != state.thread) {
+            if let Some(event) = fold_agent(method, params, from, state) { let _ = events.send(event); }
+            return false;
+        }
         match method {
             "turn/started" => {
                 let incoming = params.get("turn").and_then(|turn| turn.get("id")).and_then(Value::as_str).map(str::to_string).or_else(|| state.turn.clone());
@@ -647,9 +711,9 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                     state.running = false;
                     state.turn = None;
                     state.drafts.clear();
-                    // A stop ends its commands too; only a finished turn leaves them running, and Codex keeps those
-                    // going: each call returns what it printed so far and holds the job.
-                    if turn.get("status").and_then(Value::as_str) == Some("interrupted") { state.commands.clear(); }
+                    // A stop ends its own commands too (`stop`); only a finished turn leaves them running, and those
+                    // outlast a later stop: each call returns what it printed so far and holds the job.
+                    if turn.get("status").and_then(Value::as_str) == Some("interrupted") { state.commands.retain(|_, open| open.left); }
                     for (id, open) in state.commands.iter_mut().filter(|(_, open)| !open.left) {
                         open.left = true;
                         let job = crate::jobs::ended_job(id, "running", &open.command, "", None, "").to_json();
@@ -671,6 +735,18 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                 let item = params.get("item").unwrap_or(&Value::Null);
                 let id = string_field(item.get("id"));
                 match item.get("type").and_then(Value::as_str) {
+                    // The spawn returns at once and the agent works on beside the turn. Its later activities are about
+                    // one already shown.
+                    Some("subAgentActivity") if !id.is_empty() && item["kind"] == "started" => {
+                        let thread = string_field(item.get("agentThreadId"));
+                        if thread.is_empty() || !state.agent(&thread).call.is_empty() { return false; }
+                        let path = string_field(item.get("agentPath"));
+                        let agent = state.agent(&thread);
+                        agent.call = id.clone();
+                        if let Some(name) = path.rsplit('/').next().filter(|name| !name.is_empty()) { agent.name = name.to_string(); }
+                        folded.push(HarnessEvent::ToolStart { tool_call_id: id.clone(), name: "spawn_agent".to_string(), args: json!({ "agent": agent.name }) });
+                        folded.push(HarnessEvent::ToolEnd { tool_call_id: id, output: String::new(), is_error: false, details: Some(agent.details(&thread)) });
+                    }
                     Some("userMessage") => {
                         let content = item.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
                         let text = content.iter().filter_map(|row| row.get("text").and_then(Value::as_str)).filter(|row| !row.is_empty()).collect::<Vec<_>>().join("\n");
@@ -1526,6 +1602,43 @@ mod tests {
         let chat = crate::chats::Chats::new().create(&adapter, workspace);
         // Codex tells its agent nothing: the command ends and no turn follows.
         crate::testing::run_background_job(&chat, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_ends_the_turns_own_commands_and_leaves_an_earlier_turns_job() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let workspace = awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: fixture.project().to_string_lossy().into_owned(), name: "proj".into(), direnv: None };
+        let chat = crate::chats::Chats::new().create(&adapter, workspace);
+        let tools = || chat.items().into_iter().filter(|item| item["kind"] == "tool").collect::<Vec<_>>();
+        chat.send("lingering server");
+        crate::testing::until("the first turn", || chat.status() == crate::chats::Status::Idle && tools().first().is_some_and(|tool| tool["jobs"][0]["status"] == "running")).await;
+        chat.send("lingering, hold");
+        crate::testing::until("the second command", || tools().len() == 2).await;
+        chat.abort_and_wait().await;
+        crate::testing::until("the terminal's end", || fixture.record("terminated") == [json!("4201")]).await;
+        let rows = tools();
+        assert_eq!((&rows[0]["jobs"][0]["status"], &rows[1]["status"], &rows[1]["jobs"]), (&json!("running"), &json!("done"), &Value::Null), "{rows:#?}");
+        chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agent_it_spawned_keeps_to_its_own_row_and_a_stop_ends_it() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let workspace = awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: fixture.project().to_string_lossy().into_owned(), name: "proj".into(), direnv: None };
+        let chat = crate::chats::Chats::new().create(&adapter, workspace);
+        let of = |kind: &str| chat.items().into_iter().filter(|item| item["kind"] == kind).collect::<Vec<_>>();
+        let run = |n: usize| of("tool").get(n).map(|tool| tool["subagents"]["runs"][0].clone()).unwrap_or_default();
+        chat.send("spawn an agent");
+        crate::testing::until("the parent's answer", || chat.status() == crate::chats::Status::Idle && !of("assistant").is_empty()).await;
+        assert_eq!((&run(0)["agent"], &run(0)["status"], &run(0)["output"]), (&json!("probe"), &json!("done"), &json!("AGENT ANSWER")));
+        // The agent's own end did not end the chat's turn, nor its words become the chat's.
+        assert_eq!(of("assistant").iter().map(|item| item["text"].clone()).collect::<Vec<_>>(), [json!("PARENT ANSWER")]);
+        chat.send("spawn an agent, hold");
+        crate::testing::until("the agent's command", || run(1)["activity"][0] == "npm run agent").await;
+        chat.abort_and_wait().await;
+        crate::testing::until("the agent's end", || run(1)["status"] == "stopped").await;
+        assert_eq!(of("tool").len(), 2);
+        chat.dispose("test");
     }
 
     #[test]

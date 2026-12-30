@@ -29,6 +29,7 @@ import {
   type PermissionModeInfo,
   type QueueState,
   type SlashCommand,
+  type SubagentRun,
   type TodoItem,
 } from "../../shared/protocol.js";
 import { embeddedVersion } from "../embedded.js";
@@ -398,6 +399,8 @@ class CodexLiveChat implements LiveChat {
   private outputs = new Map<string, string>();
   /** The commands still running, by item id; one the turn left behind goes on as a background job. */
   private commands = new Map<string, { command: string; left: boolean }>();
+  /** The agents Codex spawned, by their own thread: `turn` while one works, `callId` once its spawn is on the page. */
+  private agents = new Map<string, AgentThread>();
   /** Requests the app-server withdrew (its own answer, or a cancelled turn). */
   private withdrawn = new Set<string>();
   private configNotices = new Set<string>();
@@ -535,6 +538,12 @@ class CodexLiveChat implements LiveChat {
       this.onServerRequest({ id: frame.id, method, params });
       return;
     }
+    // An agent Codex spawned speaks on this connection too, under its own thread: never this chat's turn, text or usage.
+    const from = str(params.threadId);
+    if (from && this.threadId && from !== this.threadId && method !== "serverRequest/resolved") {
+      this.onAgentFrame(from, method, params);
+      return;
+    }
     switch (method) {
       case "turn/started": {
         const turn = isObj(params.turn) ? params.turn : {};
@@ -557,8 +566,8 @@ class CodexLiveChat implements LiveChat {
         this.turnId = null;
         this.running = false;
         this.drafts.clear();
-        // A stop ends its commands too; only a finished turn leaves them running.
-        if (status === "interrupted") this.commands.clear();
+        // A stop ends its own commands too (`abort`); only a finished turn leaves them running, and those outlast a later stop.
+        if (status === "interrupted") for (const [id, open] of this.commands) if (!open.left) this.commands.delete(id);
         this.leaveCommands();
         const pending = turnId ? this.steering.filter((entry) => entry.turnId !== turnId) : [];
         if (pending.length !== this.steering.length) {
@@ -660,9 +669,38 @@ class CodexLiveChat implements LiveChat {
     }
   }
 
+  private agent(threadId: string): AgentThread {
+    const known = this.agents.get(threadId);
+    if (known) return known;
+    const agent: AgentThread = { callId: "", name: "agent", turn: "", status: "running", activity: [], output: "" };
+    this.agents.set(threadId, agent);
+    return agent;
+  }
+
+  private onAgentFrame(threadId: string, method: string, params: Obj): void {
+    const agent = this.agent(threadId);
+    const turn = isObj(params.turn) ? params.turn : {};
+    const item = isObj(params.item) ? params.item : {};
+    if (method === "turn/started") Object.assign(agent, { turn: str(turn.id), status: "running" });
+    else if (method === "turn/completed") Object.assign(agent, { turn: "", activity: [], status: turn.status === "completed" ? "done" : turn.status === "interrupted" ? "stopped" : "failed" });
+    else if (method === "item/started" && item.type === "commandExecution") agent.activity = [...agent.activity, shellCommand(str(item.command))].slice(-4);
+    else if (method === "item/completed" && item.type === "agentMessage") agent.output = str(item.text);
+    else return;
+    if (agent.callId) this.emit({ type: "tool_update", toolCallId: agent.callId, output: "", keepOutput: true, details: agentDetails(threadId, agent) });
+  }
+
   private onItemStarted(item: Obj, turnId: string): void {
     const id = str(item.id);
     switch (item.type) {
+      case "subAgentActivity": {
+        // The spawn returns at once and the agent works on beside the turn. Its later activities are about one already shown.
+        const threadId = str(item.agentThreadId);
+        if (!id || !threadId || item.kind !== "started" || this.agent(threadId).callId) return;
+        const agent = Object.assign(this.agent(threadId), { callId: id, name: str(item.agentPath).split("/").pop() || "agent" });
+        this.emit({ type: "tool_start", toolCallId: id, name: "spawn_agent", args: { agent: agent.name } });
+        this.emit({ type: "tool_end", toolCallId: id, output: "", isError: false, details: agentDetails(threadId, agent) });
+        return;
+      }
       case "userMessage": {
         const content = Array.isArray(item.content) ? item.content : [];
         const text = content.map((c) => (isObj(c) && typeof c.text === "string" ? c.text : "")).filter(Boolean).join("\n");
@@ -1166,6 +1204,15 @@ class CodexLiveChat implements LiveChat {
     await this.refreshQueue();
   }
 
+  /** Codex's interrupt leaves the turn's commands going, while their rows say they were cut off: end those too, not what an earlier turn left. */
+  private async interrupt(rpc: CodexRpc, threadId: string, turnId: string, kept: Set<string>): Promise<void> {
+    await rpc.request("turn/interrupt", { threadId, turnId }).catch(() => undefined);
+    const terminals = await rpc.request<Obj>("thread/backgroundTerminals/list", { threadId }).catch(() => null);
+    for (const terminal of terminals && Array.isArray(terminals.data) ? terminals.data.filter(isObj) : []) {
+      if (!kept.has(str(terminal.itemId))) await rpc.request("thread/backgroundTerminals/terminate", { threadId, processId: str(terminal.processId) }).catch(() => undefined);
+    }
+  }
+
   async abort(): Promise<void> {
     const rpc = this.live;
     this.dialogs.cancelAll();
@@ -1176,7 +1223,10 @@ class CodexLiveChat implements LiveChat {
     this.steering = [];
     this.emitQueue();
     const turnId = this.turnId;
-    if (turnId) await rpc.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => undefined);
+    const kept = new Set([...this.commands].filter(([, open]) => open.left).map(([id]) => id));
+    // The turn first, so it does not start another agent; Codex leaves the ones it has working.
+    if (turnId) await this.interrupt(rpc, this.threadId, turnId, kept);
+    await Promise.all([...this.agents].map(([threadId, agent]) => (agent.turn ? this.interrupt(rpc, threadId, agent.turn, kept) : undefined)));
     if (!this.running) this.emit({ type: "settled" });
   }
 
@@ -1277,6 +1327,21 @@ class CodexLiveChat implements LiveChat {
 }
 
 /** The shell line a command item really ran (`/bin/bash -lc 'ls'` → `ls`). */
+interface AgentThread {
+  callId: string;
+  name: string;
+  turn: string;
+  status: "running" | "done" | "stopped" | "failed";
+  activity: string[];
+  output: string;
+}
+
+/** One agent as the row its spawn's card folds; its thread's rollout is the transcript. */
+function agentDetails(id: string, agent: AgentThread): Obj {
+  const row = { id, agent: agent.name, status: agent.status, ...(agent.output ? { output: agent.output } : {}), ...(agent.activity.length > 0 ? { recentTools: agent.activity } : {}) };
+  return { background: true, [agent.status === "running" ? "progress" : "results"]: [row] };
+}
+
 function shellCommand(command: string): string {
   const wrapped = /^\S*bash\S*\s+-l?c\s+([\s\S]+)$/.exec(command.trim());
   if (!wrapped?.[1]) return command.trim();
@@ -1479,6 +1544,11 @@ export class CodexAdapter implements HarnessAdapter {
 
   async resumeCommand(req: { cwd: string; nativeId: string }): Promise<string[] | null> {
     return (await this.sessionFile(req.nativeId)) ? ["codex", "resume", req.nativeId] : null;
+  }
+
+  /** A spawned agent's conversation: its thread keeps a rollout of its own. */
+  async subagentTranscript(chat: { nativeId: string; cwd: string }, run: SubagentRun): Promise<ChatItem[] | null> {
+    return (await this.readTranscript({ cwd: chat.cwd, nativeId: run.id }))?.items ?? null;
   }
 
   async readTranscript(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null> {

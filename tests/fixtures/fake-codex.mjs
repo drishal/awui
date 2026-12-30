@@ -296,7 +296,25 @@ async function streamThinking(thread, turn) {
   emit({ method: "item/completed", params: { item, threadId: thread.id, turnId: turn.id, completedAtMs: Date.now() } });
 }
 
-async function shellCall(thread, turn, command, { approval = false, background = false } = {}) {
+const terminals = [];
+/** A spawned agent, as Codex 0.180 tells it: a line on the parent's turn, then the agent's own turn under its own thread. */
+let agent = null;
+function spawnAgent(thread, turn) {
+  agent = { threadId: randomUUID(), turnId: randomUUID() };
+  const item = { type: "subAgentActivity", model: thread.model, reasoningEffort: "medium", id: `call_${randomUUID()}`, kind: "started", agentThreadId: agent.threadId, agentPath: "/root/probe", startedAtMs: Date.now(), completedAtMs: null };
+  emit({ method: "item/started", params: { item, threadId: thread.id, turnId: turn.id, startedAtMs: Date.now() } });
+  emit({ method: "item/completed", params: { item: { ...item, completedAtMs: Date.now() }, threadId: thread.id, turnId: turn.id, completedAtMs: Date.now() } });
+  notify("turn/started", { threadId: agent.threadId, turn: { id: agent.turnId, rootTurnId: turn.id, items: [], itemsView: "notLoaded", status: "inProgress", error: null } });
+  const command = { type: "commandExecution", id: `exec-${randomUUID()}`, command: "/bin/bash -lc 'npm run agent'", cwd: thread.cwd, status: "inProgress" };
+  emit({ method: "item/started", params: { item: command, threadId: agent.threadId, turnId: agent.turnId, startedAtMs: Date.now() } });
+}
+function endAgent(status) {
+  const { threadId, turnId } = agent;
+  agent = null;
+  if (status === "completed") emit({ method: "item/completed", params: { item: { type: "agentMessage", id: `msg_${randomUUID()}`, text: "AGENT ANSWER", phase: "final_answer" }, threadId, turnId, completedAtMs: Date.now() } });
+  notify("turn/completed", { threadId, turn: { id: turnId, items: [], itemsView: "notLoaded", status, error: null } });
+}
+async function shellCall(thread, turn, command, { approval = false, background = false, lingering = false } = {}) {
   const id = `exec-${randomUUID()}`;
   const item = {
     type: "commandExecution",
@@ -336,6 +354,11 @@ async function shellCall(thread, turn, command, { approval = false, background =
     record("decisions", { itemId: id, decision });
     accepted = decision === "accept" || decision === "acceptForSession";
     notify("thread/status/changed", { threadId: thread.id, status: { type: "active", activeFlags: [] } });
+  }
+  if (lingering) {
+    // As Codex 0.180 does: an interrupt ends the turn and not this, which goes on until its terminal is terminated.
+    terminals.push({ itemId: id, processId: String(4200 + terminals.length), command, cwd: thread.cwd, osPid: null, cpuPercent: null, rssKb: null });
+    return;
   }
   if (background) {
     // As Codex 0.180 does: the call stays open past the turn, and only its own item says it ended.
@@ -482,6 +505,16 @@ async function runTurn(thread, input, { queued = false, turn: started = null } =
     } else if (text.includes("exec")) {
       await execScript(thread, turn);
       await streamMessage(thread, turn, "Checked the branch.");
+    } else if (text.includes("spawn an agent")) {
+      spawnAgent(thread, turn);
+      if (text.includes("hold")) while (!state.cancelled) await sleep(10);
+      else endAgent("completed");
+      await sleep(50);
+      await streamMessage(thread, turn, "PARENT ANSWER");
+    } else if (text.includes("lingering")) {
+      await shellCall(thread, turn, "npm run dev", { lingering: true });
+      while (text.includes("hold") && !state.cancelled) await sleep(10);
+      await streamMessage(thread, turn, "STARTED");
     } else if (text.includes("background")) {
       await shellCall(thread, turn, "sleep 1; echo finished", { background: true });
       await streamMessage(thread, turn, "STARTED");
@@ -684,11 +717,22 @@ const HANDLERS = {
     return { turnId: active.id };
   },
   "turn/interrupt": (params) => {
+    if (agent && params.threadId === agent.threadId) {
+      endAgent("interrupted");
+      return {};
+    }
     const thread = state.thread ?? loadThread(params.threadId);
     const turn = thread?.turns.find((t) => t.id === params.turnId);
     state.cancelled = true;
     if (turn && turn.status === "inProgress") finishTurn(thread, turn, "interrupted");
     return {};
+  },
+  "thread/backgroundTerminals/list": () => ({ data: terminals, nextCursor: null }),
+  "thread/backgroundTerminals/terminate": (params) => {
+    const at = terminals.findIndex((t) => t.processId === params.processId);
+    if (at >= 0) terminals.splice(at, 1);
+    record("terminated", params.processId);
+    return { terminated: at >= 0 };
   },
   "thread/queue/add": (params) => {
     const submission = { id: randomUUID(), input: params.input ?? [], clientUserMessageId: params.clientUserMessageId ?? null };

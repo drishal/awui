@@ -614,6 +614,34 @@ describe("the codex adapter (scripted app-server)", () => {
     await until(() => chat.status === "idle" && jobNotice(chat.snapshot().items) !== undefined);
     expectEndedJob(chat.snapshot().items, false);
   });
+
+  it("a stop ends the turn's own commands, and leaves the job an earlier turn started", async () => {
+    const { chat } = await openChat();
+    await chat.send("lingering server", "normal");
+    await until(() => chat.status === "idle");
+    await chat.send("lingering, hold", "normal");
+    const tools = () => chat.snapshot().items.filter((i) => i.kind === "tool");
+    await until(() => tools().length === 2);
+    await chat.abort();
+    await until(() => chat.status === "idle" && recorded("terminated").length > 0);
+    expect(recorded("terminated")).toEqual(["4201"]);
+    expect(tools().map((t) => [t.status, t.jobs?.[0]?.status])).toEqual([["done", "running"], ["done", undefined]]);
+  });
+
+  it("an agent it spawned keeps to its own row, and a stop ends it", async () => {
+    const { chat } = await openChat();
+    const tools = () => chat.snapshot().items.filter((i) => i.kind === "tool");
+    await chat.send("spawn an agent", "normal");
+    await until(() => chat.status === "idle");
+    expect(tools().map((t) => [t.name, t.subagents?.runs.map((r) => [r.agent, r.status, r.output])])).toEqual([["spawn_agent", [["probe", "done", "AGENT ANSWER"]]]]);
+    // The agent's own end did not end the chat's turn, nor its words become the chat's.
+    expect(chat.snapshot().items.flatMap((i) => (i.kind === "assistant" ? [i.text] : []))).toEqual(["PARENT ANSWER"]);
+    await chat.send("spawn an agent, hold", "normal");
+    await until(() => tools()[1]?.subagents?.runs[0]?.activity?.[0] === "npm run agent");
+    await chat.abort();
+    await until(() => chat.status === "idle" && tools()[1]?.subagents?.runs[0]?.status === "stopped");
+    expect(tools()).toHaveLength(2);
+  });
 });
 
 describe("the metadata child", () => {
