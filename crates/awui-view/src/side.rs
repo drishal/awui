@@ -133,7 +133,7 @@ mod tests {
     /// The same cases as `tests/unit/side-quote.test.ts`.
     #[test]
     fn a_side_quote_is_the_side_chats_own_finished_answer() {
-        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/view/side-quote.json"))).unwrap();
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/side-quote.json"))).unwrap();
         for case in cases {
             let side: SideChatSummary = serde_json::from_value(case["side"].clone()).unwrap();
             let items = serde_json::from_value(case["items"].clone()).unwrap();
