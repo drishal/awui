@@ -454,17 +454,15 @@ export function App() {
   // discard an unsent image/file attachment. Quotes still target main.
   // Two chats side by side need the room: below this the pane is not offered (and one open closes).
   const [wide, setWide] = useState(() => window.matchMedia(SPLIT_QUERY).matches);
-  const contextRow = useRef<HTMLDivElement | null>(null);
+  const splitRow = useRef<HTMLDivElement>(null);
   const [contextFits, setContextFits] = useState(false);
   const [contextFitsAt, setContextFitsAt] = useState(0);
   useLayoutEffect(() => {
-    const row = contextRow.current;
-    const main = row?.parentElement;
-    if (!row || !main) return;
+    const split = splitRow.current;
+    if (!split) return;
     const measure = () => {
-      // The parent is free of the right-hand reservation. Measuring the row itself after opening
-      // Context would make the fit gate consume the chat's minimum a second time.
-      const width = main.clientWidth;
+      // The page's whole room, its own panes included: neither they nor an open Context count against the fit.
+      const width = pageRoom(split);
       setContextFitsAt(width);
       const fits = window.innerWidth >= 820 && width >= CONTEXT_ROW_MIN;
       setContextFits(fits);
@@ -472,7 +470,7 @@ export function App() {
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(main);
+    for (const el of [split, ...split.children]) observer.observe(el);
     const query = window.matchMedia("(min-width: 820px)");
     query.addEventListener("change", measure);
     return () => { observer.disconnect(); query.removeEventListener("change", measure); };
@@ -544,12 +542,12 @@ export function App() {
   const [mainWorkBounds, setMainWorkBounds] = useState({ width: 0, workOverflow: false });
   useLayoutEffect(() => {
     const measure = () => {
-      const el = document.querySelector<HTMLElement>(".context-work");
-      if (!el) return;
+      const split = splitRow.current;
+      if (!split) return;
       const contextReservation = contextVisible ? (document.querySelector<HTMLElement>(".context-panel-host.is-desktop-host")?.offsetWidth ?? 220 + DOCK_GAP * 2) : 0;
-      const width = contextVisible ? contextFitsAt - contextReservation : el.clientWidth;
+      const width = contextVisible ? contextFitsAt - contextReservation : pageRoom(split);
       const openKinds = [toolPanel ? "work" : null, readingDocument ? "document" : null].filter((kind) => kind !== null);
-      const usedMinimum = openKinds.reduce((sum, kind) => sum + PANE_MIN[kind === "work" ? toolPanel ?? "terminal" : "document"] + 24, MAIN_MIN);
+      const usedMinimum = openKinds.reduce((sum, kind) => sum + PANE_MIN[kind === "work" ? toolPanel ?? "terminal" : "document"], MAIN_MIN);
       const overflows = openKinds.length > 1 && width < usedMinimum;
       const next = { width, workOverflow: overflows };
       setMainWorkBounds((current) => current.width === next.width && current.workOverflow === next.workOverflow ? current : next);
@@ -557,18 +555,16 @@ export function App() {
     measure();
     // A ResizeObserver keeps this read with the row, not a stale commit's Context reservation.
     const observer = new ResizeObserver(measure);
-    const row = document.querySelector<HTMLElement>(".context-work");
-    if (row) observer.observe(row);
+    const split = splitRow.current;
+    for (const el of split ? [split, ...split.children] : []) observer.observe(el);
     return () => observer.disconnect();
   }, [toolPanel, readingDocument, contextVisible, contextFitsAt, mainWorkBounds.width]);
   const openKinds = [toolPanel ? "work" : null, readingDocument ? "document" : null].filter((kind): kind is "work" | "document" => kind !== null);
   // Activity is recorded when a slot first opens, not on every render. Sort a clone: the DOM order stays existing.
   const workLayout = layoutPanes({ viewportWidth: window.innerWidth, availableWidth: mainWorkBounds.width, mainMinimum: MAIN_MIN, panes: openKinds.map((kind) => { const pane = kind === "work" ? toolPanel ?? "terminal" : kind; return { kind: pane, width: PANE_MIN[pane], minimum: PANE_MIN[pane], activeAt: workActivation.current.get(kind) }; }) });
   const crowdedKinds = new Set(workLayout.hidden);
-  const mainHiddenByWork = !contextVisible && mainWorkBounds.workOverflow && workLayout.hidden.length > 0;
   // The chat beside splits the window with the whole page on the left (T3 Code's split), so its room is decided apart
   // from the panes inside that page. When the two halves cannot both keep their minimum, the one opened last stays.
-  const splitRow = useRef<HTMLDivElement>(null);
   const [splitWidth, setSplitWidth] = useState(0);
   useLayoutEffect(() => {
     const row = splitRow.current;
@@ -579,7 +575,7 @@ export function App() {
     observer.observe(row);
     return () => observer.disconnect();
   }, [boot !== null]);
-  const pageMinimum = openKinds.reduce((sum, kind) => sum + PANE_MIN[kind === "work" ? toolPanel ?? "terminal" : kind] + DOCK_GAP * 2, MAIN_MIN);
+  const pageMinimum = openKinds.reduce((sum, kind) => sum + PANE_MIN[kind === "work" ? toolPanel ?? "terminal" : kind], MAIN_MIN);
   const splitCrowded = side !== null && wide && openKinds.length > 0 && splitWidth > 0 && splitWidth < pageMinimum + PANE_MIN.side;
   const sideNewest = openKinds.every((kind) => (workActivation.current.get(kind) ?? 0) < (workActivation.current.get("side") ?? 0));
   const sideParked = splitCrowded && !sideNewest;
@@ -3354,8 +3350,8 @@ export function App() {
       ) : null}
 
       {/* A phone's sidebar is a modal: with the drawer open, the chat behind it is inert (no focus, no clicks). */}
-      <div ref={splitRow} className={`main-split${sideShown ? " has-side" : ""}${strip.value ? " has-strip" : ""}`} style={panes.style}>
-      <main className={`main${viewSwap ? " is-swapping" : ""}`} inert={drawerOpen || undefined} style={sideShown && !workParked && openKinds.length > 0 ? { minWidth: pageMinimum } : undefined}>
+      <div ref={splitRow} className={`main-split${sideShown ? " has-side" : ""}${strip.value ? " has-strip" : ""}${contextVisible || workParked ? " is-work-parked" : ""}${workPane.value && !contextVisible ? ` has-work-panel is-${visibleToolPanel ?? workPane.value.kind}` : ""}${documentPane.value && workspace && !contextVisible ? " has-document-panel" : ""}`} data-work-overflow={mainWorkBounds.workOverflow ? true : undefined} style={panes.style}>
+      <main className={`main${viewSwap ? " is-swapping" : ""}`} inert={drawerOpen || undefined}>
         {strip.render ? (
           <TabStrip
             motion={strip.motion}
@@ -3501,7 +3497,7 @@ export function App() {
                 document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument && workVisible ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null && workVisible} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => { activateWork("document"); setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null }); }}><IconFile size={16} /></button> : undefined,
                 terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" && workVisible ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal" && workVisible} title="Open a project terminal" onClick={() => { if (toolPanel === "terminal" && workVisible) openTool(null); else openTool("terminal"); }}><IconTerminal size={16} /></button> : undefined,
                 github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" && workVisible ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github" && workVisible} title="Push or create a pull request" onClick={() => { if (toolPanel === "github" && workVisible) openTool(null); else openTool("github"); }}><IconBranch size={16} /></button> : undefined,
-                context: !room.roomId && chat ? <ContextButton chat={chat} live={liveIsland} wide={contextSurface.presentation !== "sheet"} closed={!contextVisible} fallbackUsage={(chat.pending.length > 0 || toolPanel !== null || readingDocument !== null || viewer !== null || mainHiddenByWork) && chat.context !== null ? <ContextRing onRefresh={refreshModels} context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text: "", images: 0 }} canCompact={chat.capabilities.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} header /> : null} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                context: !room.roomId && chat ? <ContextButton chat={chat} live={liveIsland} wide={contextSurface.presentation !== "sheet"} closed={!contextVisible} fallbackUsage={(chat.pending.length > 0 || toolPanel !== null || readingDocument !== null || viewer !== null) && chat.context !== null ? <ContextRing onRefresh={refreshModels} context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text: "", images: 0 }} canCompact={chat.capabilities.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} header /> : null} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
                 contextOpener.current = event.currentTarget;
                 if (contextVisible) closeContext();
                 else {
@@ -3590,7 +3586,7 @@ export function App() {
                           {workspace ? (
                             <>
                               <li role="none" className="menu-phone-only">
-                                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); activateWork("document"); setReadingDocument({ workspaceId: workspace.id, path: null }); }}>
+                                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); activateWork("document"); if (!readingDocument) setReadingDocument({ workspaceId: workspace.id, path: null }); }}>
                                   Read a project document
                                 </button>
                               </li>
@@ -3727,14 +3723,8 @@ export function App() {
           </div>
         ) : null}
 
-        <div ref={contextRow} className={`context-work${documentPane.value ? " has-document" : ""}${contextVisible ? " has-context" : ""}${workParked ? " is-parked" : ""}`} style={panes.style}>
-        <div
-          className={`chat-split${workPane.value && !contextVisible ? ` has-work-panel is-${visibleToolPanel ?? workPane.value.kind}` : ""}${documentPane.value && workspace && !contextVisible ? " has-document-panel" : ""}`}
-          data-work-overflow={mainWorkBounds.workOverflow ? true : undefined}
-          data-main-min={mainWorkBounds.width}
-          data-overflow-main={mainHiddenByWork && !contextVisible ? "hidden" : undefined}
-        >
-          <div className="chat-body" data-pane="main" inert={mainHiddenByWork && !contextVisible || undefined}>
+        <div className="context-work" data-main-min={mainWorkBounds.width} style={panes.style}>
+          <div className="chat-body" data-pane="main">
             {splash && !splash.leaving ? null : room.roomId ? (
               <GuardedSuspense what="Room" place="inline" fallback={<Loader label="Opening room…" />}>
               <RoomView
@@ -3950,23 +3940,23 @@ export function App() {
             )}
             {splash && (splash.leaving || splashReady) ? <SwitchSplash target={splash.target} leaving={splash.leaving} /> : null}
           </div>
-          {toolPanel && toolWorkspace && chat ? <div className={`work-panel-slot is-${toolPanel}${workPane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("work") ?? 0)} inert={contextVisible || workParked || (window.innerWidth >= 820 && crowdedKinds.has(toolPanel))} aria-hidden={contextVisible || undefined}>
-            <PaneResizer kind={toolPanel} label={toolPanel === "github" ? "Resize the GitHub panel" : "Resize the terminal"} width={panes.widths[toolPanel] ?? null} onCommit={panes.commit} />
-            <div className="work-pane-face"><LazyPanel>{toolPanel === "github"
-              ? <GitHubPanel workspace={toolWorkspace} chat={chat} agentName={boot.harnesses.find((h) => h.id === chat.harnessId)?.displayName ?? chat.harnessId} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => openTool(null)} />
-              : <TerminalPanel workspace={toolWorkspace} onClose={() => openTool(null)} />}</LazyPanel></div>
-          </div> : null}
-          {(() => {
-            // A leaving reader keeps its own project's folder: a chat switch to another project closes it, and the
-            // new chat's folder must not be asked for the old document while it slides out.
-            const doc = documentPane.value;
-            const where = doc ? overview.workspaces.find((w) => w.id === doc.workspaceId) ?? workspace : null;
-            return doc && where ? <GuardedSuspense what="Document" fallback={<Loader label="Opening the document…" overlay />}><div className={`document-pane-slot${documentPane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("document") ?? 0)} inert={contextVisible || workParked || (window.innerWidth >= 820 && crowdedKinds.has("document"))} aria-hidden={contextVisible || undefined}><DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion="" resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /></div></GuardedSuspense> : null;
-          })()}
-        </div>
           {chat && ((contextSheet && !contextFits && !liveIsland) || contextPane.render) && !room.roomId ? <div className={`context-panel-host${contextPane.motion}${contextFits ? " is-desktop-host" : ""}${contextPane.motion === " is-pane-out" ? " is-leaving" : ""}`} ref={contextRef} inert={!contextVisible && !contextSheet || undefined}><LazyPanel contextPanel={contextPane.motion}><ContextPanel chat={chat} motion={contextPane.motion} resizer={contextFits ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null} mode={contextFits ? "inline" : "sheet"} {...contextActions} /></LazyPanel></div> : null}
         </div>
       </main>
+      {/* The page's own panes: splits of the window like the chat beside, level with the page's first row. */}
+      {toolPanel && toolWorkspace && chat ? <div className={`work-panel-slot is-${toolPanel}${workPane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("work") ?? 0)} inert={drawerOpen || contextVisible || workParked || (window.innerWidth >= 820 && crowdedKinds.has(toolPanel))} aria-hidden={contextVisible || undefined}>
+        <PaneResizer kind={toolPanel} label={toolPanel === "github" ? "Resize the GitHub panel" : "Resize the terminal"} width={panes.widths[toolPanel] ?? null} onCommit={panes.commit} />
+        <div className="work-pane-face"><LazyPanel>{toolPanel === "github"
+          ? <GitHubPanel workspace={toolWorkspace} chat={chat} agentName={boot.harnesses.find((h) => h.id === chat.harnessId)?.displayName ?? chat.harnessId} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => openTool(null)} />
+          : <TerminalPanel workspace={toolWorkspace} onClose={() => openTool(null)} />}</LazyPanel></div>
+      </div> : null}
+      {(() => {
+        // A leaving reader keeps its own project's folder: a chat switch to another project closes it, and the
+        // new chat's folder must not be asked for the old document while it slides out.
+        const doc = documentPane.value;
+        const where = doc ? overview.workspaces.find((w) => w.id === doc.workspaceId) ?? workspace : null;
+        return doc && where ? <GuardedSuspense what="Document" fallback={<Loader label="Opening the document…" overlay />}><div className={`document-pane-slot${documentPane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("document") ?? 0)} inert={drawerOpen || contextVisible || workParked || (window.innerWidth >= 820 && crowdedKinds.has("document"))} aria-hidden={contextVisible || undefined}><DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion="" resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /></div></GuardedSuspense> : null;
+      })()}
       {sidePane.value ? (
         <div inert={sideParked || undefined} className={`side-slot-presence${sideParked ? " is-parked" : ""}`}>
         <CrashGuard what="The chat beside">
@@ -4298,6 +4288,9 @@ export function App() {
 const START_HOLD_MS = 3000;
 
 const SPLIT_QUERY = "(min-width: 1180px)";
+
+/** What the chat beside leaves the page and the page's own panes, in the row that holds them all. */
+const pageRoom = (split: HTMLElement) => split.clientWidth - (split.querySelector<HTMLElement>(".side-pane-slot")?.offsetWidth ?? 0);
 
 /**
  * The header's context button. Where the composer's status pills live in the context panel (status-place.ts), it is

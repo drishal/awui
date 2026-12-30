@@ -410,13 +410,14 @@
   background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
-/* Desktop draws the word "Review" and the pencil; a phone swaps them for the file mark and "Diff". */
+/* Desktop draws the word "Review" and the pencil; a phone, and a chat squeezed by the panes beside it, swaps them for
+   the file mark and "Diff" (the header's own width decides, header.css). */
 .review-open .review-icon-file,
 .review-open .review-label-short {
   display: none;
 }
 
-@media (max-width: 640px) {
+@container chathead (width <= 640px) {
   /* No room for the word, but its meaning stays in the accessible name ("Review 3" on every device): the label
      goes where a screen reader still reads it, and "Diff" is what draws. */
   .review-label {

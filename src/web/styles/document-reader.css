@@ -6,16 +6,12 @@
   min-height: 0;
   flex-direction: column;
   position: relative;
-  background: var(--surface);
   color: var(--text);
 }
 .document-head {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 8px 12px;
   border-bottom: 1px solid var(--hairline);
 }
 .document-head > .icon { color: var(--muted-text); flex: none; }
@@ -223,9 +219,6 @@
   .document-content { padding-inline: 20px; }
 }
 @media (max-width: 819px) {
-  .chat-split.has-document-panel > :not(.document-pane-slot) { display: none; }
-  .chat-split > .document-pane-slot { flex: 1 1 auto; min-width: 0; }
-  .document-head { min-height: 44px; }
   .document-content { padding: 20px; }
   .document-outline { display: block; flex-basis: 130px; padding-inline: 7px; }
   .document-search-results button { min-height: 44px; }

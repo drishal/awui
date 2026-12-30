@@ -95,12 +95,12 @@ test("the desktop gate reserves context once without shrinking the conversation 
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
   await expect(page.locator('[data-pane="main"]')).toBeVisible();
-  await expect(page.locator(".chat-split")).toHaveAttribute("data-main-min", "760");
+  await expect(page.locator(".context-work")).toHaveAttribute("data-main-min", "760");
   await page.getByRole("button", { name: "Close terminal", exact: true }).click();
   await expect(page.getByRole("complementary", { name: "Chat context" })).toBeVisible();
   // Its 256px face plus 24px of gutter is 280: 760 - 280 = 480, reserved exactly once.
   await expect(page.locator('[data-pane="main"]')).toHaveJSProperty("clientWidth", 480);
-  await expect(page.locator(".chat-split")).toHaveAttribute("data-main-min", "480");
+  await expect(page.locator(".context-work")).toHaveAttribute("data-main-min", "480");
 });
 
 test("an explicit file opening takes the work slot instead of living behind Context", async ({ page }) => {

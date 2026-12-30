@@ -1,5 +1,5 @@
-// The panes beside the chat, each as wide as the person last dragged it. Every pane on the right (the chat beside,
-// the terminal, the GitHub panel, a document, the Active work detail) is a flex column with its own width, and the
+// The panes beside the chat, each as wide as the person last dragged it. The chat beside, the terminal, the GitHub panel
+// and a document are splits of the window, flush with one line between them; the Active work detail is a card. The
 // chat takes what is left: the same model as the sidebar on the left, one handle on the pane's inner edge.
 // A width the person never set is not stored, so the stylesheet's default (a share of the room) still applies and
 // a wider window still gets wider panes. Geometry and keys are pure here; PaneResizer.tsx draws the handle.
@@ -15,7 +15,7 @@ export const PANE_MIN: Record<PaneKind, number> = { side: 320, terminal: 320, gi
 const PANE_CAP: Partial<Record<PaneKind, number>> = { context: 560 };
 /** What a drag always leaves the main chat: a composer's controls and a readable line. */
 export const MAIN_MIN = 360;
-/** The notice stack's existing gap, shared by the inset dock row: one scale constant, not a new token. */
+/** The gap around the Active work card, the notice stack's own: one scale constant, not a new token. */
 export const DOCK_GAP = 12;
 /** A chat beside the main chat is a split view, not a glance; it keeps the existing 1180px breakpoint. */
 export const SPLIT_MIN = 1180;
@@ -33,27 +33,24 @@ export interface DockRequest {
 
 export interface PaneLayout {
   main: number;
-  /** The row's existing defaults leave MAIN_MIN here; a resized main pane may consume more. */
-  gapsBefore: number[];
   docks: Array<{ kind: PaneKind; x: number; width: number }>;
   hidden: PaneKind[];
-  trailingGap: number;
 }
 
 /**
- * Inset dock geometry in CSS pixels. Context is resolved after this work layout: its one stationary
+ * Split geometry in CSS pixels. Context is resolved after this work layout: its one stationary
  * right slot replaces the visible work layout, so it never becomes an extra dock beside a live PTY.
  * `availableWidth` is the real free row after the left navigation; viewportWidth controls split views.
  */
 export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes }: { viewportWidth: number; availableWidth: number; mainMinimum: number; panes: readonly DockRequest[] }): PaneLayout {
   const hidden = panes.map((pane) => pane.kind);
-  if (viewportWidth < 820 || panes.length === 0 || availableWidth <= 0) return { main: Math.max(0, availableWidth), gapsBefore: [], docks: [], hidden, trailingGap: 0 };
+  if (viewportWidth < 820 || panes.length === 0 || availableWidth <= 0) return { main: Math.max(0, availableWidth), docks: [], hidden };
   const floor = Math.max(MAIN_MIN, mainMinimum);
   let shown = panes.filter((pane) => viewportWidth >= SPLIT_MIN || pane.kind !== "side");
   // Newer activation wins at equal absence, not the newest kind alphabetically. Explicit DOM order is a
   // different concern (work before document before side) retained in the caller's list.
   const activeAt = (pane: DockRequest) => pane.activeAt ?? -panes.indexOf(pane);
-  const fitMinima = (list: readonly DockRequest[]) => availableWidth >= MAIN_MIN + list.reduce((sum, pane) => sum + pane.minimum, 0) + DOCK_GAP * (list.length + 1) || (list.length === 1 && list[0]!.minimum + DOCK_GAP * 2 <= availableWidth);
+  const fitMinima = (list: readonly DockRequest[]) => availableWidth >= MAIN_MIN + list.reduce((sum, pane) => sum + pane.minimum, 0) || (list.length === 1 && list[0]!.minimum <= availableWidth);
   while (shown.length > 1 && !fitMinima(shown)) {
     // A side chat yields to an actual work partner before any terminal or document yields.
     // With only one possible work pane, the newest explicit activation is the survivor.
@@ -69,7 +66,7 @@ export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes 
     }
   }
   const widths = shown.map((pane) => ({ pane, width: Math.max(pane.minimum, Math.min(pane.kind === "context" ? 560 : Infinity, pane.width)) }));
-  let overage = Math.max(0, floor - (availableWidth - widths.reduce((sum, item) => sum + item.width, 0) - DOCK_GAP * (shown.length + 1)));
+  let overage = Math.max(0, floor - (availableWidth - widths.reduce((sum, item) => sum + item.width, 0)));
   let growable = widths.reduce((sum, item) => sum + item.width - item.pane.minimum, 0);
   for (const item of widths) {
     if (growable <= 0 || overage <= 0) break;
@@ -78,14 +75,14 @@ export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes 
     overage -= reduction;
     growable -= item.width - item.pane.minimum;
   }
-  const main = Math.max(0, availableWidth - widths.reduce((sum, item) => sum + item.width, 0) - DOCK_GAP * (shown.length + 1));
-  let x = main + DOCK_GAP;
+  const main = Math.max(0, availableWidth - widths.reduce((sum, item) => sum + item.width, 0));
+  let x = main;
   const docks = widths.map(({ pane, width }) => {
     const dock = { kind: pane.kind, x, width };
-    x += width + DOCK_GAP;
+    x += width;
     return dock;
   });
-  return { main, gapsBefore: docks.map(() => DOCK_GAP), docks, hidden: panes.filter((pane) => !shown.includes(pane)).map((pane) => pane.kind), trailingGap: shown.length > 0 ? DOCK_GAP : 0 };
+  return { main, docks, hidden: panes.filter((pane) => !shown.includes(pane)).map((pane) => pane.kind) };
 }
 
 

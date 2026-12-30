@@ -6,6 +6,12 @@ import { openChat, openContext, signInAndOpen } from "./helpers.js";
 
 const width = (locator: Locator) => locator.evaluate((el) => (el as HTMLElement).offsetWidth);
 
+/** A project tool from the chat menu, where the header folds it once two panes squeeze the chat. */
+async function fromMenu(page: Page, name: string) {
+  await page.getByRole("button", { name: "Chat actions", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
 async function drag(page: Page, handle: Locator, dx: number) {
   // The pane can still be sliding in an ancestor when its own animations
   // have ended. Wait for a stable handle that actually receives the pointer.
@@ -26,21 +32,23 @@ test("a pane beside the chat drags, steps by key, resets, and keeps its width", 
   await page.getByRole("button", { name: "Read a project document", exact: true }).click();
   const reader = page.getByRole("region", { name: "Project document" });
   await expect(reader).toBeVisible();
+  // The split's own box, its divider included: what the handle sizes and saves.
+  const slot = page.locator(".document-pane-slot");
   const handle = reader.getByRole("separator", { name: "Resize the document", exact: true });
   // Wait out the pane's arrival before measuring.
   await expect(reader).toBeVisible();
-  await expect.poll(() => reader.evaluate((el) => el.getAnimations().length)).toBe(0);
+  await expect.poll(() => slot.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
   await expect.poll(async () => Math.round((await reader.boundingBox())?.width ?? 0)).toBeGreaterThan(300);
-  const start = await width(reader);
+  const start = await width(slot);
   const mainStart = await width(main);
   // offsetWidth is the ResizeObserver's face width (never a sprung bounding box); read it before pointer capture.
   await expect(handle).toHaveAttribute("aria-valuenow", String(start));
 
   // The handle is on the pane's left edge: dragging it left widens the pane and the chat gives up the same room.
   await drag(page, handle, -150);
-  await expect.poll(() => width(reader)).toBeGreaterThan(start + 140);
-  expect(Math.abs((await width(main)) - (mainStart - ((await width(reader)) - start)))).toBeLessThanOrEqual(2);
-  const dragged = await width(reader);
+  await expect.poll(() => width(slot)).toBeGreaterThan(start + 140);
+  expect(Math.abs((await width(main)) - (mainStart - ((await width(slot)) - start)))).toBeLessThanOrEqual(2);
+  const dragged = await width(slot);
 
   // The chat always keeps a readable column, however far the handle goes.
   await drag(page, handle, -2000);
@@ -48,20 +56,20 @@ test("a pane beside the chat drags, steps by key, resets, and keeps its width", 
 
   await handle.focus();
   await page.keyboard.press("Home");
-  await expect.poll(() => width(reader)).toBe(300);
+  await expect.poll(() => width(slot)).toBe(300);
   await page.keyboard.press("ArrowLeft");
-  await expect.poll(() => width(reader)).toBe(316);
+  await expect.poll(() => width(slot)).toBe(316);
   await page.keyboard.press("ArrowRight");
-  await expect.poll(() => width(reader)).toBe(300);
+  await expect.poll(() => width(slot)).toBe(300);
 
   await page.keyboard.press("ArrowLeft");
   await page.reload();
   await page.getByRole("button", { name: "Read a project document", exact: true }).click();
-  await expect.poll(() => width(page.getByRole("region", { name: "Project document" }))).toBe(316);
+  await expect.poll(() => width(slot)).toBe(316);
 
   // A double-click goes back to the default share of the room.
   await page.getByRole("separator", { name: "Resize the document", exact: true }).dblclick();
-  await expect.poll(() => width(page.getByRole("region", { name: "Project document" }))).toBe(start);
+  await expect.poll(() => width(slot)).toBe(start);
   expect(dragged).not.toBe(start);
 });
 
@@ -94,49 +102,47 @@ test("the GitHub panel is a resizable pane beside the chat, not a dialog", async
   await expect(pane).toBeVisible();
 });
 
-test("every work pane is inset in one rounded face with a fixed head and a scrolling body", async ({ page }) => {
+test("every pane beside the chat is a flush split whose head is level with the window's first row", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await signInAndOpen(page);
   await openChat(page);
-  for (const [button, region, closeName] of [["GitHub and pull requests", /^GitHub for /, "Close GitHub panel"]] as const) {
+  const split = page.locator(".main-split");
+  // The strip is there only while another chat is open; either way it, or the header, is the first row.
+  const firstRow = page.locator(".main > .tab-strip, .main > .chat-header").first();
+  for (const [button, region, closeName] of [["GitHub and pull requests", /^GitHub for /, "Close GitHub panel"], ["Terminal", /^Terminal for /, "Close terminal"], ["Read a project document", "Project document", "Close document"]] as const) {
     await page.getByRole("button", { name: button, exact: true }).click();
     const pane = page.getByRole("region", { name: region });
     await expect(pane).toBeVisible();
-    await expect.poll(() => pane.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
-    await page.getByRole("button", { name: "Refresh GitHub status", exact: true }).waitFor({ state: "visible" });
-    const dimensions = await pane.locator("xpath=..").evaluate((face) => {
-      const target = face.querySelector("header") as HTMLElement;
-      const slot = face.parentElement as HTMLElement;
-      const work = (slot.closest(".context-work") as HTMLElement).getBoundingClientRect();
-      const outer = slot.getBoundingClientRect();
-      const inner = face.getBoundingClientRect();
-      const head = target;
-      const controls = [...head.querySelectorAll<HTMLElement>("button")].map((button) => button.getBoundingClientRect().height);
-      const style = getComputedStyle(face);
-      const main = (slot.parentElement?.querySelector("[data-pane=main]") as HTMLElement).getBoundingClientRect();
-      return { work, main, outer, inner, head: head.getBoundingClientRect(), controls, radius: style.borderTopLeftRadius, pad: style.padding };
-    });
-    expect(dimensions.outer.x - dimensions.main.right).toBeCloseTo(12, -1);
-    expect(dimensions.outer.y - dimensions.work.y).toBe(12);
-    // No hidden Context remains below a short card or after closing: the chat reclaims the entire slot.
-    await expect(page.locator(".context-panel.is-expanded")).toHaveCount(0);
-    expect(dimensions.inner.x - dimensions.outer.x).toBe(0);
-    expect(dimensions.work.bottom - dimensions.outer.bottom).toBeCloseTo(12, 1);
-    expect(dimensions.inner.x).toBe(dimensions.outer.x);
-    expect(dimensions.radius).toBe("16px");
-    expect(dimensions.head.height).toBeGreaterThanOrEqual(57);
-    expect(dimensions.controls.every((height) => height === 32)).toBe(true);
-    expect(dimensions.pad).toBe("12px");
-    if (button === "GitHub and pull requests") {
-      // Terminal and GitHub share one workspace slot, not one work family's remount.
-      await pane.getByRole("button", { name: "Close GitHub panel", exact: true }).click();
-      await expect(pane).toHaveCount(0);
-      await page.getByRole("button", { name: "Terminal", exact: true }).click();
-      await expect(pane).toHaveCount(0);
-    } else {
-      await pane.getByRole("button", { name: closeName, exact: true }).click();
-    }
+    // Out from the pane's edge on the spring, then flush: right against the page, and as tall as the window's row.
+    await expect.poll(async () => { const [row, at] = [await split.boundingBox(), await pane.boundingBox()]; return row && at ? [at.y - row.y, row.y + row.height - at.y - at.height, row.x + row.width - at.x - at.width] : null; }).toEqual([0, 0, 0]);
+    const main = (await page.locator("main.main").boundingBox())!;
+    expect((await pane.boundingBox())!.x - main.x - main.width).toBe(1);
+    const head = pane.locator("header").first();
+    const [first, own] = [(await firstRow.boundingBox())!, (await head.boundingBox())!];
+    expect([own.y, own.height]).toEqual([first.y, first.height]);
+    expect(await head.locator("button").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))).toEqual(expect.arrayContaining([32]));
+    expect(await pane.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("0px");
+    await pane.getByRole("button", { name: closeName, exact: true }).click();
+    await expect(pane).toHaveCount(0);
   }
+});
+
+test("a chat squeezed by two panes keeps its header inside its own half, its project tools in the chat menu", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await page.getByRole("button", { name: "Read a project document", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();
+  const header = page.locator(".main > .chat-header");
+  await expect.poll(async () => (await header.boundingBox())!.width).toBeLessThan(480);
+  await expect(header.getByRole("button", { name: "Terminal", exact: true })).toBeHidden();
+  const past = () => header.evaluate((el) => Math.max(...Array.from(el.querySelectorAll("button"), (b) => b.getBoundingClientRect().right)) - el.getBoundingClientRect().right);
+  await expect.poll(past).toBeLessThanOrEqual(0);
+  await fromMenu(page, "GitHub and pull requests");
+  await expect(page.getByRole("region", { name: /^GitHub for / })).toBeVisible();
+  await page.getByRole("button", { name: "Close document", exact: true }).click();
+  await expect(header.getByRole("button", { name: "Terminal", exact: true })).toBeVisible();
 });
 
 test.describe("a work phone", () => {
@@ -167,13 +173,13 @@ test("the newest work pane wins when three minima cannot share the available row
   await page.getByRole("button", { name: "GitHub and pull requests", exact: true }).click();
   await page.getByRole("button", { name: "Read a project document", exact: true }).click();
   await page.getByRole("button", { name: "Open a chat beside", exact: true }).click();
-  const terminal = page.getByRole("button", { name: "Terminal", exact: true });
   await page.getByRole("button", { name: "GitHub and pull requests", exact: true }).click();
-  // Deliberately replace that work in its own slot with Terminal; do not toggle it twice.
-  await terminal.click();
+  // Deliberately replace that work in its own slot with Terminal; do not toggle it twice. Two panes squeeze the
+  // chat, so its project tools are in the chat menu.
+  await fromMenu(page, "Terminal");
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
   await page.setViewportSize({ width: 1100, height: 900 });
-  // At 1056px actual split width two minima and their 36px gutters fit. They share the row.
+  // At 1056px actual split width the two minima fit. They share the row.
   await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Chat beside" })).toHaveCount(0);
   const terminalPane = page.getByRole("region", { name: /^Terminal for / });
@@ -182,7 +188,7 @@ test("the newest work pane wins when three minima cannot share the available row
   await terminalPane.getByRole("button", { name: "Close terminal", exact: true }).click();
   await page.getByRole("button", { name: "GitHub and pull requests", exact: true }).click();
   await page.setViewportSize({ width: 1600, height: 900 });
-  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await fromMenu(page, "Terminal");
   const document = page.getByRole("region", { name: "Project document" });
   await expect(document).toBeVisible();
   await document.getByRole("button", { name: "Close document", exact: true }).click();
@@ -198,9 +204,9 @@ test("the newest work pane wins when three minima cannot share the available row
   await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
   // GitHub is active now, so Terminal is a real reopening and the newest slot action.
-  await page.getByRole("button", { name: "GitHub and pull requests", exact: true }).click();
+  await fromMenu(page, "GitHub and pull requests");
   await expect(page.getByRole("region", { name: /^GitHub for / })).toBeVisible();
-  await terminal.click();
+  await fromMenu(page, "Terminal");
   // Its existing PTY remains: no test double-toggle opens/closes Terminal while restoring width.
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
   await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();

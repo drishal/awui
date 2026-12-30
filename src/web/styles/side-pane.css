@@ -1,85 +1,67 @@
 /* ---- the panes beside the chat ------------------------------------------------------------
-   The chat and every pane opened beside it (a work pane — the terminal or the GitHub panel —, or a document) are one
-   flex row inside the page; the chat beside is the window's other half (.main-split, at the end of this file). Each pane is as wide as the person last dragged it (`--pane-<kind>`, written on
-   .context-work by pane-widths.ts), else a share of the room, and the chat takes what is left. When the window is
-   too narrow for all of them, every pane gives up width in proportion, down to its own minimum. */
+   The page and every pane opened beside it (the terminal or the GitHub panel, a document, the chat beside) are one flex
+   row, .main-split: splits of one window, flush from its top to its bottom with one hairline between them (T3 Code's
+   split), never a card in a gutter. Each pane is as wide as the person last dragged it (`--pane-<kind>`, written on the
+   row by pane-widths.ts), else a share of the room, and the page takes what is left. When the window is too narrow for
+   all of them, every pane gives up width in proportion, down to its own minimum. Active work's detail is the one card:
+   it floats beside the chat inside the page (context-panel.css). */
 
-.chat-split {
-  position: relative;
+.context-work > .chat-body {
   display: flex;
-  flex: 1;
+  flex: 1 1 0;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 
-.chat-split > .chat-body {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column;
-  /* paneBounds takes MAIN_MIN (360px) plus the gap; the slot itself contains the chat only, no work frame. */
-  min-width: min(360px, 34%);
-  min-height: 0;
-  /* The chat keeps its transcript's measure. Its only insets are this row's shared boundary gaps. */
-  margin: 0;
-  /* Only the outer chat slot owns this context, so a float above it never moves reading or draft state. */
-}
-
-.chat-split > .work-panel-slot,
-.chat-split > .document-pane-slot {
-  position: relative;
-  min-height: 0;
-  /* Only the outer slot is transformed by usePane. The resizer and its focus ring stay outside the face's clip. */
-  background: var(--bg);
-  /* The saved width is the whole sized face. The outer slot contributes only its margin: no duplicate padding. */
-  margin: 12px;
-  padding: 0;
-}
-/* The chat and first dock each contribute a single gutter to their boundary. The last slot's margin reaches the window. */
-:where(.chat-split > :is(.work-panel-slot, .document-pane-slot):last-of-type) { margin-right: 12px; }
-
-.chat-split > .work-panel-slot.is-terminal { flex: 0 0 var(--pane-terminal, 42%); min-width: 320px; }
-.chat-split > .work-panel-slot.is-github { flex: 0 0 var(--pane-github, clamp(380px, 32%, 520px)); min-width: 340px; }
-.chat-split > .document-pane-slot { flex: 0 0 var(--pane-document, 42%); min-width: 300px; }
+/* What the page keeps beside its own panes: MAIN_MIN (pane-widths.ts), or a third of a window too small for that. */
+.main-split:is(.has-work-panel, .has-document-panel) > .main { min-width: min(360px, 34%); }
 
 .work-panel-slot,
 .document-pane-slot {
+  position: relative;
   display: flex;
   min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  border-left: 1px solid var(--hairline);
+  background: var(--bg);
 }
+
+/* A pane's default share of the row: less of it while the chat beside has its half. */
+.main-split { --pane-share: 42%; }
+.main-split.has-side { --pane-share: 26%; }
+.main-split > .work-panel-slot.is-terminal { flex: 0 1 var(--pane-terminal, var(--pane-share)); min-width: 320px; }
+.main-split > .work-panel-slot.is-github { flex: 0 1 var(--pane-github, clamp(380px, 32%, 520px)); min-width: 340px; }
+.main-split > .document-pane-slot { flex: 0 1 var(--pane-document, var(--pane-share)); min-width: 300px; }
 
 .work-pane-face,
 .document-pane-slot > .document-reader {
+  display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-panel);
-  box-shadow: var(--shadow-soft);
-  overflow: clip;
-  padding: 12px;
-  background: var(--surface);
 }
 
-.work-pane-face { display: flex; }
 .work-pane-face > .terminal-window,
 .work-pane-face > .github-pane {
   flex: 1;
   width: auto;
   min-width: 0;
-  border: 0;
 }
 
-.work-pane-face > .github-pane { gap: 0; }
-
-/* One measured single-line work header: 32px pill controls plus 6px at each end, then a hairline. */
-:is(.work-pane-face, .document-pane-slot) :is(.terminal-head, .document-head):not(:has(.chat-sub)) {
-  min-height: 44px;
-  height: 44px;
+/* A pane's head is one row with the window's first row (the tab strip, else the chat's header), so one hairline runs
+   across the split. Its pill controls are the header's own size where the row has the room. */
+.main-split > :is(.work-panel-slot, .document-pane-slot) :is(.terminal-head, .github-head, .document-head) {
+  height: var(--header-h);
+  min-height: 0;
   box-sizing: border-box;
-  padding: 6px 12px;
+  padding: 0 12px;
   gap: 6px;
+  background: none;
 }
+.main-split.has-strip > :is(.work-panel-slot, .document-pane-slot) :is(.terminal-head, .github-head, .document-head) { height: calc(var(--tab-h) + 1px); }
 :is(.work-pane-face, .document-pane-slot) :is(.terminal-tools, .git-head-actions) > .icon-btn,
 .document-head > .icon-btn,
 .side-sub-actions > .icon-btn {
@@ -87,8 +69,6 @@
   height: var(--pill-h);
   border-radius: var(--r-control);
 }
-/* GitHub with a remote is the documented two-line 57px exception; bodies alone scroll beyond it. */
-:is(.work-pane-face, .document-pane-slot) .document-head:has(.chat-sub) { min-height: 57px; padding: 6px 12px; }
 
 .work-pane-face :is(.terminal-tools, .git-head-actions) { flex: none; display: inline-flex; align-items: center; }
 
@@ -125,26 +105,20 @@
   outline: none;
 }
 
-/* Recency, not DOM position, picks the one drawing when all requested minima exceed the real free row.
-   Others stay mounted with their live PTY / chat sessions but become invisible and leave keyboard navigation. */
+/* When the panes' least widths exceed the room, the newest one stays beside the page (App.tsx makes the others inert).
+   They stay mounted with their live PTY, out of the row. */
 @media (min-width: 820px) {
-  /* Main and the newest requested pane stay. Other mounted sessions become inert from their slot attributes. */
-  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot) { visibility: hidden; }
-  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot):not([inert]) { visibility: visible; }
-  /* An app-owned inert main aside returns once a workable split exists; don't hide it with these same rules. */
-  .chat-split[data-overflow-main="hidden"] > .chat-body { display: none; }
-  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot):not([inert]) {
-    min-width: 0;
-    border-radius: var(--r-panel);
-  }
+  .main-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot)[inert] { display: none; }
 }
 /* One owner of the right column: a docked Context parks live work out of the layout, and so does a chat beside
    opened over it where the page has no room for both. */
-.context-work:is(.has-context, .is-parked) > .chat-split > :is(.work-panel-slot, .document-pane-slot),
+.main-split.is-work-parked > :is(.work-panel-slot, .document-pane-slot),
 .side-slot-presence.is-parked { display: none; }
 
 @media (pointer: coarse) {
   .pane-resizer { width: 14px; }
+  /* Its buttons are 44px there, so a pane's head is as tall as the chat's header is. */
+  .main-split > :is(.work-panel-slot, .document-pane-slot) :is(.terminal-head, .github-head, .document-head) { height: 52px; }
 }
 
 /* A drag crosses frames (the terminal, an agent's page): they would take the pointer from the handle. The width is
@@ -157,26 +131,10 @@ body.is-resizing iframe {
    there is nothing to drag. */
 @media (max-width: 819px) {
   .pane-resizer { display: none; }
-  .chat-split.is-github > .chat-body,
-  .chat-split.has-document-panel > .chat-body,
-  .chat-split.is-github > .work-panel-slot.is-github[inert] { display: none; }
-  .chat-split > .work-panel-slot.is-github,
-  .chat-split > .document-pane-slot {
-    flex: 1 1 auto;
-    min-width: 0;
-    padding: 0;
-    border: 0;
-    box-shadow: none;
-  }
-  .chat-split > .work-panel-slot.is-terminal { flex-basis: 0; padding: 0; border: 0; box-shadow: none; }
-  .chat-split > :is(.work-panel-slot.is-github, .document-pane-slot) { flex-basis: 100%; }
-  .work-pane-face,
-  .document-pane-slot > .document-reader { border: 0; border-radius: 0; box-shadow: none; }
-  .work-pane-face, .document-pane-slot > .document-reader { padding: 0; }
-
-  .chat-split > .document-pane-slot > .document-reader { min-width: 0; }
-  .chat-split > :is(.work-panel-slot, .document-pane-slot),
-  .chat-split > :is(.work-panel-slot, .document-pane-slot):last-of-type { margin: 0; }
+  .main-split:is(.is-github, .has-document-panel) > .main,
+  .main-split.has-document-panel > .work-panel-slot { display: none; }
+  .main-split > .work-panel-slot.is-github,
+  .main-split > .document-pane-slot { flex: 1 1 100%; min-width: 0; border-left: 0; }
 }
 
 .split-toggle.is-on {
@@ -185,8 +143,7 @@ body.is-resizing iframe {
 }
 
 /* ---- the chat beside: the window's other half ------------------------------------------------
-   Flush with the page on its left, from the top of the window to the bottom, with one hairline between the two (T3
-   Code's split): no card, no gutter. Its strip is one row with the page's first row and its facts go on with the
+   Its strip is one row with the page's first row and its facts go on with the
    second, so the two read as one window. */
 .side-slot-presence { display: contents; }
 

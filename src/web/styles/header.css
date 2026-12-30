@@ -389,6 +389,38 @@ button.chat-path-link:focus-visible {
   }
 }
 
+/* A chat squeezed by the splits beside it has room for its title or for its tools, not both: the project tools and
+   Commands fold into the chat menu, as on a phone. */
+@container chathead (width < 480px) {
+  .chat-header .palette-open,
+  .chat-header .header-tool,
+  .chat-header .head-tool:has(> .palette-open, > .header-tool) {
+    display: none;
+  }
+
+  .chat-header .menu-phone-only {
+    display: list-item;
+  }
+
+  .chat-header .head-actions {
+    gap: 4px;
+  }
+
+  .chat-header .head-group {
+    display: contents;
+  }
+}
+
+/* On the one line of a squeezed desktop header the title takes the project's room: the sidebar still names it. */
+@media (min-width: 641px) {
+  @container chathead (width < 480px) {
+    .chat-path,
+    .chat-crumb-sep {
+      display: none;
+    }
+  }
+}
+
 /* Two lines on a phone: the title takes the first one whole, and the crumb and the facts share the second, still on
    one baseline. This block comes after the collapse order on purpose: a 390px header is under both thresholds, and
    on a phone the second line has room for the harness word — the tab strip that otherwise carries its colour is in
@@ -443,6 +475,10 @@ button.chat-path-link:focus-visible {
   .chat-header .header-tool,
   .chat-header .head-tool:has(> .palette-open, > .header-tool) {
     display: none;
+  }
+
+  .chat-header .menu-phone-only {
+    display: list-item;
   }
 
   .chat-header .head-actions {

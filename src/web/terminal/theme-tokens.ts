@@ -7,7 +7,7 @@ import type { SurfaceTheme } from "./surface.js";
 export function themeFromTokens(root: Element): SurfaceTheme {
   const styles = getComputedStyle(root);
   const read = (name: string) => styles.getPropertyValue(name).trim();
-  return { background: read("--surface-2"), foreground: read("--text"), cursor: read("--accent"), cursorAccent: read("--surface-2"), selectionBackground: read("--selection") };
+  return { background: read("--bg"), foreground: read("--text"), cursor: read("--accent"), cursorAccent: read("--bg"), selectionBackground: read("--selection") };
 }
 
 /** Whether every colour of a theme is there (a page with none of the app's variables gives empty ones). */

@@ -1,9 +1,8 @@
 // The handle on a right-side pane's inner edge: the sidebar's resizer, mirrored. It lives inside the pane (the pane
 // is its parent, so it arrives and leaves with the pane's own motion) and resizes it by pointer drag, arrow keys
 // (Shift for larger steps), Home/End, and Enter or a double-click for the default width.
-// A drag writes the pane's CSS variable straight onto the row that carries its width (`.context-work`, or
-// `.main-split` for the chat beside),
-// so a move re-lays-out the panes without rendering the app; the settled width goes through `onCommit` once.
+// A drag writes the pane's CSS variable straight onto the row that carries its width (`.main-split`, or `.context-work`
+// for Active work's detail), so a move re-lays-out the panes without rendering the app; the settled width goes through `onCommit` once.
 import { useEffect, useRef, useState } from "react";
 import { clampPane, paneBounds, paneKey, type PaneKind } from "../pane-widths.js";
 
@@ -19,16 +18,13 @@ interface Props {
 function scopeOf(handle: HTMLElement): { pane: HTMLElement; scope: HTMLElement; main: HTMLElement | null; inset: number } | null {
   const pane = handle.parentElement;
   if (!pane) return null;
-  // The chat beside shares the window with the whole page on its left: that row carries its width, and it has no gutter.
-  const split = pane.classList.contains("side-pane") ? handle.closest<HTMLElement>(".main-split") : null;
-  if (split) return { pane: pane.parentElement!, scope: split, main: split.querySelector<HTMLElement>(":scope > .main"), inset: 0 };
-  const scope = handle.closest<HTMLElement>(".context-work");
-  if (!scope) return null;
-  if (pane.classList.contains("context-panel") && pane.parentElement?.classList.contains("is-desktop-host")) {
-    // The stationary slot carries the gutter. The face slides inside it and must not supply drag measurements.
-    return { pane: pane.parentElement, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 24 };
-  }
-  return { pane, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 0 };
+  const context = handle.closest<HTMLElement>(".context-work");
+  // Active work's stationary slot carries its gutter. The face slides inside it and must not supply drag measurements.
+  if (context) return { pane: pane.parentElement!, scope: context, main: context.querySelector<HTMLElement>('[data-pane="main"]'), inset: pane.parentElement!.classList.contains("is-desktop-host") ? 24 : 0 };
+  // Every other pane is a split of the window's row, beside the whole page. Its slot is that row's own child.
+  const split = handle.closest<HTMLElement>(".main-split");
+  const slot = handle.closest<HTMLElement>(".side-pane-slot, .document-pane-slot, .work-panel-slot");
+  return split && slot ? { pane: slot, scope: split, main: split.querySelector<HTMLElement>(":scope > .main"), inset: 0 } : null;
 }
 
 export function PaneResizer({ kind, label, width, onCommit }: Props) {
@@ -38,10 +34,9 @@ export function PaneResizer({ kind, label, width, onCommit }: Props) {
   // The width actually drawn (a default is a share of the room, not a stored number), for the separator's value.
   const [drawn, setDrawn] = useState<number | null>(width);
   useEffect(() => {
-    const pane = handle.current?.parentElement;
+    const pane = handle.current ? scopeOf(handle.current)?.pane : null;
     if (!pane) return;
-    // offsetWidth, never a bounding box: a running spring includes translation in that box. The inner dock's
-    // padding belongs to the outer slot, so subtract its settled margins to get the actual border-box face.
+    // offsetWidth, never a bounding box: a running spring includes translation in that box.
     const measure = () => {
       const pane = handle.current ? scopeOf(handle.current)?.pane : null;
       setDrawn(pane ? pane.offsetWidth - (scopeOf(handle.current!)?.inset ?? 0) : 0);
@@ -55,8 +50,6 @@ export function PaneResizer({ kind, label, width, onCommit }: Props) {
   const bounds = () => {
     const at = handle.current ? scopeOf(handle.current) : null;
     if (!at) return null;
-    // The outer slot still owns the same width as the old pane. Its 12px of air is excluded from the flex-basis,
-    // not from the dragging calculation; offsetWidth avoids a transform still releasing on mouseup.
     return { ...at, width: at.pane.offsetWidth - at.inset, bounds: paneBounds(kind, at.pane.offsetWidth - at.inset, at.main?.offsetWidth ?? 0) };
   };
   const end = (event: React.PointerEvent<HTMLDivElement>) => {

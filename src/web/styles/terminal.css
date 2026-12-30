@@ -1,6 +1,6 @@
 /* ---- the workspace's own terminal (T3 Code's in-app terminal) -------------
-   A right-side window on a desktop (half the pane, the head in the surface's
-   colour, the terminal frame filling the rest) and a bottom sheet on a phone. All
+   A split beside the chat on a desktop (side-pane.css; the screen on the pane's
+   own background, filling the rest) and a bottom sheet on a phone. All
    colours come from the app's tokens; the frame's colours are computed in
    TerminalPanel.tsx from the same tokens, so a theme switch re-derives them. */
 
@@ -11,8 +11,7 @@
   width: min(50%, 720px);
   min-width: 320px;
   height: 100%;
-
-  background: var(--surface);
+  background: var(--bg);
 }
 
 .terminal-head {
@@ -21,10 +20,7 @@
   justify-content: space-between;
   gap: 8px;
   flex: none;
-  min-height: 44px;
-  padding: 6px 12px;
   border-bottom: 1px solid var(--hairline);
-  background: var(--surface);
 }
 
 .terminal-title {
@@ -71,8 +67,7 @@
   height: 100%;
   min-height: 0;
   border: 0;
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
+  background: var(--bg);
 }
 .terminal-empty {
   display: flex;
@@ -108,10 +103,6 @@
     box-shadow: 0 -8px 24px rgb(0 0 0 / var(--shadow-strength));
   }
 
-  .terminal-head {
-    padding: 10px 8px 10px 14px;
-  }
-
   /* The sheet rises by itself (above) and sinks back the same way; the slot around it does not drift sideways as a
      desk's pane does, and a transform on it would also make it the fixed sheet's containing block. */
   .work-panel-slot.is-terminal.is-pane-in,
@@ -120,7 +111,7 @@
   }
 
   /* The sheet is fixed, so its slot in the chat's row takes no width at all. */
-  .chat-split > .work-panel-slot.is-terminal {
+  .main-split > .work-panel-slot.is-terminal {
     flex: 0 0 0;
     min-width: 0;
     border-left: 0;

@@ -37,31 +37,25 @@ describe("pane widths", () => {
     expect(paneKey("a", 500, bounds)).toBeNull();
   });
 
-  it("lays out inset docks without charging a boundary's 12px twice", () => {
-    const availableWidth = 1400;
-    const result = layoutPanes({ viewportWidth: 1400, availableWidth, mainMinimum: 400, panes });
-    expect(result.main).toBe(1400 - 408 - 524 - 3 * DOCK_GAP);
-    expect(result.main).toBeGreaterThanOrEqual(400);
-    expect(result.gapsBefore).toEqual([12, 12]);
-    expect(result.trailingGap).toBe(12);
+  it("lays out flush splits: the chat and its panes fill the row with nothing between them", () => {
+    const result = layoutPanes({ viewportWidth: 1400, availableWidth: 1400, mainMinimum: 400, panes });
+    expect(result.main).toBe(1400 - 408 - 524);
     const [terminal, document] = result.docks;
-    expect(terminal!.x).toBe(result.main + DOCK_GAP);
-    expect(document!.x).toBe(terminal!.x + terminal!.width + DOCK_GAP);
-    expect(document!.x + document!.width + result.trailingGap).toBe(availableWidth);
+    expect(terminal!.x).toBe(result.main);
+    expect(document!.x).toBe(terminal!.x + terminal!.width);
+    expect(document!.x + document!.width).toBe(1400);
     expect(result.docks.map((dock) => dock.width)).toEqual([408, 524]);
     // A stale saved width from a wide monitor yields only here, with no write to its stored width.
     const cramped = layoutPanes({ viewportWidth: 900, availableWidth: 700, mainMinimum: 200, panes: [{ kind: "github", width: 900, minimum: 340, activeAt: 2 }, { kind: "context", width: 900, minimum: 220, activeAt: 1 }] });
-    expect(cramped.docks.length).toBe(1);
     // Context was activated for this layout first, GitHub is the most recently activated ordinary work pane.
-    expect(cramped.docks[0]).toMatchObject({ kind: "github", width: 340 });
-    expect(cramped.trailingGap).toBe(12);
+    expect(cramped.docks).toEqual([{ kind: "github", x: 360, width: 340 }]);
   });
 
   it("keeps the most recently activated work pane when every requested minimum cannot fit", () => {
     const terminal = { kind: "terminal" as const, width: 320, minimum: 320, activeAt: 1 };
     const document = { kind: "document" as const, width: 300, minimum: 300, activeAt: 3 };
-    // Terminal=min=320, document has only 4 extra pixels. Those 4 pixels yield to the chat's 360 floor.
-    const fit = layoutPanes({ viewportWidth: 1000, availableWidth: 1016, mainMinimum: 344, panes: [terminal, document] });
+    // Both minimums and the chat's 360 floor, to the pixel.
+    const fit = layoutPanes({ viewportWidth: 1000, availableWidth: 980, mainMinimum: 344, panes: [terminal, document] });
     expect(fit.docks.map((dock) => dock.kind)).toEqual(["terminal", "document"]);
     expect(fit.main).toBe(360);
     expect(fit.docks.map((dock) => dock.width)).toEqual([320, 300]);
@@ -69,12 +63,12 @@ describe("pane widths", () => {
     const github = { kind: "github" as const, width: 340, minimum: 340, activeAt: 2 };
     // document=3 remains the most recent activation, so terminal=1 yields before github=2.
     const lastOpened = layoutPanes({ viewportWidth: 900, availableWidth: 760, mainMinimum: 360, panes: [terminal, github, document] });
-    // 360 main + 340 GitHub + 300 document + 36px of air exceeds this available row; only the newest draws.
+    // 360 main + 340 GitHub + 300 document exceeds this available row; only the newest draws.
     expect(lastOpened.docks.map((dock) => dock.kind)).toEqual(["document"]);
     expect(lastOpened.hidden).toEqual(["terminal", "github"]);
     // Opening context above the work panes must not hide a live terminal or change its requested slot.
-    expect(layoutPanes({ viewportWidth: 1600, availableWidth: 1308, mainMinimum: 360, panes: [{ kind: "terminal", width: 320, minimum: 320, activeAt: 6 }, { kind: "document", width: 300, minimum: 300, activeAt: 4 }, { kind: "side", width: 320, minimum: 320, activeAt: 5 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal", "document"]);
-    expect(layoutPanes({ viewportWidth: 900, availableWidth: 900, mainMinimum: 360, panes: [{ kind: "context", width: 280, minimum: 220, activeAt: 1 }, { kind: "terminal", width: 320, minimum: 320, activeAt: 2 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal"]);
+    expect(layoutPanes({ viewportWidth: 1600, availableWidth: 1290, mainMinimum: 360, panes: [{ kind: "terminal", width: 320, minimum: 320, activeAt: 6 }, { kind: "document", width: 300, minimum: 300, activeAt: 4 }, { kind: "side", width: 320, minimum: 320, activeAt: 5 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal", "document"]);
+    expect(layoutPanes({ viewportWidth: 900, availableWidth: 890, mainMinimum: 360, panes: [{ kind: "context", width: 280, minimum: 220, activeAt: 1 }, { kind: "terminal", width: 320, minimum: 320, activeAt: 2 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal"]);
     expect(layoutPanes({ viewportWidth: 1000, availableWidth: 1000, mainMinimum: 360, panes: [terminal, { kind: "context", width: 280, minimum: 220 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal", "context"]);
   });
 
@@ -90,7 +84,7 @@ describe("pane widths", () => {
     expect(layoutPanes({ viewportWidth: 390, availableWidth: 390, mainMinimum: MAIN_MIN, panes: [] }).main).toBe(390);
   });
 
-  it("clamps the Context face against the actual main and its two boundary gaps", () => {
+  it("clamps the Context face against the actual main and the gaps around its card", () => {
     expect(clampDockWidths({ availableWidth: 1000, mainWidth: 360, contextWidth: 560, panes: [{ kind: "terminal", width: 320, minimum: 320 }] })).toEqual({ context: 296, terminal: 320 });
     expect(clampDockWidths({ availableWidth: 1040, mainWidth: 360, contextWidth: 280, panes: [] })).toEqual({ context: 280, terminal: 0 });
   });
