@@ -944,8 +944,11 @@ test("the row whose ⋯ menu is open keeps a wash, so the menu names its row", a
   expect(open, "the menu's own row stays lit while it is open").not.toBe("rgba(0, 0, 0, 0)");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
-  await session.hover();
-  await expect.poll(async () => session.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(open);
+  // Hovered on every look: another chat settling can move the row out from under a still pointer.
+  await expect.poll(async () => {
+    await session.hover();
+    return session.evaluate((el) => getComputedStyle(el).backgroundColor);
+  }).toBe(open);
 });
 
 test("the open row's wash takes one step less on a light page", async ({ page }) => {

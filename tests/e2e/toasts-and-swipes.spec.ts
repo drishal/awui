@@ -350,18 +350,32 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
   /** Start a real touch drag on one session and hold it, so readiness can be measured before release. */
   async function holdRow(page: Page, title: string) {
     const row = page.locator(".sidebar").locator(".session", { hasText: title });
-    await row.click({ trial: true }); // waits out the drawer's slide: measured mid-way, the touch would land beside the row
-    const box = await row.boundingBox();
-    if (!box) throw new Error("no row");
-    const y = box.y + box.height / 2;
-    const from = box.x + box.width - 20;
     const cdp = await page.context().newCDPSession(page);
+    let y = 0;
+    let from = 0;
+    let width = 0;
     const touch = async (type: "touchStart" | "touchMove" | "touchEnd", fraction = 0) => {
-      await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: from - box.width * fraction, y }] });
+      await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: from - width * fraction, y }] });
       // The readiness is driven by the pointer delta, not an animation clock.
       await page.evaluate(() => new Promise(requestAnimationFrame));
     };
-    await touch("touchStart");
+    // Another chat settling can move the rows between measuring one and touching it: hold only a touch that took this row.
+    await expect(async () => {
+      await row.click({ trial: true }); // waits out the drawer's slide: measured mid-way, the touch would land beside the row
+      const box = await row.boundingBox();
+      if (!box) throw new Error("no row");
+      y = box.y + box.height / 2;
+      width = box.width;
+      from = box.x + width - 20;
+      await touch("touchStart");
+      await touch("touchMove", 0.1);
+      try {
+        await expect(page.getByRole("group", { name: `Actions for ${title}` })).toBeVisible({ timeout: 1000 });
+      } catch (error) {
+        await touch("touchEnd");
+        throw error;
+      }
+    }).toPass({ timeout: 15_000 });
     return touch;
   }
 

@@ -631,8 +631,12 @@ test.describe("shared look in config.yml", () => {
     expect(factsBox.x + factsBox.width).toBeLessThan(grepBox.x + grepBox.width - 24);
 
     // A thought and a call share the header's edges: the icon column, the words, and the chevron.
+    const folds = page.getByTestId("process-toggle");
+    const before = await folds.count();
     await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "widethought", mode: "normal" } });
-    const fold = page.getByTestId("process-toggle").last();
+    // The new run's own fold: until it is drawn, the last one is the earlier run's, which reads "Worked for" too.
+    await expect(folds).toHaveCount(before + 1);
+    const fold = folds.last();
     // A run that is still going keeps its fold open by itself, then folds it away as it settles: read a finished
     // run, so the click below is the one that opens it and the rows stay still while they are measured.
     await expect(fold).toContainText(/^Worked for .*command/);
