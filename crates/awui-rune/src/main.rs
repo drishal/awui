@@ -314,6 +314,7 @@ mod worktree_ui;
 mod project_icon_ui;
 
 mod side_ui;
+mod side_tabs_ui;
 mod dialog;
 mod handoff_ui;
 mod r2;
@@ -2442,6 +2443,7 @@ impl State {
         self.perm_open = false;
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
+        self.side.menu = false;
         self.more_open = false;
         self.composer.send_menu = false;
         self.composer.then_menu = false;
@@ -2463,7 +2465,7 @@ impl State {
             || self.nav.view_menu
             || self.nav.unified_options
             || self.nav.row_menu.is_some()
-            || self.tab_controls.action.is_some() || self.tab_controls.overflow
+            || self.tab_controls.action.is_some() || self.tab_controls.overflow || self.side.menu
     }
 
     /// Whether the fold with this key is open.
@@ -3482,7 +3484,7 @@ impl State {
         use awui_view::work::WorkTarget;
         match target {
             WorkTarget::Chat(chat) => self.open_work_chat(&chat.clone()),
-            WorkTarget::SideChat(side) => self.reopen_side(Some(side)),
+            WorkTarget::SideChat(side) => self.open_side_tab(side),
             WorkTarget::Review(_) => self.open_review(),
             WorkTarget::Race(race) => self.open_race(Some(race.clone())),
             WorkTarget::Task(_) => {}
@@ -3784,10 +3786,8 @@ pub(crate) fn read_current_theme(s: &mut State) {
 
 fn open_beside(s: &mut State) {
     let opened = !s.side.open;
-    s.side.open = opened;
     s.ops.bump(crate::r2::Destination::Side);
-    if opened { side_ui::show(s); } else { s.close_file(); }
-    if !opened { s.side.session = None; s.side.turns.clear(); }
+    if opened { side_ui::show(s); } else { s.close_file(); s.side.close(); }
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
@@ -6993,6 +6993,9 @@ fn main() {
             ("routines-create-light", |s| { crate::team_ui::open_sidebar(s); crate::routines_ui::open(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); s.routines.creating = true; }),
             ("room-light", |s| { crate::room_ui::open(s, "release"); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); s.appearance.show_status_bar = true; s.appearance.server_version = "0.0.3".into(); }),
             ("r2-side", scene_side),
+            ("side-tabs", side_tabs_ui::scene),
+            ("side-tabs-menu", |s| { side_tabs_ui::scene(s); s.side.menu = true; }),
+            ("side-tabs-discard", |s| { side_tabs_ui::scene(s); s.side.discard = side_tabs_ui::Discard::Asked; }),
             ("r2-timing", scene_timing),
             ("timing-0", scene_timing),
             ("timing-light", scene_timing_light),

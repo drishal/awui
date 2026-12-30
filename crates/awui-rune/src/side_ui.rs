@@ -64,6 +64,22 @@ pub(crate) struct SideState {
     pub draft: TextEdit,
     pub opening: Option<String>,
     pub error: Option<String>,
+    /// The parent (`session_key`) whose side chat this is; none for an ordinary chat beside.
+    pub parent: Option<String>,
+    /// The side chat being opened, by its durable id: its tab is the chosen one before it is here, and when it failed.
+    pub target: Option<String>,
+    /// Open side chats by parent, for as long as the window lives.
+    pub tabs: std::collections::HashMap<String, awui_view::side::SideTabs>,
+    /// Unsent words by chat (`session_key`), for the chats beside that are not on screen.
+    pub drafts: std::collections::HashMap<String, TextEdit>,
+    /// The "All side chats" menu.
+    pub menu: bool,
+    pub discard: crate::side_tabs_ui::Discard,
+}
+
+/// What a chat's draft and tabs are kept by: a side chat's own durable id, else its native session, else (nothing said yet) its live id.
+pub(crate) fn session_key(snapshot: &Value) -> String {
+    [&snapshot["side"]["id"], &snapshot["sessionId"], &snapshot["chatId"]].into_iter().find_map(Value::as_str).unwrap_or_default().to_string()
 }
 
 impl SideState {
@@ -79,6 +95,9 @@ impl SideState {
     }
     /// Show a chat a worker opened and folded.
     pub fn adopt(&mut self, (session, page): crate::chat_page::Opened) {
+        self.leave();
+        self.draft = self.drafts.remove(&session_key(&session.value)).unwrap_or_default();
+        self.target = None;
         self.session = Some(session);
         let kept = page.into_kept();
         (self.turns, self.source, self.items, self.cache) = (kept.turns, kept.source, kept.items, kept.cache);
@@ -99,9 +118,19 @@ impl SideState {
         self.working = folded.working;
     }
     pub fn has_chat(&self) -> bool { self.session.is_some() || !self.recording_title.is_empty() }
+    /// Let go of the chat shown, keeping its unsent words for when it is opened again.
+    pub fn leave(&mut self) {
+        // Drops this pane's stream handle, not the parent's. The session file stays on the server.
+        let draft = std::mem::take(&mut self.draft);
+        if let Some(session) = self.session.as_ref().filter(|_| !draft.text.trim().is_empty()) { self.drafts.insert(session_key(&session.value), draft); }
+        *self = Self {
+            open: self.open, opening: self.opening.take(), picker: std::mem::take(&mut self.picker), parent: self.parent.take(), target: self.target.take(),
+            tabs: std::mem::take(&mut self.tabs), drafts: std::mem::take(&mut self.drafts), ..Default::default()
+        };
+    }
     pub fn close(&mut self) {
-        // Drop this pane's stream handle, not the parent's. The session file stays on the server.
-        *self = Self::default();
+        self.leave();
+        *self = Self { tabs: std::mem::take(&mut self.tabs), drafts: std::mem::take(&mut self.drafts), ..Default::default() };
     }
 }
 
@@ -130,8 +159,9 @@ fn open_session(s: &mut State, session: &awui_view::session_groups::ProjectSessi
     let session = session.clone();
     s.ops.bump(crate::r2::Destination::Side);
     let expected = s.ops.expected[crate::r2::Destination::Side as usize];
+    s.side.leave();
+    (s.side.parent, s.side.target) = (None, None);
     s.side.opening = Some(session.title.clone());
-    s.side.error = None;
     let base = main.base.clone();
     s.ops.spawn(move |out| {
         let result = match session.live_chat_id.as_deref() {
@@ -154,6 +184,7 @@ pub(crate) fn make_main(s: &mut State) {
     let Some(side) = s.side.session.take() else { return };
     let Some(main) = s.session.replace(side) else { return };
     s.side.session = Some(main);
+    (s.side.parent, s.side.target) = (None, None);
     s.apply_session();
     s.ops.bump(crate::r2::Destination::Side);
     s.timeline = Default::default();
@@ -180,9 +211,12 @@ pub(crate) fn panel(s: &State) -> El {
     crate::code_ui::frame(t, if s.side.has_chat() {
         live(s, t)
     } else {
-        col().key("side-pane-body").w_full().h_full().child(head(s, t)).child(hairline(t)).child(body(s, t))
+        col().key("side-pane-body").w_full().h_full().child(pane_head(s, t)).child(hairline(t)).child(body(s, t))
     })
 }
+
+/// This chat's side chats get their tabs; any other chat beside its own name.
+fn pane_head(s: &State, t: &Theme) -> El { crate::side_tabs_ui::head(s, t).unwrap_or_else(|| head(s, t)) }
 
 fn head(s: &State, t: &Theme) -> El {
     let title = s.side.session.as_ref().and_then(|x| x.value["title"].as_str()).unwrap_or(if s.side.recording_title.is_empty() { "Beside" } else { &s.side.recording_title });
@@ -193,10 +227,8 @@ fn head(s: &State, t: &Theme) -> El {
     }
     controls = controls.child(icon_button("side-pick", icons::SEARCH, "Pick a chat beside", t.muted, t).on_press(|s: &mut State| {
         s.ops.bump(crate::r2::Destination::Side);
-        s.side.session = None;
-        s.side.recording_title.clear();
-        s.side.turns.clear();
-        s.side.source.clear();
+        s.side.leave();
+        s.side.opening = None;
     }));
     controls = controls.child(icon_button("side-close", icons::X, "Close the chat beside", t.muted, t).on_press(|s: &mut State| {
         s.ops.bump(crate::r2::Destination::Side);
@@ -252,7 +284,9 @@ fn live(s: &State, t: &Theme) -> El {
     let send_button = if is_live { icon_button("side-send", if s.side.working { icons::STOP } else { icons::ARROW_UP }, if s.side.working { "Stop the chat beside" } else { "Send" }, t.accent, t).on_press(stop_or_send) } else { el() };
     let actions = row().child(text(if is_live { "A second live chat · its own stream" } else { "Recorded fixture · no second live session" }).font(theme::label()).color(t.muted)).child(el().grow(1.0)).child(send_button);
     let composer = col().w_full().px(12.0).py(12.0).gap(8.0).fill(t.dock()).border(1.0, t.hairline()).child(draft).child(actions);
-    col().key("side-live").w_full().h_full().child(head(s, t)).child(hairline(t)).child(log).child(composer)
+    col().key("side-live").w_full().h_full().child(pane_head(s, t)).child(hairline(t)).child(log)
+        .children(s.side.error.as_ref().filter(|_| is_live).map(|error| text(error.clone()).font(theme::small()).color(t.danger).wrap().px(16.0).py(8.0)))
+        .child(composer)
 }
 
 fn stop_or_send(s: &mut State) {

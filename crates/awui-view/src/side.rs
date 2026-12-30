@@ -20,6 +20,20 @@ pub fn picker(sessions: &[ProjectSession], current_session: Option<&str>, curren
     rows
 }
 
+/// The side chats open as tabs beside one parent, in the order they were opened: use never reorders them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SideTabs(Vec<String>);
+impl SideTabs {
+    pub fn ids(&self) -> &[String] { &self.0 }
+    pub fn show(&mut self, id: &str) { if !self.0.iter().any(|open| open == id) { self.0.push(id.into()); } }
+    /// Close one, and say which of the tabs on screen stands beside it: the next, else the one before.
+    pub fn close(&mut self, id: &str, seen: &[String]) -> Option<String> {
+        self.0.retain(|open| open != id);
+        let at = seen.iter().position(|open| open == id)?;
+        seen.get(at + 1).or_else(|| at.checked_sub(1).and_then(|before| seen.get(before))).cloned()
+    }
+}
+
 /// Who answers a new side question: what the form shows (web's `side-pick.ts`). A `None` model is the harness's own
 /// default, an empty level the model's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -89,6 +103,18 @@ mod tests {
     use super::*;
 
     /// The same cases as `tests/unit/side-pick.test.ts`.
+    #[test]
+    fn side_tabs_keep_their_order_and_closing_one_names_its_neighbour() {
+        let mut tabs = SideTabs::default();
+        for id in ["a", "b", "c", "a"] { tabs.show(id); }
+        assert_eq!(tabs.ids(), ["a", "b", "c"], "opening one again neither doubles nor moves it");
+        let seen = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(tabs.close("b", &seen(&["a", "b", "c"])).as_deref(), Some("c"));
+        assert_eq!(tabs.close("c", &seen(&["a", "c"])).as_deref(), Some("a"));
+        assert_eq!(tabs.close("a", &seen(&["a"])), None);
+        assert!(tabs.ids().is_empty());
+    }
+
     #[test]
     fn a_side_pick_sends_only_what_was_changed() {
         let pick = |harness: &str, model: Option<&str>, thinking: &str| SidePick { harness: harness.into(), model: model.map(Into::into), thinking: thinking.into() };

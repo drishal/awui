@@ -440,6 +440,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.appearance.theme_menu { layer.push(crate::theme_menu::menu(s)); }
     if s.nav.unified_options { layer.push(crate::unified_sidebar::options_menu(s)); }
     if let Some(tab_overlay) = crate::tab_browser::overlays(s) { layer.push(tab_overlay); }
+    layer.extend(crate::side_tabs_ui::menu(s));
     layer.extend(crate::voice_ui::drop_ui(s));
     if s.nav.filters_open { layer.push(crate::browse_ui::filters(s)); }
     if s.nav.view_menu { layer.push(crate::classic_sidebar::view_menu(s)); }
@@ -1949,7 +1950,7 @@ pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
             awui_view::chat_actions::ActionOutcome::Side { question: None, error, opened: _, .. } => {
                 s.draft = TextEdit::new("");
                 // The latest side chat, or the form when there is none to reopen.
-                if s.session.as_ref().is_some_and(|session| session.value["sideChats"].as_array().is_some_and(|sides| !sides.is_empty())) { s.reopen_side(None); } else if error.is_none() { crate::side_ui::ask(s, None); }
+                if s.session.as_ref().is_some_and(|session| session.value["sideChats"].as_array().is_some_and(|sides| !sides.is_empty())) { s.open_latest_side(); } else if error.is_none() { crate::side_ui::ask(s, None); }
                 if let Some(error) = error {
                     let now = s.now;
                     s.toasts.push("side-failed", &error, crate::toasts::Kind::Danger, now);

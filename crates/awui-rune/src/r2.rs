@@ -15,6 +15,8 @@ pub enum SideRequest {
 }
 pub struct SideAnswer {
     pub chat_id: String,
+    /// What its draft is kept by once another chat is beside.
+    pub key: String,
     pub request: SideRequest,
     pub result: Result<(), String>,
 }
@@ -22,6 +24,8 @@ pub enum Reply {
     SideAction(SideAnswer),
     WorkerPlan(crate::worker_plan_ui::PlanReply),
     SideForm(crate::side_ui::FormReply),
+    /// A side chat was discarded, by its durable id.
+    SideGone { id: String, result: Result<(), String> },
     Open { destination: Destination, serial: u64, source: String, session: Result<crate::chat_page::Opened, String> },
     /// A sidebar row's chat opened on a worker (a resume POST can take seconds while its harness
     /// starts), so the UI thread keeps drawing and answering Wayland while it waits.
@@ -76,28 +80,13 @@ impl State {
     pub(super) fn open_side_chat(&mut self, chat_id: &str) {
         let Some((base, expected, source)) = self.new_open(Destination::Side) else { return };
         crate::side_ui::show(self);
+        self.side.leave();
+        (self.side.parent, self.side.target) = (None, None);
         self.side.opening = Some("that chat".into());
         let id = chat_id.to_string();
         self.ops.spawn(move |out| {
             let session = Session::open(&base, &id);
             let _ = out.send(Reply::Open { destination: Destination::Side, serial: expected, source, session: crate::chat_page::opened(session) });
-        });
-    }
-    /// Open one of this chat's side chats by its durable id (none is the latest): one with no live chat, after a restart say, is resumed.
-    pub(crate) fn reopen_side(&mut self, side_id: Option<&str>) {
-        let Some(base) = self.base.clone() else { return };
-        let Some(parent) = self.session.as_ref().map(|session| session.chat_id.clone()) else { return };
-        self.ops.bump(Destination::Side);
-        let serial = self.ops.expected[Destination::Side as usize];
-        self.side.opening = Some(if side_id.is_some() { "that side chat" } else { "your latest side chat" }.into());
-        crate::side_ui::show(self);
-        let side_id = side_id.map(str::to_string);
-        self.ops.spawn(move |out| {
-            let result = awui_client::Client::new(&base).and_then(|client| match &side_id {
-                Some(id) => client.side_open(&parent, id),
-                None => client.side_thread(&parent, "", None, Default::default()),
-            }).map_err(|e| e.to_string()).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
-            let _ = out.send(Reply::Open { destination: Destination::Side, serial, source: String::new(), session: crate::chat_page::opened(result) });
         });
     }
     /// Ask the form's question of whoever it picked (all of it the parent's, for a plain `/btw`).
@@ -250,7 +239,7 @@ impl State {
     pub(crate) fn side_request(&mut self, request: SideRequest) {
         let Some(session) = self.side.session.as_ref() else { return };
         let base = session.base.clone();
-        let chat_id = session.chat_id.clone();
+        let (chat_id, key) = (session.chat_id.clone(), crate::side_ui::session_key(&session.value));
         self.ops.spawn(move |out| {
             let result = (|| match awui_client::Client::new(&base) {
                 Ok(client) => match &request {
@@ -274,7 +263,7 @@ impl State {
                 },
                 Err(error) => Err(error.to_string()),
             })();
-            let _ = out.send(Reply::SideAction(SideAnswer { chat_id, request, result }));
+            let _ = out.send(Reply::SideAction(SideAnswer { chat_id, key, request, result }));
         });
     }
     #[cfg(test)]
@@ -292,16 +281,21 @@ impl State {
     fn handle_operation(&mut self, reply: Reply) {
         match reply {
             Reply::SideAction(answer) => {
-                if self.side.session.as_ref().map(|session| session.chat_id.as_ref()) != Some(answer.chat_id.as_str()) { return; }
+                if self.side.session.as_ref().map(|session| session.chat_id.as_ref()) != Some(answer.chat_id.as_str()) {
+                    // Sent, then another chat was put beside: the words kept for it are no longer unsent.
+                    if let (Ok(()), SideRequest::Send(sent)) = (&answer.result, &answer.request) && self.side.drafts.get(&answer.key).is_some_and(|draft| draft.text.trim() == sent) { self.side.drafts.remove(&answer.key); }
+                    return;
+                }
                 match answer.result {
                     Ok(_) => {
                         if let SideRequest::Send(text) = answer.request {
-                            if self.side.draft.text == text { self.side.draft = rune::TextEdit::new(""); }
+                            if self.side.draft.text.trim() == text { self.side.draft = rune::TextEdit::new(""); }
                         }
                     }
                     Err(error) => self.side.error = Some(error),
                 }
             }
+            Reply::SideGone { id, result } => self.side_gone(&id, result),
             Reply::SideForm(reply) => crate::side_ui::landed(self, reply),
             Reply::WorkerPlan(reply) => crate::worker_plan_ui::apply(self, reply),
             Reply::Listing(overview) => self.apply_listing(&overview),
@@ -338,6 +332,7 @@ impl State {
                                     self.side_question.turn = None;
                                     self.side_question.text = rune::TextEdit::new("");
                                     self.side.adopt(session);
+                                    self.side_asked();
                                 }
                                 // The words come back with the reason, a `/btw` typed in the composer too.
                                 Err(error) => {

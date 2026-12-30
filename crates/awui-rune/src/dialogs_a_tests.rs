@@ -394,7 +394,14 @@ fn resume_server() -> (String, std::sync::mpsc::Receiver<String>) {
         "title": "Beta", "items": [], "pending": [], "capabilities": {}, "config": {}, "generation": 1,
         "workspace": {"id": "ws", "name": "demo", "path": "/tmp/demo"}
     }).to_string();
+    // A reopened side chat says which one it is, as the server does.
+    let beside = move |side: &Option<String>| {
+        let mut body: serde_json::Value = serde_json::from_str(&snapshot("chat-b")).unwrap();
+        if let Some(id) = side { body["side"] = serde_json::json!({"id": id, "title": "", "status": "done"}); }
+        body.to_string()
+    };
     std::thread::spawn(move || {
+        let mut side = None;
         loop {
             let Ok((mut socket, _)) = listener.accept() else { return };
             let request = crate::tests::request(&mut socket);
@@ -403,9 +410,11 @@ fn resume_server() -> (String, std::sync::mpsc::Receiver<String>) {
             let reply = if path == "/api/chats/resume" {
                 snapshot("chat-b")
             } else if path == "/api/chats/chat-b" {
-                snapshot("chat-b")
+                beside(&side)
             } else if path.ends_with("/side") {
-                format!(r#"{{"snapshot":{}}}"#, snapshot("chat-b"))
+                let sent = request.split_once("\r\n\r\n").and_then(|(_, sent)| serde_json::from_str::<serde_json::Value>(sent).ok()).unwrap_or_default();
+                if let Some(id) = sent["sideId"].as_str() { side = Some(id.to_string()); }
+                format!(r#"{{"snapshot":{}}}"#, beside(&side))
             } else if path.starts_with("/api/sessions/resume-command") {
                 r#"{"command":"pi --session b","live":false,"held":true}"#.into()
             } else {
@@ -424,6 +433,49 @@ fn wait_for(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State) ->
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("timed out waiting for {what}");
+}
+
+/// The side pane's tabs: another one is chosen at once and never gets the words typed for the one before, closing one goes
+/// on to its neighbour without discarding, and the last one closes the pane.
+#[test]
+fn side_chat_tabs_switch_keep_their_drafts_and_close_to_a_neighbour() {
+    let (base, rx) = resume_server();
+    let mut s = dialog_base();
+    crate::side_tabs_ui::scene(&mut s);
+    s.base = Some(base);
+    assert_eq!(["a", "b"].map(|id| crate::side_tabs_ui::other_agent(&s, id).is_some()), [false, true], "only another agent is named in the rail");
+    let mut rt = runtime_at(s, 1280.0, 800.0);
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    rt.update(|s, _| s.side.draft = rune::TextEdit::new("half a thought"));
+    let one = by_key(&rt, "side-tab-0");
+    assert_eq!((one.role, one.label.as_deref()), ("tab", Some("Why did it choose that approach? · Done")));
+    click(&mut rt, &one);
+    assert_eq!(crate::side_tabs_ui::shown(&rt.state).as_deref(), Some("a"));
+    assert!(rt.state.side.session.as_ref().is_none_or(|x| x.chat_id != "side-b") && rt.state.side.draft.text.is_empty(), "nothing can reach the chat that was here");
+    wait_for(&mut rt, "the other side chat", |s| s.side.session.is_some());
+    assert!(rx.try_iter().any(|path| path == "/api/chats/main/side"));
+    assert_eq!(rt.state.side.drafts["b"].text, "half a thought");
+    for _ in 0..60 { rt.frame(1.0 / 60.0); }
+    let left = |key: &str| rt.presented(key).expect(key).0[0];
+    assert!((left("side-tabs-face") - left("side-tab-0")).abs() < 1.0, "the face lies under the chosen tab");
+
+    // The list names the one that has no tab, and choosing it adds one at the end.
+    let all = by_label(&rt, "All side chats, one needs you");
+    click(&mut rt, &all);
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    let third = by_label(&rt, "What does the lock protect? · Needs attention");
+    click(&mut rt, &third);
+    assert!(!rt.state.side.menu);
+    let open = |s: &State| s.side.tabs.values().next().unwrap().ids().to_vec();
+    assert_eq!(open(&rt.state), ["a", "b", "c"]);
+
+    rt.update(|s, _| s.close_side_tab("c"));
+    assert_eq!(crate::side_tabs_ui::shown(&rt.state).as_deref(), Some("b"));
+    rt.update(|s, _| s.close_side_tab("a"));
+    assert_eq!(crate::side_tabs_ui::shown(&rt.state).as_deref(), Some("b"), "closing another tab leaves the shown one");
+    rt.update(|s, _| s.close_side_tab("b"));
+    assert!(!rt.state.side.open && rt.state.side.drafts.contains_key("b"), "the words wait for the next time");
+    assert!(!rx.try_iter().any(|path| path.contains("side-b")), "closing asks nothing of the server");
 }
 
 /// A side chat's row in the Active work panel: one with no live chat (after a restart) opens too, and takes the slot from the panel.

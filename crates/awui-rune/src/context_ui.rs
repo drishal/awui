@@ -886,6 +886,11 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
             Some(note) => format!("{} · {note}", r.meta),
             None => r.meta.clone(),
         };
+        let meta = match &r.target {
+            // A side chat may answer from another agent than the chat it belongs to; the cut-off sentence stands alone.
+            awui_view::work::WorkTarget::SideChat(id) if !meta.ends_with('.') => crate::side_tabs_ui::other_agent(s, id).map(|name| format!("{name} · {meta}")).unwrap_or(meta),
+            _ => meta,
+        };
         // A row that leads somewhere is a button: a chat, a side chat (resumed when it has no live chat any more), a review comment (the
         // Review pane), a race (the Races room).
         let target = r.target.clone();
