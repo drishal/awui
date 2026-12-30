@@ -328,6 +328,25 @@ test("a running side chat is not one that needs you, and closing its tab in the 
   await expect(sideSection(page).locator(".context-row")).toHaveCount(3);
 });
 
+test("Add to chat quotes the side chat's answer into this chat's draft, and sends nothing", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await command(page, "/btw slow why this way");
+  const pane = sidePane(page);
+  const add = pane.getByRole("button", { name: "Add to chat" });
+  // Nothing to quote while it still answers (a fork opens on the parent's own turns, which are not its answer).
+  await expect(add).toBeDisabled();
+  await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
+  const draft = page.locator('[data-pane="main"]').getByRole("textbox", { name: "Message" });
+  await draft.fill("a draft I am still writing");
+  const calls = watchChatRequests(page);
+  await add.click();
+  await expectDraft(draft).toMatch(/^a draft I am still writing\n\nFrom side chat “slow why this way”:\n\n> /);
+  await expect(draft).toBeFocused();
+  expect(calls.filter((call) => call.method === "POST" && /\/(messages|side)$/.test(call.path))).toEqual([]);
+  await expect(parentPrompts(page)).toHaveCount(1);
+});
+
 test("the parent's draft and transcript are untouched by a side question", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);

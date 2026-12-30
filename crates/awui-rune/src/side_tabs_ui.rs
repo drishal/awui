@@ -202,7 +202,7 @@ fn dot(t: &Theme, side: &SideChatSummary) -> El {
     el().size(7.0, 7.0).radius(3.5).fill(ink).shrink_by(0.0)
 }
 
-/// Who answers, how it got its context and whether it is held to reading; and what can be done with the whole side chat.
+/// Who answers, whether it is held to reading and how it got its context; and what can be done with the whole side chat.
 fn facts(s: &State, t: &Theme, side: Option<&SideChatSummary>) -> El {
     let live = s.side.session.as_ref();
     let mut line = row().key("side-facts").w_full().h(40.0).px(12.0).gap(8.0).center_y();
@@ -216,15 +216,18 @@ fn facts(s: &State, t: &Theme, side: Option<&SideChatSummary>) -> El {
     let harness = live.and_then(|x| x.value["harnessId"].as_str()).unwrap_or_default();
     let name = s.harnesses.iter().find(|h| h.id == harness).map_or(harness, |h| &h.display_name);
     if !name.is_empty() { line = line.child(text(name.to_string()).font(theme::small()).color(crate::tab_browser::harness_ink(s, harness)).shrink_by(0.0)); }
+    // Its state is the tab's dot and name; a third saying of it would leave no room for the rest.
     if let Some(side) = side.filter(|side| !side.status.is_empty()) {
-        let readout = side_chat_readout(&side.status);
-        line = line.child(text(readout.word.to_string()).font(theme::small()).color(if asks(side) { t.warn } else { t.text_2 }).shrink_by(0.0));
         let context = match side.extra.get("contextMode").and_then(serde_json::Value::as_str) { Some("fork") => "fork", Some("seed") => "seed", _ => "brief" };
-        line = line.child(text(format!("{context} · {}", if side.read_only { "Read-only" } else { "Prompt-only" })).font(theme::small()).color(t.muted).truncate().shrink().min_w(0.0));
+        line = line.child(text(format!("{} · {context}", if side.read_only { "Read-only" } else { "Prompt-only" })).font(theme::small()).color(t.muted).truncate().shrink().min_w(0.0));
     }
     line = line.child(el().grow(1.0));
     if live.is_some() {
-        line = line.child(icon_button("side-timeline", icons::CLOCK, "File timeline beside", t.muted, t).on_press(|s: &mut State| s.open_file_timeline(true)))
+        let quote = side.and_then(|side| awui_view::side::side_quote(side, &s.side.source));
+        line = line.child(crate::ui::small_action(t, "side-quote", "Add to chat", crate::ui::SmallTone::Neutral, quote.is_some(), None)
+                .help(if quote.is_some() { "Quote its answer in this chat's message; nothing is sent" } else { "It has no finished answer to add yet" })
+                .on_press(move |s: &mut State| if let Some(quote) = &quote { s.side.draft.focused = false; crate::prompt_ui::put_in_draft(s, quote); }))
+            .child(icon_button("side-timeline", icons::CLOCK, "File timeline beside", t.muted, t).on_press(|s: &mut State| s.open_file_timeline(true)))
             .child(icon_button("side-main", icons::SWAP, "Make main", t.muted, t).on_press(crate::side_ui::make_main))
             .child(crate::ui::small_action(t, "side-discard", "Discard", crate::ui::SmallTone::Ghost, true, None).on_press(|s: &mut State| s.side.discard = Discard::Asked));
     }

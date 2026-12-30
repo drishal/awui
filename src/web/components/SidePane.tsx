@@ -17,6 +17,8 @@ import { projectScoped } from "../harness-policy.js";
 import { chatActions } from "../chat-actions.js";
 import { sideChatReadout } from "../context-panel.js";
 import { closeSideTab, openSideTab, sideTabsOf } from "../side-tabs.js";
+import { sideQuote } from "../side-quote.js";
+import { addToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { useMenuKeys } from "../menu-focus.js";
 import { StatusWord } from "./StatusWord.js";
@@ -26,7 +28,7 @@ import { harnessColor } from "../harness-colors.js";
 import { IconChevronDown, IconPlus, IconSearch, IconSwap, IconX, Spinner } from "../icons.js";
 import { sentAttachments } from "../images.js";
 import { isWorking } from "../session-groups.js";
-import { ago, hasConversation } from "../turns.js";
+import { ago, buildTurns, hasConversation } from "../turns.js";
 import type { DictationProps } from "./Dictation.js";
 import { Composer } from "./Composer.js";
 import { Conversation } from "./Conversation.js";
@@ -360,6 +362,7 @@ export function SidePane({
       fail(e);
     }
   };
+  const quote = useMemo(() => (chat && ownSide ? sideQuote({ ...ownSide, interrupted: sides.find((side) => side.id === ownSide.id)?.interrupted }, buildTurns(chat.items, chat.status, chat.runStartedAt)) : null), [chat, ownSide, sides]);
 
   const harness = chat ? harnesses.find((h) => h.id === chat.harnessId) : undefined;
   const hasTurns = chat ? hasConversation(chat.items) : false;
@@ -401,6 +404,9 @@ export function SidePane({
               {dotted([ownSide.readOnly ? "Read-only" : "Prompt-only", ownSide.contextMode, conn !== "connected" && conn !== "connecting" ? conn : null])}
             </span>
             <span className="side-sub-actions">
+              <button type="button" className="btn btn-small" disabled={quote === null} title={quote === null ? "It has no finished answer to add yet" : "Quote its answer in this chat's message; nothing is sent"} onClick={() => quote && addToDraft(quote)}>
+                Add to chat
+              </button>
               <button type="button" className="icon-btn" aria-label="Make main" title="Swap: this chat on the left, the left one here" onClick={() => onMakeMain(chat)}>
                 <IconSwap size={14} />
               </button>

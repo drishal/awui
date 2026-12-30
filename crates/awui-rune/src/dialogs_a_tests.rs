@@ -478,6 +478,31 @@ fn side_chat_tabs_switch_keep_their_drafts_and_close_to_a_neighbour() {
     assert!(!rx.try_iter().any(|path| path.contains("side-b")), "closing asks nothing of the server");
 }
 
+/// Add to chat puts the side chat's answer under the words already in the parent's draft; nothing is sent.
+#[test]
+fn a_side_chats_answer_is_quoted_into_the_parents_draft() {
+    let (base, rx) = resume_server();
+    let mut s = dialog_base();
+    crate::side_tabs_ui::scene(&mut s);
+    s.base = Some(base);
+    s.draft = rune::TextEdit::new("About this:");
+    let mut rt = runtime_at(s, 1280.0, 800.0);
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    let add = by_label(&rt, "Add to chat");
+    click(&mut rt, &add);
+    let draft = &rt.state.draft;
+    assert!(draft.text.starts_with("About this:\n\nFrom side chat “Is there a simpler way to do this?”:\n\n> Echo: hello there"), "{:?}", draft.text);
+    assert!(draft.focused && draft.text.ends_with("\n\n"), "the caret waits under the quote");
+    assert!(!rx.try_iter().any(|path| path.contains("message")), "nothing is sent");
+
+    // While it answers there is nothing finished to add.
+    rt.update(|s, _| { s.draft = Default::default(); s.side.source.last_mut().unwrap().live = true; });
+    for _ in 0..10 { rt.frame(1.0 / 60.0); }
+    let add = by_label(&rt, "Add to chat");
+    click(&mut rt, &add);
+    assert!(rt.state.draft.text.is_empty());
+}
+
 /// A side chat's row in the Active work panel: one with no live chat (after a restart) opens too, and takes the slot from the panel.
 #[test]
 fn a_side_chats_row_opens_it_by_its_durable_id_in_the_panels_place() {

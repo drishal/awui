@@ -1,5 +1,6 @@
 //! Pure selection rules for the chat beside and for checkpoint comparisons.
 //! They mirror SidePane's picker and TimelineDialog's two endpoints, without IO.
+use crate::context_panel::SideChatSummary;
 use crate::session_groups::{ProjectSession, is_working, recency};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,21 @@ impl SideTabs {
         let at = seen.iter().position(|open| open == id)?;
         seen.get(at + 1).or_else(|| at.checked_sub(1).and_then(|before| seen.get(before))).cloned()
     }
+}
+
+/// "Add to chat": a side chat's newest answer as a quote for the parent's draft (web's `side-quote.ts`), which is read, and
+/// may be edited, before anything is sent. None when there is nothing safe to quote: the newest turn still runs, stopped or
+/// failed, said nothing, or is not the side chat's own (a fork opens on the parent's turns; after a restart cut its first
+/// run, nobody knows whose the last one is).
+pub fn side_quote(side: &SideChatSummary, turns: &[crate::turns::Turn]) -> Option<String> {
+    let last = turns.last()?;
+    let answer = last.answer.as_ref()?.text.trim();
+    if last.prompt.is_none() || answer.is_empty() || last.live || last.ending.is_some() || side.interrupted { return None; }
+    let number = |key: &str| side.extra.get(key).and_then(serde_json::Value::as_f64);
+    if side.extra.get("contextMode").and_then(serde_json::Value::as_str) == Some("fork") && last.through <= number("throughTurn").unwrap_or(f64::INFINITY) { return None; }
+    let about = number("anchorTurn").map(|turn| format!(" about turn {turn}")).unwrap_or_default();
+    let title = if side.title.is_empty() { "Side chat" } else { &side.title };
+    Some(format!("From side chat “{title}”{about}:\n\n{}\n\n", crate::prompt_parts::as_quote(answer)))
 }
 
 /// Who answers a new side question: what the form shows (web's `side-pick.ts`). A `None` model is the harness's own
@@ -102,7 +118,6 @@ pub fn restore_receipt(receipt: &serde_json::Value) -> Option<RestoreReceipt> {
 mod tests {
     use super::*;
 
-    /// The same cases as `tests/unit/side-pick.test.ts`.
     #[test]
     fn side_tabs_keep_their_order_and_closing_one_names_its_neighbour() {
         let mut tabs = SideTabs::default();
@@ -115,6 +130,19 @@ mod tests {
         assert!(tabs.ids().is_empty());
     }
 
+    /// The same cases as `tests/unit/side-quote.test.ts`.
+    #[test]
+    fn a_side_quote_is_the_side_chats_own_finished_answer() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/view/side-quote.json"))).unwrap();
+        for case in cases {
+            let side: SideChatSummary = serde_json::from_value(case["side"].clone()).unwrap();
+            let items = serde_json::from_value(case["items"].clone()).unwrap();
+            let turns = crate::turns::build_turns(items, serde_json::from_value(case["status"].clone()).unwrap(), None);
+            assert_eq!(side_quote(&side, &turns).as_deref(), case["quote"].as_str(), "{}", case["name"]);
+        }
+    }
+
+    /// The same cases as `tests/unit/side-pick.test.ts`.
     #[test]
     fn a_side_pick_sends_only_what_was_changed() {
         let pick = |harness: &str, model: Option<&str>, thinking: &str| SidePick { harness: harness.into(), model: model.map(Into::into), thinking: thinking.into() };
