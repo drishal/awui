@@ -62,7 +62,7 @@ test("wide: /btw asks beside the chat, the rail lists it, and a follow-up stays 
   await expect(pane).toBeVisible();
   await expect(pane.getByRole("heading", { name: "why is it slow" })).toBeVisible();
   // The fake harness can enforce read-only, so the header says so, and the mode it used.
-  await expect(pane.getByText(/Side chat · fork · Read-only/)).toBeVisible();
+  await expect(pane.getByText(/Read-only · fork/)).toBeVisible();
   await expect(pane.getByTestId("side-status")).toHaveText(/Working|Idle/);
   await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
 
@@ -244,6 +244,90 @@ test("discard hides the side chat for good, and a reload keeps the parent link a
   expect(native.sessions.some((s) => s.title.startsWith("a question worth discarding"))).toBe(false);
 });
 
+test("side chats open as tabs: each keeps its draft, closing a tab shows its neighbour and discards nothing, and + asks a new one", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await command(page, "/btw first side question");
+  const pane = sidePane(page);
+  await expect(pane.getByRole("heading", { name: "first side question" })).toBeVisible();
+  await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
+  await command(page, "/btw second side question");
+  await expect(pane.getByRole("heading", { name: "second side question" })).toBeVisible();
+  await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
+  // One strip, two tabs, in the order they were opened; the second is the one on show.
+  const strip = pane.getByRole("tablist", { name: "Side chats" });
+  await expect(strip.getByRole("tab")).toHaveCount(2);
+  await expect(strip.getByRole("tab").nth(0)).not.toHaveAttribute("aria-selected", "true");
+  await expect(strip.getByRole("tab").nth(1)).toHaveAttribute("aria-selected", "true");
+  // A draft typed in each stays with its own chat when the other tab is shown.
+  const box = () => pane.getByRole("textbox", { name: "Message" });
+  await box().fill("a draft for the second");
+  await strip.getByRole("tab").nth(0).click();
+  await expect(pane.getByRole("heading", { name: "first side question" })).toBeVisible();
+  await expectDraft(box()).toBe("");
+  await box().fill("a draft for the first");
+  await strip.getByRole("tab").nth(1).click();
+  await expect(pane.getByRole("heading", { name: "second side question" })).toBeVisible();
+  await expectDraft(box()).toBe("a draft for the second");
+  await strip.getByRole("tab").nth(0).click();
+  await expectDraft(box()).toBe("a draft for the first");
+  // Closing a tab only hides it: the neighbour is shown, and the side chat is still listed.
+  await strip.getByRole("tab").first().getByRole("button", { name: "Close first side question" }).click();
+  await expect(strip.getByRole("tab")).toHaveCount(1);
+  await expect(pane.getByRole("heading", { name: "second side question" })).toBeVisible();
+  await expectDraft(box()).toBe("a draft for the second");
+  // The + asks a new side question with the form.
+  await pane.getByRole("button", { name: "New side chat" }).click();
+  await expect(page.getByRole("dialog", { name: "New side chat" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // The menu lists every side chat of the parent, and one of them opens as a tab again.
+  await pane.getByRole("button", { name: "All side chats" }).click();
+  const menu = page.getByRole("menu", { name: "All side chats" });
+  await expect(menu.getByRole("menuitem")).toHaveCount(2);
+  await menu.getByRole("menuitem", { name: /first side question/ }).click();
+  await expect(strip.getByRole("tab")).toHaveCount(2);
+  await expect(pane.getByRole("heading", { name: "first side question" })).toBeVisible();
+  await expectDraft(box()).toBe("a draft for the first");
+  // Discard removes its tab and shows the neighbour; the rail then lists one side chat.
+  await pane.getByRole("button", { name: "Discard", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm: Discard" }).click();
+  await expect(strip.getByRole("tab")).toHaveCount(1);
+  await expect(pane.getByRole("heading", { name: "second side question" })).toBeVisible();
+  await openContext(page);
+  await expect(sideSection(page).locator(".context-row")).toHaveCount(1);
+});
+
+test("a running side chat is not one that needs you, and closing its tab in the background leaves the pane alone", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await command(page, "/btw slow and long digging");
+  const pane = sidePane(page);
+  const strip = pane.getByRole("tablist", { name: "Side chats" });
+  await expect(strip.getByRole("tab", { name: "slow and long digging · Running" })).toBeVisible();
+  await command(page, "/btw a quick one");
+  await expect(pane.getByRole("heading", { name: "a quick one" })).toBeVisible();
+  // It works on, out of sight, and asks for nobody.
+  await expect(strip.getByRole("tab", { name: "slow and long digging · Running" })).toBeVisible();
+  await expect(pane.getByRole("button", { name: "All side chats", exact: true })).toBeVisible();
+  const box = pane.getByRole("textbox", { name: "Message" });
+  await box.fill("still typing here");
+  await strip.getByRole("button", { name: "Close slow and long digging" }).click();
+  await expect(strip.getByRole("tab")).toHaveCount(1);
+  await expect(pane.getByRole("heading", { name: "a quick one" })).toBeVisible();
+  await expectDraft(box).toBe("still typing here");
+  // One that waits for an answer does say so.
+  await command(page, "/btw ask me something");
+  await expect(strip.getByRole("tab", { name: /ask me something · Needs attention/ })).toBeVisible({ timeout: 20_000 });
+  await strip.getByRole("tab", { name: /a quick one/ }).click();
+  await expect(pane.getByRole("button", { name: "All side chats, one needs you" })).toBeVisible();
+  // The last tab closed ends the pane; the rail still lists all three.
+  await strip.getByRole("button", { name: /Close ask me something/ }).click();
+  await strip.getByRole("button", { name: "Close a quick one" }).click();
+  await expect(pane).toHaveCount(0);
+  await openContext(page);
+  await expect(sideSection(page).locator(".context-row")).toHaveCount(3);
+});
+
 test("the parent's draft and transcript are untouched by a side question", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
@@ -268,7 +352,7 @@ test("a harness that cannot enforce read-only says Prompt-only, in the pane and 
   await command(page, "/btw why prompt only");
   const pane = sidePane(page);
   await expect(pane).toBeVisible();
-  await expect(pane.getByText(/Side chat · fork · Prompt-only/)).toBeVisible();
+  await expect(pane.getByText(/Prompt-only · fork/)).toBeVisible();
   await expect(pane.getByText(/Read-only/)).toHaveCount(0);
   // The turn dialog says the same before it starts anything.
   await sidePane(page).getByRole("button", { name: "Close the chat beside" }).click();

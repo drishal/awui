@@ -334,6 +334,7 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
                               base16 editor (portaled to <body>, preview from shared/theme-scheme.ts), and the small swatch; styles/themes.css.
   overview-stream.ts          One EventSource per tab (reference-counted) for lightweight session statuses and room summaries; reconnect/full-refresh on gap.
   context-panel.ts             Dedupe actual subagents by native reported run identity; count background jobs, unfinished delegated workers and valid per-browser folds from the existing snapshot, not session-shared new state.
+  side-tabs.ts                 Which side chats of a parent are open as tabs in the side pane, in their opened order, which neighbour a closed one leaves shown, and the strip's rows (pure; SidePane keeps the ids, per parent session, for the page's life).
   components/ContextPanel.tsx  Borderless per-chat right rail and ~280 px detail for workers, runs, jobs, pending human questions, project races/opinions/review and usage. Links open true child/tool/review views; activates no agent nor approval.
   shared/overview-events.ts  Shared reconciliation: known rows patched in place, unknown ids cause full refresh; asking cleared only by a current snapshot/delta.
   components/WorktreePicker.tsx, CompareDialog.tsx  Git-checkout creation/reopen/dirty-safe prune, and one-prompt isolated fan-out with independent chat streams.

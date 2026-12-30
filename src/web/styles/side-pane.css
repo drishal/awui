@@ -90,7 +90,9 @@
   gap: 6px;
 }
 :is(.work-pane-face, .document-pane-slot, .side-pane-slot) :is(.terminal-tools, .git-head-actions) > .icon-btn,
-:is(.document-head, .side-head) > .icon-btn {
+:is(.document-head, .side-head) > .icon-btn,
+.side-all > .icon-btn,
+.side-sub-actions > .icon-btn {
   width: var(--pill-h);
   height: var(--pill-h);
   border-radius: var(--r-control);
@@ -216,6 +218,135 @@ body.is-resizing iframe {
   min-height: 57px;
   padding: 8px 10px 8px 16px;
   border-bottom: 1px solid var(--hairline);
+}
+
+/* A side chat's header is its tabs: the app's own session tab in miniature (session-tabs.css) at the control height.
+   The row under it carries the header's rule, so the two read as one head. */
+.side-pane-slot .side-head.is-tabs {
+  border-bottom: 0;
+}
+
+/* The strip scrolls sideways inside itself; the buttons beside it never move. */
+.side-tab-list {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.side-tab-list::-webkit-scrollbar {
+  display: none;
+}
+
+.side-tab {
+  --tab-close-slot: 20px;
+  --tab-mark-slot: 7px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 1 auto;
+  min-width: 80px;
+  max-width: 200px;
+  height: var(--pill-h);
+  box-sizing: border-box;
+  padding: 0 calc(8px + var(--tab-close-slot)) 0 10px;
+  border-radius: var(--r-control);
+  color: var(--muted-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  animation: tab-in var(--dur-enter) var(--ease-out);
+}
+
+.side-tab:hover,
+.side-tab.is-active {
+  background: var(--hover);
+}
+
+.side-tab.is-active {
+  color: var(--text);
+}
+
+.side-tab:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.side-tab .context-status-dot {
+  width: 7px;
+  height: 7px;
+}
+
+/* Few and narrow, so each ✕ stays painted: the session tab's reveals its own on hover. */
+.side-tab .session-tab-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.side-all {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+
+.side-all-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  margin: 0;
+}
+
+.side-head .side-close {
+  margin-left: auto;
+}
+
+/* The menu's rows: the title gives way, the state never does. */
+.side-chats-menu {
+  width: 280px;
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
+}
+
+.side-chats-menu button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* A narrow pane puts the buttons on a line of their own rather than cut the facts to a sliver. */
+.side-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 6px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.side-sub-facts {
+  flex: 1 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted-text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-sub-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.side-sub-actions .btn-small {
+  white-space: nowrap;
 }
 
 .side-title {

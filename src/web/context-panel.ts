@@ -119,6 +119,26 @@ export const endedJobs = (items: ChatSnapshot["items"], shown: ReadonlySet<strin
 /** Whether a side chat's row wants the person: a run in progress or one waiting on them. */
 export const sideChatWantsAttention = (side: SideChatSummary): boolean => side.status === "running" || side.status === "needs_attention";
 
+/** The harness a side chat runs on: the part of its namespaced session id before the first ":" (an ACP or native id carries colons of its own after it). */
+export function sideChatHarnessId(side: Pick<SideChatSummary, "sessionId">): string | null {
+  const id = side.sessionId;
+  if (id === null) return null;
+  const at = id.indexOf(":");
+  return at > 0 ? id.slice(0, at) : null;
+}
+
+/**
+ * A side chat row's small print. A side chat on another harness than its parent's says which one, since the
+ * answer came from somewhere else; one on the parent's own harness does not, as the rail's row never did.
+ */
+export function sideChatMeta(side: SideChatSummary, parentHarnessId: string, harnessName: (id: string) => string): string {
+  const own = sideChatHarnessId(side);
+  if (side.interrupted) return "Stopped when awui restarted.";
+  // With no parent harness to compare against (an older snapshot, a fixture) nothing can be "another" one.
+  const other = own !== null && parentHarnessId !== "" && own !== parentHarnessId ? `${harnessName(own)} · ` : "";
+  return `${other}${side.readOnly ? "Read-only" : "Prompt-only"}`;
+}
+
 /** The header's one summary badge: questions first, then active work, then hidden status news. */
 export interface ContextSummary {
   requests: number;
@@ -290,7 +310,9 @@ export interface ContextCard {
 }
 
 export interface ContextCardsInput {
-  chat: Pick<ChatSnapshot, "items" | "pending" | "delegated" | "lineage" | "workspace" | "context" | "sideChats">;
+  /** `harnessId` names the parent's harness, for a side chat row that runs on another one; the fixtures that
+   *  predate side chats on other harnesses leave it out. */
+  chat: Pick<ChatSnapshot, "items" | "pending" | "delegated" | "lineage" | "workspace" | "context" | "sideChats"> & { harnessId?: string };
   /** The project's comparisons as `/api/races` answered, or null before the read comes back. */
   races: RaceSummary[] | null;
   opinions: SecondOpinion[] | null;
@@ -383,7 +405,7 @@ export function contextCards(input: ContextCardsInput): ContextCard[] {
         return {
           key: `side:${side.id}`,
           title: side.title || "Side chat",
-          meta: side.interrupted ? "Stopped when awui restarted." : side.readOnly ? "Read-only" : "Prompt-only",
+          meta: sideChatMeta(side, chat.harnessId ?? "", (id) => id),
           status: readout,
           target: { kind: "side", sideId: side.id },
         };

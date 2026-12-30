@@ -21,7 +21,7 @@ import { contextTone } from "../context-tone.js";
 import { delegatedUsage } from "../context-insight.js";
 import { useProjectWork, type ProjectWork } from "../project-work.js";
 import { setDockSlot, useDockContents, useStatusInPanel } from "../status-place.js";
-import { contextSummary, endedJobs, jobEntries, jobInLatestTurn, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, summaryBadge, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
+import { contextSummary, endedJobs, jobEntries, jobInLatestTurn, jobReadout, raceCount, runEntries, runReadout, sideChatMeta, sideChatReadout, sideChatWantsAttention, summaryBadge, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
 
 export interface ContextActions {
   onOpenChat: (chatId: string) => void;
@@ -37,6 +37,8 @@ export interface ContextActions {
   /** Scroll the conversation to a request without auto-approving it. */
   onQuestions: () => void;
   onSubagents: (toolId: string) => void;
+  /** A harness's display name, for a side chat that runs on another harness than its parent's. */
+  harnessName: (id: string) => string;
 }
 
 export interface ContextRailProps extends ContextActions {
@@ -86,7 +88,7 @@ function ChapterMarkView({ mark }: { mark: ChapterMark }) {
   );
 }
 
-export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, mode, onClose, onOpenChat, onSide, onNewSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents, part, given, shownJobs }: Props) {
+export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, mode, onClose, onOpenChat, onSide, onNewSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents, part, given, shownJobs, harnessName }: Props) {
   // Activity changes groups and badges, not whether the surface covers the work beside it.
   const panelRef = useRef<HTMLElement | null>(null);
   // but a person's later fold of it stays put. An explicit saved fold has the same precedence.
@@ -282,7 +284,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         <ContextList>
           {sides.map((side) => {
             const readout = sideChatReadout(side.status);
-            return <ContextRow key={side.id} icon={<IconChat size={13} />} title={side.title || "Side chat"} meta={side.interrupted ? "Stopped when awui restarted." : side.readOnly ? "Read-only" : "Prompt-only"} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label={`Open ${side.title || "side chat"}`} onClick={() => onSide(side)}><IconArrowRight size={13} /></ContextRowButton>} />;
+            return <ContextRow key={side.id} icon={<IconChat size={13} />} title={side.title || "Side chat"} meta={sideChatMeta(side, chat.harnessId, harnessName)} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label={`Open ${side.title || "side chat"}`} onClick={() => onSide(side)}><IconArrowRight size={13} /></ContextRowButton>} />;
           })}
         </ContextList>
         <button type="button" className="context-foot-button" onClick={onNewSide}><IconPlus size={12} />New side chat</button>

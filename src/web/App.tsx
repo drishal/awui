@@ -3136,6 +3136,7 @@ export function App() {
 
   // What the Active work cards do, wherever they are drawn: the panel beside the chat, its sheet, or the status island.
   const contextActions: PanelActions = {
+    harnessName: tabHarnessName,
     activeChapterId: activeChapter,
     onChapter: (id) => {
       // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
@@ -3935,6 +3936,7 @@ export function App() {
                 return (await fetchSession(s, target)).snapshot;
               }}
               draftRef={sideDraft}
+              onNewSideChat={() => setSideForm({ turn: null })}
               onMakeMain={makeMain}
               onOpenChat={(id) => void openChatById(id)}
               onBringBack={(id) => void bringBack(id)}

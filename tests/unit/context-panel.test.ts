@@ -1,7 +1,7 @@
 // Derived rail facts: each worker/job is meaningful only at its native-call scope.
 import { describe, expect, it } from "vitest";
-import { contextCards, contextSummary, endedJobs, gitSummary, gitSummaryLine, islandPanel, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, summaryBadge, taskAttention, taskReadout, tokenCount, usageAction, validatedFolds, type JobSummary, type RunSummary } from "../../src/web/context-panel.js";
-import type { ChatItem, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion, ChatSnapshot } from "../../src/shared/protocol.js";
+import { contextCards, contextSummary, endedJobs, gitSummary, gitSummaryLine, islandPanel, jobReadout, raceCount, runEntries, runReadout, sideChatMeta, sideChatReadout, summaryBadge, taskAttention, taskReadout, tokenCount, usageAction, validatedFolds, type JobSummary, type RunSummary } from "../../src/web/context-panel.js";
+import type { ChatItem, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion, SideChatSummary, ChatSnapshot } from "../../src/shared/protocol.js";
 
 describe("context facts from real per-chat tool state", () => {
   it("deduplicates repeated async wait views, using each report's own call id", () => {
@@ -150,7 +150,7 @@ describe("the project line the summary card draws", () => {
 });
 
 describe("the Side chats card", () => {
-  const side = (over: Record<string, unknown> = {}) => ({
+  const side = (over: Record<string, unknown> = {}): SideChatSummary => ({
     id: "side-1",
     chatId: "child-1",
     sessionId: "fake:child-1",
@@ -197,6 +197,15 @@ describe("the Side chats card", () => {
     const row = cards.find((c) => c.id === "sideChats")?.rows[0];
     expect(row?.meta).toBe("Stopped when awui restarted.");
     expect(row?.status).toEqual({ tone: "waiting", word: "Needs attention" });
+  });
+  it("names the harness of a side chat that runs on another one, and never the parent's own", () => {
+    // The part of the namespaced session id before the first colon is the harness; a native id may carry colons of its own.
+    const other = side({ sessionId: "fake-b:child:2", readOnly: false });
+    expect(sideChatMeta(other, "fake", (id) => (id === "fake-b" ? "Fake B" : id))).toBe("Fake B · Prompt-only");
+    expect(sideChatMeta(side({ sessionId: "fake:child:1" }), "fake", (id) => id)).toBe("Read-only");
+    // No session yet, or no parent harness to compare against: the row keeps its own two words.
+    expect(sideChatMeta(side({ sessionId: null }), "fake", (id) => id)).toBe("Read-only");
+    expect(sideChatMeta(side({ sessionId: "fake-b:child:2" }), "", (id) => id)).toBe("Read-only");
   });
 
   it("is left out when there are no side chats", () => {
