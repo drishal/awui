@@ -369,14 +369,14 @@ pub fn panel(s: &State, width: f32, files: &[FileChanges], marks: &OriginMarks) 
     let head = row()
         .key("pane-head")
         .w_full()
-        .h(52.0)
-        .pl(18.0)
-        .pr(10.0)
+        .h(crate::open_chats_ui::first_row_h(s))
+        .pl(12.0)
+        .pr(12.0)
         .gap(10.0)
         .center_y()
         .child(icon("mark", icons::CHECK_SQUARE, 15.0, t.muted))
         .child(
-            col().grow(1.0).min_w(0.0).gap(1.0)
+            row().grow(1.0).min_w(0.0).gap(8.0).center_y()
                 .child(text("Review comments").font(theme::title()).color(t.text))
                 .child(text({
                     let (open, resolved) = s.review_ui.counts();
@@ -387,7 +387,7 @@ pub fn panel(s: &State, width: f32, files: &[FileChanges], marks: &OriginMarks) 
         .child(crate::ui::icon_button("close-review", icons::X, "Close review comments", t.muted, t).on_press(|s: &mut State| s.close_file()));
     let scroll = col().key("review-comments-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
         .child(body(s, width, files, marks))
-        .child(send_card(s, files));
+        .child(col().w_full().px(12.0).pb(12.0).child(send_card(s, files)));
     crate::code_ui::frame(t, col().key("review-comments-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(scroll).on_escape(|s: &mut State, _tx| {
         // Esc first cancels only this line's draft, matching the web editor's stopPropagation.
         if s.review_ui.draft.take().is_none() { s.close_file(); }

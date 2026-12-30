@@ -387,7 +387,7 @@ pub fn panel(s: &State, width: f32) -> El {
     let showing_source = doc.source || kind.as_ref().is_none_or(|kind| kind.format != awui_view::document_reader::DocumentFormat::Markdown && kind.format != awui_view::document_reader::DocumentFormat::Table);
     let headings = if !showing_source { doc.headings() } else { Vec::new() };
 
-    let head = row().key("document-head").w_full().px(12.0).py(8.0).gap(8.0).center_y()
+    let head = row().key("document-head").w_full().h(crate::open_chats_ui::first_row_h(s)).px(12.0).gap(8.0).center_y()
         .child(icon("document-mark", icons::FILE, 16.0, t.muted))
         .child(text(path.clone().unwrap_or_else(|| "Read a document".into())).key("document-title").font(theme::body()).color(t.text).truncate().grow(1.0).min_w(0.0))
         .child(icon_button("document-close", icons::X, "Close document", t.muted, t).on_press(|s: &mut State| s.close_file()));
@@ -407,6 +407,7 @@ pub fn panel(s: &State, width: f32) -> El {
     let mut body = col().key("document-reader").w(width).h_full().min_w(0.0)
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_file())
         .child(head)
+        .child(crate::ui::hairline(t))
         .child(col().key("document-search-wrap").w_full().px(12.0).pt(12.0).pb(7.0).gap(7.0).child(search_box)
             .child(text("Markdown · Text · JSON · CSV · TSV").key("document-filters").font(theme::label()).color(t.muted).pl(2.0)));
 

@@ -8,7 +8,7 @@ use awui_view::context_panel::{SideChatSummary, side_chat_readout};
 use serde_json::Value;
 use crate::r2::{Destination, Reply};
 use crate::theme::{self, Theme};
-use crate::ui::{HEADER_H, TAB_H, icon, icon_button, icon_button_sized, icons};
+use crate::ui::{HEADER_H, icon, icon_button, icon_button_sized, icons};
 use crate::State;
 
 const ALL: &str = "side-tabs-all";
@@ -260,7 +260,7 @@ pub(crate) enum Discard { #[default] No, Asked, Busy }
 /// The strip: one row with the page's own first row, which is its header while its strip is folded.
 pub(crate) fn strip(s: &State, t: &Theme) -> El {
     let (tabs, here) = (tabs(s), here(s));
-    let tab_h = if crate::open_chats_ui::strip_height(s) > 0.0 { TAB_H } else { HEADER_H - 1.0 };
+    let tab_h = crate::open_chats_ui::first_row_h(s);
     let sides = listed(s);
     // As the app's own strip: every tab narrows toward a readable floor, then the strip scrolls.
     let room = rune::memo::layout_with("side-strip", |r| r[2]).unwrap_or(480.0) - if sides.is_empty() { 76.0 } else { 104.0 };

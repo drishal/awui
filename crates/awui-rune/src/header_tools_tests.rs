@@ -324,8 +324,8 @@ fn document_terminal_context_and_split_all_take_the_active_box() {
         let glyph = elements.iter().find(|child| child.path == format!("{}/glyph/#0", el.path)).expect("the 16px vector glyph is drawn");
         assert_eq!(glyph.rect, [el.rect[0] + 8.0, el.rect[1] + 8.0, 16.0, 16.0], "{key}'s 16px icon remains centred");
         let boxed: Vec<&str> = elements.iter().filter_map(|el| el.key.as_deref().filter(|key| key.starts_with("head-tool-") && el.fill == rt.state.theme.text.alpha(0.12))).collect();
-        let expected: &[&str] = if key == "document" { &["head-tool-document", "head-tool-context"] } else if key == "terminal" { &["head-tool-terminal", "head-tool-context"] } else if key == "github" { &["head-tool-github", "head-tool-context"] } else if key == "split" { &["head-tool-terminal", "head-tool-context", "head-tool-split"] } else { &["head-tool-document", "head-tool-context"] };
-        assert_eq!(boxed, expected, "the work pane and any Context/split panes are the only active tools");
+        let expected: &[&str] = if key == "document" { &["head-tool-document", "head-tool-context"] } else if key == "terminal" { &["head-tool-terminal", "head-tool-context"] } else if key == "github" { &["head-tool-github", "head-tool-context"] } else if key == "split" { &["head-tool-context", "head-tool-split"] } else { &["head-tool-document", "head-tool-context"] };
+        assert_eq!(boxed, expected, "the work pane and any Context/split panes are the only active tools; two panes fold the project tools into the menu");
     }
 }
 

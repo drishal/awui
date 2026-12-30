@@ -8152,6 +8152,8 @@ fn main() {
                 s.github.pr_busy = Some("draft");
             }),
             ("terminal", |s| s.open_terminal()),
+            ("terminal-strip", |s| { scene_tabs(s, false); s.open_terminal(); }),
+            ("terminal-strip-light", |s| { scene_tabs(s, false); s.open_terminal(); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("terminal-select", |s| {
                 s.open_terminal();
                 s.term.selection = Some(((1, 10), (3, 30)));

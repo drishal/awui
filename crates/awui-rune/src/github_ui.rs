@@ -774,24 +774,24 @@ fn project_remote(s: &State) -> String {
     format!("{project} · {}", host_path.trim_end_matches(".git"))
 }
 
-/// The pane's content at `width` (the slot less its well); `code_ui::frame` wraps it.
+/// The pane's content at `width` ; `code_ui::frame_kind` wraps it.
 pub fn panel(s: &State, width: f32) -> El {
     let t = &s.theme;
     let head = row()
         .key("pane-head")
         .w_full()
-        // The remote's two-line header is taller than the ordinary 44px single-purpose work headers.
-        .h(56.0)
+        .h(crate::open_chats_ui::first_row_h(s))
         .pl(12.0)
         .pr(12.0)
         .gap(10.0)
         .center_y()
         .child(icon("mark", icons::FORK, 15.0, t.muted))
         .child(
-            col()
+            row()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(8.0)
+                .center_y()
                 .child(text("GitHub").font(theme::title()).color(t.text))
                 .child(text(project_remote(s)).font(theme::label()).color(t.muted).truncate()),
         )

@@ -1111,8 +1111,9 @@ fn chat_header(s: &State) -> El {
             .center_y()
             .min_w(0.0)
             .shrink()
-            .child(breadcrumb_project(s, t, false))
-            .child(text("/").font(theme::header_project()).color(t.faint()))
+            // A squeezed chat's title takes the project's room (`header.css`): the sidebar still names it.
+            .children((!header_narrow()).then(|| breadcrumb_project(s, t, false)))
+            .children((!header_narrow()).then(|| text("/").font(theme::header_project()).color(t.faint())))
             // The title ellipsizes: `min_w(0)` + `shrink` (the composer's truncating texts'
             // pattern) let the crumb shrink it, so a long title cannot push the header tools
             // past the header's right edge, over another header button, where two buttons would
@@ -1148,9 +1149,14 @@ fn chat_header(s: &State) -> El {
 /// the More menu (`menus_ui`), the way the web's header collapses its own row.
 pub(crate) const HEADER_NARROW: f32 = 640.0;
 
-/// Whether the header is a phone's. The window decides, as the web's media query does: the left half of a split is
-/// narrow too, and keeps its tools.
-pub(crate) fn header_narrow() -> bool { window_width() <= HEADER_NARROW }
+/// The same for a chat squeezed by the splits beside it, where the header's own width decides (the web's
+/// `@container chathead (width < 480px)`): it keeps its one line, so it can go narrower than a phone's window.
+const HEADER_SQUEEZED: f32 = 480.0;
+
+/// Whether the header folds its project tools into the More menu: a phone's window, or a chat with little room left.
+pub(crate) fn header_narrow() -> bool {
+    window_width() <= HEADER_NARROW || rune::memo::layout_with("chat-header", |rect| rect[2]).is_some_and(|width| width > 0.0 && width < HEADER_SQUEEZED)
+}
 
 /// Only a chat long enough for the rail earns one: the web client's own threshold.
 const RAIL_MIN_PROMPTS: usize = 3;

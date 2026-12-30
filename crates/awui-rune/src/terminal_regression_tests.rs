@@ -19,16 +19,14 @@ fn a_fractional_scale_draws_whole_device_pixel_cells() {
     assert_eq!(Pitch::at(1.5).w, 11.0 / 1.5);
     assert_eq!(Pitch::at(2.0), Pitch { w: 7.5, h: 17.0, scale: 2.0 });
     // A scaled pitch fits fewer whole cells in the same box, and the same scale gives the same fit.
-    // 700 - 24 frame - 2*14 pad = 648 pt: 648/7.5 = 86 columns at 1x, 648/7.2 = 90 -> 90/1.25... the
-    // fitter floors the point count over the drawn pitch, so 1.25x fits 86 (90 * 7.2 = 648 exactly).
     let (whole_w, whole_h) = crate::terminal_ui::cells_for_at(700.0, 800.0, 1.0);
-    assert_eq!(whole_w, 81, "(700 - 44 - 2*14) / 7.5 = 81 columns at 1x, the terminal's existing frame measurement");
-    assert_eq!(whole_h, 38, "(800 - 24 - 44 header - 28) / 17 rows at 1x");
+    assert_eq!(whole_w, 84, "(700 - 2*14) / 8 = 84 columns at 1x: a split has no frame to take off");
+    assert_eq!(whole_h, 42, "(800 - 44 header - 28) / 17 rows at 1x");
     let (scaled_w, scaled_h) = crate::terminal_ui::cells_for_at(700.0, 800.0, 1.25);
     // The drawn pitch is smaller in points at a high scale, so more columns fit the same box; the
-    // invariant is that the drawn grid fits inside it: 90 * 7.2 = 648 = the box's inner width.
-    assert!(f32::from(scaled_w) * Pitch::at(1.25).w <= 700.0 - 24.0 - 2.0 * 14.0 + 0.01, "{scaled_w} columns overflow the box at 1.25x");
-    assert!(f32::from(scaled_h) * Pitch::at(1.25).h <= 800.0 - 24.0 - 44.0 - 2.0 * 14.0 + 0.01, "{scaled_h} rows overflow the box at 1.25x");
+    // invariant is that the drawn grid fits inside it.
+    assert!(f32::from(scaled_w) * Pitch::at(1.25).w <= 700.0 - 2.0 * 14.0 + 0.01, "{scaled_w} columns overflow the box at 1.25x");
+    assert!(f32::from(scaled_h) * Pitch::at(1.25).h <= 800.0 - 44.0 - 2.0 * 14.0 + 0.01, "{scaled_h} rows overflow the box at 1.25x");
     assert_eq!(crate::terminal_ui::cells_for_at(700.0, 800.0, 1.25), (scaled_w, scaled_h), "the same scale gives the same fit");
     // Hit testing measures the drawn cell: 9.5 pt is inside the second 7.2 pt column.
     let (_, grid) = crate::terminal_ui::sample(20, 4);

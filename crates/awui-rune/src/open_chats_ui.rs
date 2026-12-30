@@ -38,6 +38,10 @@ pub(crate) fn strip_shown(s: &State) -> bool { open_chats::strip_shown(place(s),
 /// How much of the chat's column the strip takes.
 pub(crate) fn strip_height(s: &State) -> f32 { if strip_shown(s) { ui::TAB_H } else { 0.0 } }
 
+/// How tall the window's first row is, less the hairline under it: the strip, else the chat's header. A pane beside the
+/// chat starts with a row of this height, so one line runs across both.
+pub(crate) fn first_row_h(s: &State) -> f32 { if strip_shown(s) { ui::TAB_H } else { ui::HEADER_H - 1.0 } }
+
 /// Whether the sidebar has the list: only while there is another chat to go to.
 fn listed(s: &State) -> bool { place(s) == OpenChatsPlace::Sidebar && open_chats::has_others(&s.tab_lifecycle.state) }
 

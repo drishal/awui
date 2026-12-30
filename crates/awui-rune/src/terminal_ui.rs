@@ -48,6 +48,7 @@ impl Pitch {
     }
 }
 const PAD: f32 = 14.0;
+/// The head and its hairline at their tallest; under a tab strip they are 6 px shorter, which the grid leaves as air.
 const HEAD_H: f32 = crate::ui::HEADER_H;
 
 /// The double-click interval: a press within this of the last one, in the same cell, carries
@@ -602,24 +603,14 @@ fn paste(_s: &mut State, tx: &mut rune::Tx) {
     });
 }
 
-/// How many cells fit the pane: its inner width less the padding, and the window's height less the head.
-/// How many cells fit the work slot: its outer width, and the window's height minus the occupied header.
+/// How many cells fit a pane this wide in a window this high: the pane is flush from the window's top to its bottom.
 pub fn cells_for(pane_width: f32, window_height: f32) -> (u16, u16) {
     cells_for_at(pane_width, window_height, 1.0)
 }
 
 /// `cells_for` at a device scale: the drawn pitch is whole device pixels, so a scaled window fits fewer cells.
 pub fn cells_for_at(pane_width: f32, window_height: f32, scale: f32) -> (u16, u16) {
-    cells_for_slot_at(pane_width, window_height - crate::ui::HEADER_H, scale)
-}
-
-/// The same fitter against an explicitly measured work slot, without a window-relative guess.
-fn cells_for_slot_at(pane_width: f32, slot_height: f32, scale: f32) -> (u16, u16) {
-    let pitch = Pitch::at(scale);
-    let frame = if crate::ui::narrow() { 0.0 } else { 24.0 };
-    let cols = ((pane_width - frame - 2.0 * PAD) / pitch.w).floor().max(10.0);
-    let rows = ((slot_height - frame - HEAD_H - 2.0 * PAD) / pitch.h).floor().max(4.0);
-    (cols.min(400.0) as u16, rows.min(120.0) as u16)
+    cells_for_rect(pane_width, window_height, scale)
 }
 
 /// How many cells fit a measured pane rect (the layout pass's own box, the web's ResizeObserver
@@ -710,7 +701,7 @@ fn screen_view(s: &State, grid: &Grid) -> El {
     lines
 }
 
-/// The pane's content at `width`; `code_ui::frame` wraps it.
+/// The pane's content at `width`; `code_ui::frame_kind` wraps it.
 /// The strip naming the open terminals (`terminal.css`'s `.terminal-tabs`): flush segments with a hairline
 /// between them, the active one's word in the text ink over a 2 px accent rule. Drawn only with more than
 /// one terminal open, as the web draws it.
@@ -786,7 +777,7 @@ fn new_menu(s: &State, width: f32) -> El {
     let menu_w = (width - 20.0).clamp(200.0, 300.0);
     let x = (width - menu_w - 10.0).max(10.0);
     el()
-        .absolute(x, HEAD_H + tm.strip_h() + 6.0)
+        .absolute(x, crate::open_chats_ui::first_row_h(s) + 1.0 + tm.strip_h() + 6.0)
         .w(menu_w)
         .child(crate::github_ui::card(t, "term-new-menu", vec![col().w_full().px(14.0).py(12.0).child(body)]))
 }
@@ -844,7 +835,7 @@ pub fn panel(s: &State, width: f32) -> El {
     let mut head = row()
         .key("pane-head")
         .w_full()
-        .h(HEAD_H)
+        .h(crate::open_chats_ui::first_row_h(s))
         .pl(12.0)
         .pr(12.0)
         .gap(10.0)
@@ -1044,8 +1035,8 @@ mod tests {
     #[test]
     fn the_pane_fits_whole_cells_inside_its_padding() {
         let (cols, rows) = cells_for(640.0, 900.0);
-        assert!(f32::from(cols) * CELL_W <= 640.0 - 18.0 - 2.0 * PAD);
-        assert!(f32::from(rows) * CELL_H <= 900.0 - 16.0 - HEAD_H - 2.0 * PAD);
+        assert!(f32::from(cols) * CELL_W <= 640.0 - 2.0 * PAD);
+        assert!(f32::from(rows) * CELL_H <= 900.0 - HEAD_H - 2.0 * PAD);
         assert_eq!(cells_for(50.0, 50.0), (10, 4));
     }
 

@@ -162,7 +162,7 @@ fn a_linked_terminal_creates_through_the_same_route_with_its_target() {
 }
 
 #[test]
-fn inset_work_frames_keep_their_twelve_pixel_boundary_and_fourthy_four_pixel_headers() {
+fn work_panes_are_flush_splits_level_with_the_first_row() {
     let mut s = State::new();
     s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "frame-chat", serde_json::json!({"chatId": "frame-chat", "sessionId": "fake:frame-chat", "harnessId": "fake", "title": "Showcase", "status": "idle", "workspace": {"id": "demo", "name": "alpha", "path": "/demo"}, "items": [], "pending": []})));
@@ -176,17 +176,20 @@ fn inset_work_frames_keep_their_twelve_pixel_boundary_and_fourthy_four_pixel_hea
     let face = by_key(&rt.elements(), "file-pane").rect;
     let head = by_key(&rt.elements(), "pane-head").rect;
     assert_eq!(slot[0] - centre[0] - centre[2], 0.0, "the work slot occupies its shared boundary: {centre:?}, {slot:?}");
-    assert_eq!((slot[1] + slot[3]) - (face[1] + face[3]), 12.0, "the bottom edge has the same inset");
-    assert_eq!((face[0] - slot[0], face[1] - slot[1]), (12.0, 12.0), "the rounded face insets every edge");
-    assert_eq!(head[3], crate::ui::HEADER_H, "the ordinary terminal header matches the web: {head:?}");
+    assert_eq!((face, slot[1], slot[3]), (slot, 0.0, 900.0), "a split, never a card: the pane fills its slot from the window's top to its bottom");
+    assert_eq!((head[1], head[3] + 1.0), (0.0, crate::ui::HEADER_H), "its head and the hairline under it are one row with the chat's header: {head:?}");
     rt.update(|s, _| s.open_github());
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    let elements = rt.elements();
-    let github = by_key(&elements, "pane-head");
-    assert!(github.rect[3] >= 44.0, "the GitHub two-line remote header is not squeezed below the shared height");
+    assert_eq!(by_key(&rt.elements(), "pane-head").rect[3] + 1.0, crate::ui::HEADER_H, "GitHub's head is the same row");
+    // With a tab strip over the chat the window's first row is the strip, and the pane's head is level with that.
+    rt.update(|s, _| s.adopt_native_session(crate::session::Session::recorded("http://127.0.0.1:1", "other-chat", serde_json::json!({"chatId": "other-chat", "sessionId": "fake:other-chat", "harnessId": "fake", "title": "Other", "status": "idle", "workspace": {"id": "demo", "name": "alpha", "path": "/demo"}, "items": [], "pending": []}))));
+    rt.update(|s, _| s.open_terminal());
+    for _ in 0..60 { rt.frame(1.0 / 60.0); }
+    let (strip, head) = (by_key(&rt.elements(), "tabs").rect, by_key(&rt.elements(), "pane-head").rect);
+    assert_eq!((strip[1], strip[3]), (head[1], head[3]), "one first row across the split: {strip:?}, {head:?}");
     rt.set_viewport((390.0, 844.0), 1.0);
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    let slot = by_key(&rt.elements(), "file-slot-github").rect;
+    let slot = by_key(&rt.elements(), "file-slot-terminal").rect;
     let face = by_key(&rt.elements(), "file-pane").rect;
     assert_eq!((slot[0], face[0], slot[2], face[2]), (0.0, 0.0, 390.0, 390.0), "a phone keeps the work body full width: {slot:?}, {face:?}");
 }

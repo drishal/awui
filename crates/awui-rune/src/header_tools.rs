@@ -76,7 +76,8 @@ fn shown_tools(s: &State) -> Vec<HeaderTool> {
             // Commands, so the context button still opens the sheet on a narrow screen.
             // With Live Island there is no panel to show; its usage ring still stands in for the composer's.
             HeaderTool::Context => session && (!crate::context_ui::in_island(s) || usage_fallback(s)),
-            HeaderTool::Split => session && !narrow && split_fits(),
+            // A window this wide is never a phone: a chat squeezed by its panes keeps the one tool that closes a pane.
+            HeaderTool::Split => session && split_fits(),
             HeaderTool::Commands => !narrow,
             HeaderTool::Menu => true,
         })

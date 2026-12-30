@@ -186,7 +186,7 @@ fn fits(s: &State) -> bool {
     match work(s) {
         None => true,
         Some("side") => false,
-        Some(kind) => !crate::ui::narrow() && room(s) >= 480.0 + awui_view::pane_widths::pane_min(kind).unwrap_or_default() as f32 + 24.0 + 420.0,
+        Some(kind) => !crate::ui::narrow() && room(s) >= 480.0 + awui_view::pane_widths::pane_min(kind).unwrap_or_default() as f32 + if kind == "context" { 24.0 } else { 0.0 } + 420.0,
     }
 }
 

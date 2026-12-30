@@ -972,7 +972,7 @@ pub(crate) fn resizer(t: &Theme, kind: &'static str) -> El {
         .focus_fill(t.accent.alpha(0.16))
         .no_focus_ring()
         // The split's line is one with the hairlines it meets; a card's handle is a grip in the open.
-        .child(el().absolute(0.0, 0.0).w(if kind == "side" { 1.0 } else { 2.0 }).h_full().fill(t.hairline()))
+        .child(el().absolute(0.0, 0.0).w(if kind == "context" { 2.0 } else { 1.0 }).h_full().fill(t.hairline()))
         .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
             tx.instant();
             match d.phase {
@@ -1047,51 +1047,29 @@ pub(crate) fn terminal_fit_width(s: &State) -> f32 {
     if window < awui_view::sidebar_layout::PHONE_BELOW as f32 { window } else { pane_width_in(s, "terminal") }
 }
 
-/// The chat beside: the window's other half, flush to its edges with one line between them (`.side-pane-slot`), never a card.
-/// It is as wide as the card's slot was, and comes and goes on the same motion.
-pub(crate) fn split(t: &Theme, body: El) -> El {
-    let slot = el().key(slot_key("side")).w(slot_width("side")).h_full().fill(t.bg)
-        .child(row().key("side-split").w_full().h_full().child(body));
-    let slot = if crate::ui::narrow() { slot } else { slot.child(resizer(t, "side")) };
+/// A pane beside the chat (the chat beside, the terminal, GitHub, a document, a file, a review): a split of the window, flush
+/// to its edges with one line between them (`.side-pane-slot`), never a card. `key` names what the split holds.
+fn split_as(t: &Theme, kind: &'static str, key: &'static str, body: El) -> El {
+    let slot = el().key(slot_key(kind)).w(slot_width(kind)).h_full().fill(t.bg)
+        .child(row().key(key).w_full().h_full().child(body));
+    let slot = if crate::ui::narrow() { slot } else { slot.child(resizer(t, kind)) };
+    // The web's pane beside the chat (`usePane`/`pane-in`): it lands from its edge, 16 px out on the open spring, and leaves
+    // the same way quick and never sprung. The exiting slot leaves layout at once, so the chat reflows once.
     slot.transition(rune::Transition::offset(16.0, 0.0).combined(rune::Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .on_layout_tx(move |s: &mut State, [_, _, width, _], tx| { tx.live_only(); record_drawn(s, "side", width); })
-}
-
-/// Work is a rounded card 12 px from its occupied row boundaries. On a phone it keeps full width and
-/// loses the exterior insets; no gap or frame styling leaks into the content module.
-pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
-    let pad = if crate::ui::narrow() { 0.0 } else { 12.0 };
-    el()
-        .key(slot_key(kind))
-        .w(slot_width(kind))
-        .h_full()
-        .padding(pad)
-        .fill(t.bg)
-        .child(resizer(t, kind))
-        .child(
-            row()
-                .key("file-pane")
-                .w_full()
-                .h_full()
-                .radius(16.0)
-                .clip_rounded(16.0)
-                .border(1.0, t.hairline())
-                .fill(t.surface)
-                .child(body),
-        )
         .on_layout_tx(move |s: &mut State, [_, _, width, _], tx| { tx.live_only(); record_drawn(s, kind, width); })
-        // The web's pane beside the chat (`usePane`/`pane-in`): it lands from its edge,
-        // 16 px out on the open spring, and leaves the same way quick and never sprung.
-        // The exiting slot leaves layout at once, so the chat reflows once.
-        .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
 }
 
-/// The viewer occupies the same work slot as the context panel, with a centred 12px card inside.
+/// The chat beside.
+pub(crate) fn split(t: &Theme, body: El) -> El { split_as(t, "side", "side-split", body) }
+
+/// A pane of the page: every kind but the chat beside.
+pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El { split_as(t, kind, "file-pane", body) }
+
+/// The page's own pane, in the same slot whatever it shows.
 pub(crate) fn panel(s: &State, layer: &mut Vec<El>) -> El {
-    let width = slot_width(slot_kind(s)) - if crate::ui::narrow() { 0.0 } else { 24.0 };
+    let width = slot_width(slot_kind(s));
     match s.file_open {
         Some(crate::FileOpen::Review) => review_panel(s, width),
         Some(crate::FileOpen::Github) => crate::github_ui::panel(s, width),
@@ -1099,13 +1077,11 @@ pub(crate) fn panel(s: &State, layer: &mut Vec<El>) -> El {
         Some(crate::FileOpen::Document(_)) => crate::document_ui::panel(s, width),
         _ => file_panel(s, width, layer),
     }
-    .offset(0.0, crate::ui::HEADER_H)
-    // The shared header-height is the work slot's occupied top: reserve no second available-height calculation.
-    .h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::HEADER_H)
 }
 
-fn head(t: &Theme, title: &str, file: bool) -> El {
-    row().key("pane-head").w_full().h(crate::ui::HEADER_H).pl(12.0).pr(12.0).gap(10.0).center_y()
+fn head(s: &State, title: &str, file: bool) -> El {
+    let t = &s.theme;
+    row().key("pane-head").w_full().h(crate::open_chats_ui::first_row_h(s)).pl(12.0).pr(12.0).gap(10.0).center_y()
         .child(icon("mark", icons::FILE, 15.0, t.muted))
         .child(text(title.to_owned()).font(if file { theme::mono_target() } else { theme::title() }).color(t.text).truncate().grow(1.0).min_w(0.0))
         .child(icon_button("close-file", icons::X, "Close file viewer", t.muted, t).on_press(|s: &mut State| s.close_file()))
@@ -1329,7 +1305,7 @@ fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, render
         actions = actions.child(row().key("file-changed-chip").role("text").label(format!("Changed in this chat, {} additions, {} deletions", marks.added, marks.removed)).help("The lines this chat's edits added are marked")
             .h(28.0).px(10.0).radius(8.0).center_y().gap(6.0).fill(srgb_mix(t.surface, t.ok, 0.13))
             .child(text("Changed in this chat").font(TextStyle::new(12.0, 550.0).lh(16.0)).color(t.text))
-            .child(text(badge).key("file-changed-badge").font(theme::mono_small()).color(t.ok)));
+            .child(text(badge).key("file-changed-badge").font(theme::mono_small().lh(16.0)).color(t.ok)));
     }
     let beside = awui_view::document_reader::document_kind(&view.path).is_some();
     if beside {
@@ -1368,14 +1344,14 @@ fn file_header(s: &State, width: f32, layer: &mut Vec<El>) -> El {
     let mut head = col().key("file-head").w_full();
     if search_open && !phone {
         head = head.child(
-            row().key("file-head-row").w_full().h(48.0).px(12.0).gap(8.0).center_y()
+            row().key("file-head-row").w_full().h(crate::open_chats_ui::first_row_h(s)).px(12.0).gap(8.0).center_y()
                 .child(mark)
                 .child(el().grow(1.0).min_w(0.0).child(search_box(s)))
                 .child(actions),
         );
     } else {
         head = head.child(
-            row().key("file-head-row").w_full().h(48.0).px(12.0).gap(8.0).center_y()
+            row().key("file-head-row").w_full().h(crate::open_chats_ui::first_row_h(s)).px(12.0).gap(8.0).center_y()
                 .child(mark)
                 .child(title)
                 .child(actions),
@@ -1389,7 +1365,7 @@ fn file_header(s: &State, width: f32, layer: &mut Vec<El>) -> El {
             let kind = awui_view::preview::preview_kind(&view.path);
             let rendered_preview = s.file_viewer.preview && !view.binary && view.text.is_some()
                 && matches!(kind, Some(awui_view::preview::PreviewKind::Markdown | awui_view::preview::PreviewKind::Html));
-            head = head.child(file_toolbar(s, file, view, rendered_preview, width));
+            head = head.child(hairline(t)).child(file_toolbar(s, file, view, rendered_preview, width));
         }
     }
     head = head.child(hairline(t));
@@ -1709,7 +1685,7 @@ pub(crate) fn review_panel(s: &State, width: f32) -> El {
         .child(mode_button(t, "split", "Split", s.review_pane.split))
         .child(mode_button(t, "comments", "Comments", false));
     frame(t, col().key("review-body").w(width).h_full().min_w(0.0)
-        .child(head(t, "Review changes", false)).child(controls).child(hairline(t)).child(body))
+        .child(head(s, "Review changes", false)).child(controls).child(hairline(t)).child(body))
 }
 
 fn mode_button(t: &Theme, key: &'static str, label: &'static str, selected: bool) -> El {
