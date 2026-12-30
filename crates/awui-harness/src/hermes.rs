@@ -322,6 +322,21 @@ fn started_process(name: &str, value: &Value) -> Option<Value> {
     (result["output"] == "Background process started" || result["status"] == "yielded_to_background").then(|| json!({ "session_id": id }))
 }
 
+/// Hermes's own desktop asks this often while a process runs.
+const PROCESS_POLL: Duration = Duration::from_secs(5);
+
+/// How the processes in `watched` stand in a `process.list` answer: the ones that ended, or that Hermes no longer knows.
+fn ended_processes(processes: &[Value], watched: &std::collections::BTreeSet<String>) -> Vec<crate::jobs::BackgroundJob> {
+    watched.iter().filter_map(|id| {
+        let row = processes.iter().find(|row| row["session_id"] == id.as_str());
+        if row.is_some_and(|row| row["status"] != "exited") { return None }
+        let row = row.unwrap_or(&Value::Null);
+        let state = if row.is_null() || row["completion_reason"] == "killed" { "stopped" } else { "completed" };
+        let output = ["output_tail", "output_preview"].iter().map(|field| str_of(row.get(*field))).find(|text| !text.is_empty()).unwrap_or_default();
+        Some(crate::jobs::ended_job(id, state, &str_of(row.get("command")), "", row["exit_code"].as_i64(), &output))
+    }).collect()
+}
+
 /// Whether a transcript row is a prompt the page shows as the person's own.
 fn is_prompt(row: &Value) -> bool {
     row.get("role").and_then(Value::as_str) == Some("user") && !str_of(row.get("text")).is_empty()
@@ -557,6 +572,9 @@ struct Core {
     pending: HashMap<String, Pending>,
     model_confirms: u64,
     disposed: bool,
+    /// The background processes this chat started that have not ended, by Hermes's id, and whether a thread asks after them.
+    processes: std::collections::BTreeSet<String>,
+    watching: bool,
 }
 
 impl Default for Core {
@@ -584,6 +602,8 @@ impl Default for Core {
             pending: HashMap::new(),
             model_confirms: 0,
             disposed: false,
+            processes: Default::default(),
+            watching: false,
         }
     }
 }
@@ -740,7 +760,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
             if link.attached() {
                 let events_chat = Arc::clone(self);
                 let requests_chat = Arc::clone(self);
-                link.listen(Arc::new(move |params| events_chat.on_event(&params)), Arc::new(move |frame| requests_chat.on_request(&frame)));
+                link.listen(Arc::new(move |params| { events_chat.on_event(&params); events_chat.watch_processes(); }), Arc::new(move |frame| requests_chat.on_request(&frame)));
             }
             link.on_exit({
                 let chat = Arc::clone(self);
@@ -914,6 +934,30 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
 
     // ---- gateway events ------------------------------------------------------------------------
 
+    /// Hermes reports a process's end by telling its agent, which it does not do in a chat that was stopped: ask while
+    /// one runs.
+    fn watch_processes(self: &Arc<Self>) {
+        let Ok(mut core) = self.core.lock() else { return };
+        if core.watching || core.processes.is_empty() { return }
+        core.watching = true;
+        let chat = Arc::downgrade(self);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(PROCESS_POLL);
+            let Some(chat) = chat.upgrade() else { return };
+            // One started while Hermes answers is not in the answer.
+            let watched = chat.core.lock().map(|core| core.processes.clone()).unwrap_or_default();
+            let answer = chat.request("process.list", json!({ "session_id": chat.runtime() }));
+            let Ok(mut core) = chat.core.lock() else { return };
+            let ended = answer.ok().and_then(|answer| Some(ended_processes(answer["processes"].as_array()?, &watched))).unwrap_or_default();
+            let ended: Vec<_> = ended.into_iter().filter(|job| core.processes.remove(&job.id)).collect();
+            core.watching = !core.processes.is_empty() && !core.disposed;
+            let watching = core.watching;
+            drop(core);
+            if !ended.is_empty() { chat.emit(HarnessEvent::JobReports { jobs: ended.iter().map(crate::jobs::BackgroundJob::to_json).collect() }); }
+            if !watching { return }
+        });
+    }
+
     fn on_event(&self, params: &Value) {
         let kind = str_of(params.get("type"));
         let payload = params.get("payload").filter(|payload| payload.is_object()).cloned().unwrap_or(json!({}));
@@ -924,7 +968,10 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 self.emit(HarnessEvent::Busy);
                 // A background command that ended: Hermes tells the agent, which answers in a turn of its own.
                 if payload["display_kind"] == "process_complete" {
-                    for (n, job) in process_ends(&str_of(payload.get("text"))).iter().enumerate() { for event in crate::jobs::job_end_events(job, n == 0) { self.emit(event); } }
+                    for (n, job) in process_ends(&str_of(payload.get("text"))).iter().enumerate() {
+                        if let Ok(mut core) = self.core.lock() { core.processes.remove(&job.id); }
+                        for event in crate::jobs::job_end_events(job, n == 0) { self.emit(event); }
+                    }
                 }
                 let model = self.core.lock().ok().and_then(|core| core.info.get("model").and_then(Value::as_str).map(str::to_string));
                 self.emit(HarnessEvent::AssistantStart { model });
@@ -1015,8 +1062,9 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 let output = tool_output(payload.get("result_text").or_else(|| payload.get("result")).or_else(|| payload.get("summary")).unwrap_or(&Value::Null));
                 let is_error = payload.get("is_error").and_then(Value::as_bool) == Some(true)
                     || payload.get("result").and_then(|result| result.get("is_error")).and_then(Value::as_bool) == Some(true);
-                let details = crate::tool_diff::result_diff(&Value::Null, &output).map(|diff| json!({ "diff": diff.to_json() }))
-                    .or_else(|| started_process(&str_of(payload.get("name")), payload.get("result").or_else(|| payload.get("result_text")).unwrap_or(&Value::Null)));
+                let started = started_process(&str_of(payload.get("name")), payload.get("result").or_else(|| payload.get("result_text")).unwrap_or(&Value::Null));
+                if let Some(started) = &started && let Ok(mut core) = self.core.lock() { core.processes.insert(str_of(started.get("session_id"))); }
+                let details = crate::tool_diff::result_diff(&Value::Null, &output).map(|diff| json!({ "diff": diff.to_json() })).or(started);
                 self.emit(HarnessEvent::ToolEnd { tool_call_id: id, output, is_error, details });
             }
             "todo.updated" => {
@@ -1754,6 +1802,7 @@ impl StdioLink {
                     let params = frame.get("params").filter(|params| params.is_object()).cloned().unwrap_or(json!({}));
                     if params.get("type").and_then(Value::as_str) == Some("gateway.ready") { reading.mark_ready(); continue }
                     chat.on_event(&params);
+                    chat.watch_processes();
                     continue;
                 }
                 let Some(id) = frame.get("id") else { continue };
@@ -2922,6 +2971,24 @@ mod tests {
         crate::testing::run_background_job(&chat, true).await;
         crate::testing::expect_ended_job(&chat.live().unwrap().history(), true);
         chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_background_command_whose_end_hermes_never_reports_is_asked_after() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-silent");
+        scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        let job = || chat.items().iter().find_map(|item| item["jobs"].get(0).cloned()).unwrap_or_default();
+        chat.send("silent background");
+        crate::testing::until("a running job", || job()["status"] == "running").await;
+        crate::testing::until("the job's end", || job()["status"] == "done").await;
+        assert_eq!((&job()["exitCode"], &job()["output"]), (&json!(0), &json!("finished")));
+        chat.dispose("test");
+        let row = |id: &str, more: Value| { let mut row = json!({ "session_id": id, "command": "npm run dev" }); row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); row };
+        let list = [row("proc_a", json!({ "status": "running" })), row("proc_b", json!({ "status": "exited", "exit_code": 1 })), row("proc_c", json!({ "status": "exited", "completion_reason": "killed" }))];
+        let watched = ["proc_a", "proc_b", "proc_c", "proc_d"].map(String::from).into();
+        assert_eq!(ended_processes(&list, &watched).iter().map(|job| (job.id.as_str(), job.status)).collect::<Vec<_>>(), [("proc_b", "failed"), ("proc_c", "stopped"), ("proc_d", "stopped")]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

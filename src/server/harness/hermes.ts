@@ -561,6 +561,19 @@ function startedProcess(name: string, value: unknown): { session_id: string } | 
   return result.output === "Background process started" || result.status === "yielded_to_background" ? { session_id: str(result.session_id) } : undefined;
 }
 
+/** Hermes's own desktop asks this often while a process runs. */
+const PROCESS_POLL_MS = 5_000;
+
+/** How the processes in `watched` stand in a `process.list` answer: the ones that ended, or that Hermes no longer knows. */
+export function endedProcesses(processes: unknown[], watched: Iterable<string>): BackgroundJob[] {
+  return [...watched].flatMap((id) => {
+    const row = processes.filter(isObj).find((one) => one.session_id === id);
+    if (row && row.status !== "exited") return [];
+    const killed = !row || row.completion_reason === "killed";
+    return [endedJob(id, killed ? "stopped" : "completed", { label: str(row?.command), exitCode: row?.exit_code, output: str(row?.output_tail) || str(row?.output_preview) })];
+  });
+}
+
 /** Whether a transcript row is a prompt the page shows as the person's own. */
 const isPrompt = (row: Obj): boolean => row.role === "user" && str(row.text) !== "" && !MACHINE_KINDS.has(str(row.display_kind));
 
@@ -756,6 +769,9 @@ class HermesLiveChat implements LiveChat {
   /** An ordinary prompt is submitted and its turn has not started: the next start is its own, not a queued follow-up's. */
   private ownStart = false;
   private disposed = false;
+  /** The background processes this chat started that have not ended, by Hermes's id. */
+  private readonly processes = new Set<string>();
+  private processTimer: NodeJS.Timeout | undefined;
   /**
    * What waits behind the running turn: a follow-up Hermes runs as the next turn. A steer is not
    * listed: it shows at once as the person's own row, because Hermes gives no event for the tool
@@ -788,6 +804,26 @@ class HermesLiveChat implements LiveChat {
 
   subscribe(listener: HarnessEventListener): () => void {
     return this.hub.subscribe(listener);
+  }
+
+  /** Hermes reports a process's end by telling its agent, which it does not do in a chat that was stopped: ask while one runs. */
+  private watchProcess(id: string): void {
+    this.processes.add(id);
+    this.processTimer ??= setInterval(() => void this.pollProcesses(), PROCESS_POLL_MS).unref();
+  }
+
+  private async pollProcesses(): Promise<void> {
+    if (this.processes.size > 0 && !this.disposed) {
+      // One started while Hermes answers is not in the answer.
+      const watched = [...this.processes];
+      const answer = await this.rpc?.request<Obj>("process.list", { session_id: this.runtimeId }).catch(() => null);
+      const jobs = answer && Array.isArray(answer.processes) ? endedProcesses(answer.processes, watched).filter((job) => this.processes.has(job.id)) : [];
+      for (const job of jobs) this.processes.delete(job.id);
+      if (jobs.length > 0) this.emit({ type: "job_reports", jobs });
+    }
+    if (this.processes.size > 0 && !this.disposed) return;
+    clearInterval(this.processTimer);
+    this.processTimer = undefined;
   }
 
   private emit(event: HarnessEvent): void {
@@ -984,7 +1020,10 @@ class HermesLiveChat implements LiveChat {
         this.ownStart = false;
         this.emit({ type: "busy" });
         // A background command that ended: Hermes tells the agent, which answers in a turn of its own.
-        if (p.display_kind === "process_complete") processEnds(str(p.text)).forEach((job, n) => jobEndEvents(job, n === 0).forEach((event) => this.emit(event)));
+        if (p.display_kind === "process_complete") processEnds(str(p.text)).forEach((job, n) => {
+          this.processes.delete(job.id);
+          for (const event of jobEndEvents(job, n === 0)) this.emit(event);
+        });
         this.emit({ type: "assistant_start", ...(str(this.info.model) ? { model: str(this.info.model) } : {}) });
         break;
       case "message.delta": {
@@ -1082,6 +1121,7 @@ class HermesLiveChat implements LiveChat {
         // Hermes' gateway answers with text only; a JSON result may still carry a unified diff.
         const diff = resultDiff(undefined, output);
         const started = startedProcess(str(p.name), p.result ?? p.result_text);
+        if (started) this.watchProcess(started.session_id);
         this.emit({
           type: "tool_end",
           toolCallId: str(p.tool_id) || randomUUID(),
@@ -1632,6 +1672,7 @@ class HermesLiveChat implements LiveChat {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    clearInterval(this.processTimer);
     this.hub.clear();
     const rpc = this.rpc;
     this.rpc = null;

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
-import { HermesAdapter, hermesModelKey, liveHermesLinks, promptNamesThisChat, seedMessages, splitReasoningBlock, unwrapUntrustedToolResult } from "../../src/server/harness/hermes.js";
+import { endedProcesses, HermesAdapter, hermesModelKey, liveHermesLinks, promptNamesThisChat, seedMessages, splitReasoningBlock, unwrapUntrustedToolResult } from "../../src/server/harness/hermes.js";
 import { toSeed } from "../../src/server/harness/handoff.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { ToolItem, WorkspaceInfo } from "../../src/shared/protocol.js";
@@ -581,6 +581,21 @@ describe("hermes adapter (scripted gateway)", () => {
     await until(() => chat.status === "idle" && jobNotice(chat.snapshot().items) !== undefined && chat.snapshot().items.some((i) => i.kind === "assistant" && i.text === "NOTED"));
     expectEndedJob(chat.snapshot().items, true);
     expectEndedJob(await live.history(), true);
+  });
+
+  it("asks after a background command whose end Hermes never reports", async () => {
+    const { chat } = await openChat();
+    await chat.send("silent background", "normal");
+    const job = () => chat.snapshot().items.flatMap((i) => (i.kind === "tool" ? (i.jobs ?? []) : []))[0];
+    await until(() => job()?.status === "running");
+    await until(() => job()?.status !== "running", 8_000);
+    expect(job()).toMatchObject({ status: "done", exitCode: 0, output: "finished" });
+  }, 12_000);
+
+  it("reads a process Hermes killed or no longer knows as stopped", () => {
+    const row = (session_id: string, more: object) => ({ session_id, command: "npm run dev", ...more });
+    const list = [row("proc_a", { status: "running" }), row("proc_b", { status: "exited", exit_code: 1 }), row("proc_c", { status: "exited", completion_reason: "killed" })];
+    expect(endedProcesses(list, ["proc_a", "proc_b", "proc_c", "proc_d"]).map((j) => [j.id, j.status])).toEqual([["proc_b", "failed"], ["proc_c", "stopped"], ["proc_d", "stopped"]]);
   });
 });
 
