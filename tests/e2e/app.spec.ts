@@ -1968,7 +1968,7 @@ test("the chat a handoff left says where it went, and opens it", async ({ page }
   await page.getByRole("button", { name: "Open the chat this one continued in" }).click();
   // Beside it, the new chat shows its own opening line.
   const beside = page.locator("section.side-pane");
-  await expect(beside.locator(".chat-sub .badge")).toHaveText("Fake B");
+  await expect(beside.locator(".side-sub .badge")).toHaveText("Fake B");
   await expect(beside.getByText(/^Continued from Fake · copied 1 turn/)).toBeVisible();
 });
 

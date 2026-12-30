@@ -9,7 +9,7 @@ import { IconX } from "../icons.js";
 import { dismissToast, DOCK_GAP, holdToasts, layoutToasts, nextDeadline, pushToast, releaseToasts, stackInset, stackOffset, sweepToasts, type Toast, type ToastInput } from "../toast-stack.js";
 
 /** What a stack on a wide screen hangs below: the main chat's sticky prompt, and the head of whichever pane is open beside it. */
-const HEADS = '[data-pane="main"] .sticky-prompt, .side-pane-slot .side-head, .document-pane-slot .document-head, .work-pane-face :is(.terminal-head, .github-head)';
+const HEADS = '[data-pane="main"] .sticky-prompt, .side-pane-slot :is(.side-strip, .side-sub), .document-pane-slot .document-head, .work-pane-face :is(.terminal-head, .github-head)';
 
 export interface Toasts {
   stack: Toast[];

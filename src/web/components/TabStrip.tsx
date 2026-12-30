@@ -14,7 +14,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent,
 import type { ChatStatus } from "../../shared/protocol.js";
 import { harnessColor } from "../harness-colors.js";
 import { useDismiss, useLeave } from "../hooks.js";
-import { IconChevronDown, IconPin, IconPlus, IconRooms, IconStop, IconX } from "../icons.js";
+import { IconChevronDown, IconPin, IconPlus, IconRooms, IconSplit, IconStop, IconX } from "../icons.js";
 import { tabStateWord, type OpenChatRow } from "../open-chats.js";
 import { isBusy, isWorking } from "../session-groups.js";
 import { clampDrag, dropSlot, slideOf, type TabRect } from "../tab-order.js";
@@ -38,6 +38,7 @@ export const TabStrip = memo(function TabStrip({
   onMove,
   onPin,
   onNew,
+  onBeside,
   newDisabled,
 }: {
   /** The class it arrives or leaves in (usePane): it is there only while there is another chat to go to. */
@@ -60,6 +61,8 @@ export const TabStrip = memo(function TabStrip({
   onMove: (from: number, to: number) => void;
   onPin: (index: number, pinned: boolean) => void;
   onNew: () => void;
+  /** Open the tab's chat beside the shown one; null where the window has no room for two. */
+  onBeside: ((index: number) => void) | null;
   newDisabled: boolean;
 }) {
   const strip = useRef<HTMLDivElement>(null);
@@ -341,7 +344,7 @@ export const TabStrip = memo(function TabStrip({
             className="menu-list row-menu tab-menu"
             role="menu"
             aria-label={`Tab ${tabs[menuTab]?.title ?? ""}`}
-            style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 220)), top: Math.min(menu.y + 4, window.innerHeight - 132), right: "auto" }}
+            style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 220)), top: Math.min(menu.y + 4, window.innerHeight - 164), right: "auto" }}
             onKeyDown={(e) => e.key === "Escape" && closeMenu(menu.key)}
           >
             <li role="none">
@@ -357,6 +360,20 @@ export const TabStrip = memo(function TabStrip({
                 <IconPin size={14} /> {tabs[menuTab]?.pinned ? "Unpin tab" : "Pin tab"}
               </button>
             </li>
+            {onBeside && menuTab !== active && tabs[menuTab]?.chatId && !tabs[menuTab]?.roomId ? (
+              <li role="none">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMenu();
+                    onBeside(menuTab);
+                  }}
+                >
+                  <IconSplit size={14} /> Open beside
+                </button>
+              </li>
+            ) : null}
             {tabs[menuTab]?.pinned ? null : (
               <li role="none">
                 <button

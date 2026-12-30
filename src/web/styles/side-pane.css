@@ -1,6 +1,6 @@
 /* ---- the panes beside the chat ------------------------------------------------------------
-   The chat and every pane opened beside it (a work pane — the terminal or the GitHub panel —, a document, the chat
-   beside) are one flex row. Each pane is as wide as the person last dragged it (`--pane-<kind>`, written on
+   The chat and every pane opened beside it (a work pane — the terminal or the GitHub panel —, or a document) are one
+   flex row inside the page; the chat beside is the window's other half (.main-split, at the end of this file). Each pane is as wide as the person last dragged it (`--pane-<kind>`, written on
    .context-work by pane-widths.ts), else a share of the room, and the chat takes what is left. When the window is
    too narrow for all of them, every pane gives up width in proportion, down to its own minimum. */
 
@@ -26,8 +26,7 @@
 }
 
 .chat-split > .work-panel-slot,
-.chat-split > .document-pane-slot,
-.chat-split > .side-pane-slot {
+.chat-split > .document-pane-slot {
   position: relative;
   min-height: 0;
   /* Only the outer slot is transformed by usePane. The resizer and its focus ring stay outside the face's clip. */
@@ -38,27 +37,19 @@
 }
 /* The chat and first dock each contribute a single gutter to their boundary. The last slot's margin reaches the window. */
 :where(.chat-split > :is(.work-panel-slot, .document-pane-slot):last-of-type) { margin-right: 12px; }
-.chat-split > .side-slot-presence:last-child { margin-right: 12px; }
-.chat-split > .side-slot-presence { margin: 0; }
-.chat-split > .side-slot-presence > .side-pane-slot { margin: 12px; height: calc(100% - 24px); }
 
 .chat-split > .work-panel-slot.is-terminal { flex: 0 0 var(--pane-terminal, 42%); min-width: 320px; }
 .chat-split > .work-panel-slot.is-github { flex: 0 0 var(--pane-github, clamp(380px, 32%, 520px)); min-width: 340px; }
 .chat-split > .document-pane-slot { flex: 0 0 var(--pane-document, 42%); min-width: 300px; }
-/* The outer presence wrapper is display:contents; its nested face is still the flex item that consumes --pane-side. */
-.chat-split > .side-pane-slot,
-.chat-split > .side-slot-presence > .side-pane-slot { flex: 0 0 var(--pane-side, 50%); min-width: 320px; }
 
 .work-panel-slot,
-.document-pane-slot,
-.side-pane-slot {
+.document-pane-slot {
   display: flex;
   min-width: 0;
 }
 
 .work-pane-face,
-.document-pane-slot > .document-reader,
-.side-pane-slot > .side-pane {
+.document-pane-slot > .document-reader {
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -82,27 +73,24 @@
 .work-pane-face > .github-pane { gap: 0; }
 
 /* One measured single-line work header: 32px pill controls plus 6px at each end, then a hairline. */
-:is(.work-pane-face, .document-pane-slot, .side-pane-slot) :is(.terminal-head, .document-head, .side-head):not(:has(.chat-sub)) {
+:is(.work-pane-face, .document-pane-slot) :is(.terminal-head, .document-head):not(:has(.chat-sub)) {
   min-height: 44px;
   height: 44px;
   box-sizing: border-box;
   padding: 6px 12px;
   gap: 6px;
 }
-:is(.work-pane-face, .document-pane-slot, .side-pane-slot) :is(.terminal-tools, .git-head-actions) > .icon-btn,
-:is(.document-head, .side-head) > .icon-btn,
-.side-all > .icon-btn,
+:is(.work-pane-face, .document-pane-slot) :is(.terminal-tools, .git-head-actions) > .icon-btn,
+.document-head > .icon-btn,
 .side-sub-actions > .icon-btn {
   width: var(--pill-h);
   height: var(--pill-h);
   border-radius: var(--r-control);
 }
 /* GitHub with a remote is the documented two-line 57px exception; bodies alone scroll beyond it. */
-:is(.work-pane-face, .document-pane-slot, .side-pane-slot) :is(.document-head, .side-head):has(.chat-sub) { min-height: 57px; padding: 6px 12px; }
+:is(.work-pane-face, .document-pane-slot) .document-head:has(.chat-sub) { min-height: 57px; padding: 6px 12px; }
 
 .work-pane-face :is(.terminal-tools, .git-head-actions) { flex: none; display: inline-flex; align-items: center; }
-
-.side-pane-slot > .side-pane { background: var(--bg); }
 
 /* ---- a pane's handle: the sidebar's resizer, on the pane's inner edge ---------------------- */
 .pane-resizer {
@@ -141,20 +129,19 @@
    Others stay mounted with their live PTY / chat sessions but become invisible and leave keyboard navigation. */
 @media (min-width: 820px) {
   /* Main and the newest requested pane stay. Other mounted sessions become inert from their slot attributes. */
-  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot, .side-slot-presence) { visibility: hidden; }
-  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot, .side-slot-presence):not([inert]) { visibility: visible; }
-  .chat-split[data-work-overflow="true"] > .side-slot-presence:not([inert]) > .side-pane-slot { display: flex; height: 100%; }
+  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot) { visibility: hidden; }
+  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot):not([inert]) { visibility: visible; }
   /* An app-owned inert main aside returns once a workable split exists; don't hide it with these same rules. */
   .chat-split[data-overflow-main="hidden"] > .chat-body { display: none; }
-  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot, .side-slot-presence):not([inert]) {
+  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot):not([inert]) {
     min-width: 0;
     border-radius: var(--r-panel);
   }
 }
-/* One owner of the right column: a docked Context parks live work out of the layout, too. */
-.context-work.has-context > .chat-split > :is(.work-panel-slot, .document-pane-slot, .side-slot-presence) { display: none; }
-/* At 1180+ a side chat remains eligible. Its slot lives beside the work row as before. */
-.side-slot-presence { display: contents; }
+/* One owner of the right column: a docked Context parks live work out of the layout, and so does a chat beside
+   opened over it where the page has no room for both. */
+.context-work:is(.has-context, .is-parked) > .chat-split > :is(.work-panel-slot, .document-pane-slot),
+.side-slot-presence.is-parked { display: none; }
 
 @media (pointer: coarse) {
   .pane-resizer { width: 14px; }
@@ -171,12 +158,10 @@ body.is-resizing iframe {
 @media (max-width: 819px) {
   .pane-resizer { display: none; }
   .chat-split.is-github > .chat-body,
-  .chat-split.is-github > .side-slot-presence,
   .chat-split.has-document-panel > .chat-body,
   .chat-split.is-github > .work-panel-slot.is-github[inert] { display: none; }
   .chat-split > .work-panel-slot.is-github,
-  .chat-split > .document-pane-slot,
-  .chat-split > .side-pane-slot {
+  .chat-split > .document-pane-slot {
     flex: 1 1 auto;
     min-width: 0;
     padding: 0;
@@ -184,16 +169,14 @@ body.is-resizing iframe {
     box-shadow: none;
   }
   .chat-split > .work-panel-slot.is-terminal { flex-basis: 0; padding: 0; border: 0; box-shadow: none; }
-  .chat-split > :is(.work-panel-slot.is-github, .document-pane-slot, .side-slot-presence) { flex-basis: 100%; }
+  .chat-split > :is(.work-panel-slot.is-github, .document-pane-slot) { flex-basis: 100%; }
   .work-pane-face,
-  .document-pane-slot > .document-reader,
-  .side-pane-slot > .side-pane { border: 0; border-radius: 0; box-shadow: none; }
-  .work-pane-face, .document-pane-slot > .document-reader, .side-pane-slot > .side-pane { padding: 0; }
+  .document-pane-slot > .document-reader { border: 0; border-radius: 0; box-shadow: none; }
+  .work-pane-face, .document-pane-slot > .document-reader { padding: 0; }
 
   .chat-split > .document-pane-slot > .document-reader { min-width: 0; }
-  .chat-split > :is(.work-panel-slot, .document-pane-slot, .side-pane-slot, .side-slot-presence),
+  .chat-split > :is(.work-panel-slot, .document-pane-slot),
   .chat-split > :is(.work-panel-slot, .document-pane-slot):last-of-type { margin: 0; }
-  .chat-split > .side-slot-presence > .side-pane-slot { height: auto; }
 }
 
 .split-toggle.is-on {
@@ -201,107 +184,69 @@ body.is-resizing iframe {
   color: var(--accent);
 }
 
-/* Beside: half the room, a hairline between, its own header in the pane's colour. */
+/* ---- the chat beside: the window's other half ------------------------------------------------
+   Flush with the page on its left, from the top of the window to the bottom, with one hairline between the two (T3
+   Code's split): no card, no gutter. Its strip is one row with the page's first row and its facts go on with the
+   second, so the two read as one window. */
+.side-slot-presence { display: contents; }
+
+.side-pane-slot {
+  position: relative;
+  display: flex;
+  flex: 0 1 var(--pane-side, 50%);
+  min-width: 320px;
+  min-height: 0;
+  box-sizing: border-box;
+  border-left: 1px solid var(--hairline);
+  background: var(--bg);
+}
+
 .side-pane {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--bg);
 }
 
-.side-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 57px;
-  padding: 8px 10px 8px 16px;
-  border-bottom: 1px solid var(--hairline);
+/* The page's strip is folded while it has one chat: its header is the first row then, and this strip is as tall. */
+.main-split:not(.has-strip) .side-strip {
+  --tab-h: calc(var(--header-h) - 1px);
 }
 
-/* A side chat's header is its tabs: the app's own session tab in miniature (session-tabs.css) at the control height.
-   The row under it carries the header's rule, so the two read as one head. */
-.side-pane-slot .side-head.is-tabs {
-  border-bottom: 0;
-}
-
-/* The strip scrolls sideways inside itself; the buttons beside it never move. */
-.side-tab-list {
+.side-strip {
+  flex: none;
   position: relative;
-  display: flex;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  z-index: 5;
 }
 
-.side-tab-list::-webkit-scrollbar {
-  display: none;
-}
-
-.side-tab {
-  --tab-close-slot: 20px;
-  --tab-mark-slot: 7px;
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex: 0 1 auto;
-  min-width: 80px;
-  max-width: 200px;
-  height: var(--pill-h);
-  box-sizing: border-box;
-  padding: 0 calc(8px + var(--tab-close-slot)) 0 10px;
-  border-radius: var(--r-control);
-  color: var(--muted-text);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  user-select: none;
-  outline: none;
-  animation: tab-in var(--dur-enter) var(--ease-out);
-}
-
-.side-tab:hover,
-.side-tab.is-active {
-  background: var(--hover);
-}
-
-.side-tab.is-active {
-  color: var(--text);
-}
-
-.side-tab:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-
-.side-tab .context-status-dot {
-  width: 7px;
-  height: 7px;
-}
-
-/* Few and narrow, so each ✕ stays painted: the session tab's reveals its own on hover. */
-.side-tab .session-tab-close {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.side-all {
+.side-menu {
   position: relative;
   display: flex;
   flex: none;
+  align-self: center;
 }
 
-.side-all-dot {
+.side-strip .icon-btn {
+  flex: none;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+}
+
+.side-strip .tab-list + .side-menu {
+  margin-left: 6px;
+}
+
+.side-strip .side-close {
+  margin: 0 8px 0 auto;
+}
+
+.side-menu-dot {
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: 3px;
+  right: 3px;
   margin: 0;
-}
-
-.side-head .side-close {
-  margin-left: auto;
 }
 
 /* The menu's rows: the title gives way, the state never does. */
@@ -317,13 +262,21 @@ body.is-resizing iframe {
   gap: 12px;
 }
 
+/* The + stands near the pane's left edge while it has one tab: its menu opens away from that edge, while the window has the room. */
+.side-strip .tab-list + .side-menu > .menu-list:not(.is-flipped) {
+  right: auto;
+  left: 0;
+}
+
 /* A narrow pane puts the buttons on a line of their own rather than cut the facts to a sliver. */
 .side-sub {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 0 12px 6px;
+  min-height: var(--header-h);
+  box-sizing: border-box;
+  padding: 0 12px;
   border-bottom: 1px solid var(--hairline);
 }
 
@@ -347,26 +300,6 @@ body.is-resizing iframe {
 
 .side-sub-actions .btn-small {
   white-space: nowrap;
-}
-
-.side-title {
-  flex: 1;
-  min-width: 0;
-}
-
-.side-title h2 {
-  margin: 0;
-  overflow: hidden;
-  font-size: 16px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.side-head .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .side-body {

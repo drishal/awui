@@ -16,8 +16,18 @@
   overflow: clip;
 }
 
+/* The page, and the chat beside it when there is one: two halves of one window, flush from top to bottom with a
+   hairline between them (side-pane.css draws the other half). */
+.main-split {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
 .main {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   /* The pane's own light: one wide, faint accent wash from the top edge, so the header, the
      transcript and the dock sit on a surface with depth rather than on a flat fill. It takes the
@@ -27,6 +37,11 @@
     var(--bg);
   min-width: 0;
   min-height: 0;
+}
+
+/* What the page keeps when it shares the window: MAIN_MIN (pane-widths.ts). */
+.main-split.has-side > .main {
+  min-width: 360px;
 }
 
 /* Settings can hide the bar; the grid's last row then takes no height. */

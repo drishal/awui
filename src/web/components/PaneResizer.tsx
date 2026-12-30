@@ -1,7 +1,8 @@
 // The handle on a right-side pane's inner edge: the sidebar's resizer, mirrored. It lives inside the pane (the pane
 // is its parent, so it arrives and leaves with the pane's own motion) and resizes it by pointer drag, arrow keys
 // (Shift for larger steps), Home/End, and Enter or a double-click for the default width.
-// A drag writes the pane's CSS variable straight onto the `.context-work` wrapper that carries every pane width,
+// A drag writes the pane's CSS variable straight onto the row that carries its width (`.context-work`, or
+// `.main-split` for the chat beside),
 // so a move re-lays-out the panes without rendering the app; the settled width goes through `onCommit` once.
 import { useEffect, useRef, useState } from "react";
 import { clampPane, paneBounds, paneKey, type PaneKind } from "../pane-widths.js";
@@ -17,10 +18,12 @@ interface Props {
 
 function scopeOf(handle: HTMLElement): { pane: HTMLElement; scope: HTMLElement; main: HTMLElement | null; inset: number } | null {
   const pane = handle.parentElement;
+  if (!pane) return null;
+  // The chat beside shares the window with the whole page on its left: that row carries its width, and it has no gutter.
+  const split = pane.classList.contains("side-pane") ? handle.closest<HTMLElement>(".main-split") : null;
+  if (split) return { pane: pane.parentElement!, scope: split, main: split.querySelector<HTMLElement>(":scope > .main"), inset: 0 };
   const scope = handle.closest<HTMLElement>(".context-work");
-  if (!pane || !scope) return null;
-  // The intervening presence wrapper is display:contents; the actual slot carries the saved width and 12px air per side.
-  if (pane.classList.contains("side-pane")) return { pane: pane.parentElement!, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 24 };
+  if (!scope) return null;
   if (pane.classList.contains("context-panel") && pane.parentElement?.classList.contains("is-desktop-host")) {
     // The stationary slot carries the gutter. The face slides inside it and must not supply drag measurements.
     return { pane: pane.parentElement, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 24 };
@@ -69,7 +72,7 @@ export function PaneResizer({ kind, label, width, onCommit }: Props) {
   };
   const reset = () => {
     // The default is the stylesheet's: drop the inline variable a drag may have left before React's own update.
-    handle.current?.closest<HTMLElement>(".context-work")?.style.removeProperty(`--pane-${kind}`);
+    (handle.current ? scopeOf(handle.current) : null)?.scope.style.removeProperty(`--pane-${kind}`);
     onCommit(kind, null);
   };
 

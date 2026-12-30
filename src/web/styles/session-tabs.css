@@ -1,8 +1,10 @@
 /* ---- session tabs (Hermes Desktop's) ------------------------------------------
    The strip takes the sidebar's surface; the shown tab takes the conversation's
    and its accent underline, so it reads as the page below it. Inactive tabs
-   darken on hover; the ✕ shows on hover, on the shown tab, and on focus. */
-.tab-strip {
+   darken on hover; the ✕ shows on hover, on the shown tab, and on focus. The pane beside the chat
+   (SideTabs.tsx) wears the same strip, one row with this one. */
+.tab-strip,
+.side-strip {
   display: flex;
   align-items: stretch;
   min-height: var(--tab-h);

@@ -2398,7 +2398,7 @@ export function Conversation({
                 {side ? (
                   <p className="side-context" title={parentTitle ?? undefined}>
                     <IconChat size={14} />
-                    <span>Context from {parentTitle ? <strong>{parentTitle}</strong> : "the main chat"}</span>
+                    <span>Context from {parentTitle ? <strong>{parentTitle}</strong> : "another chat"}</span>
                   </p>
                 ) : null}
                 {(from > 0 ? turns.slice(from) : turns).map((turn) => (
