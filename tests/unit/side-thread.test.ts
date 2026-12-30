@@ -613,6 +613,42 @@ describe("a side chat's news", () => {
   });
 });
 
+describe("a side question's attachments", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const image = { mimeType: "image/png", data: PNG };
+
+  it("names the paste and the picture to the side chat, in a fork, a seed and a brief alike", async () => {
+    t = await makeTestApp({ extraHarnesses: [promptOnly(), briefOnly()] });
+    const { agent, chat } = await asked();
+    const paste = (await agent.post(`/api/chats/${chat.chatId}/pastes`).send({ text: "line\n".repeat(1_233) })).body as { id: string; path: string };
+    for (const [harnessId, mode] of [["fake", "fork"], ["no-ro", "seed"], ["brief-only", "brief"]] as const) {
+      const opened = await agent.post(`/api/chats/${chat.chatId}/side`).send({ question: "What is this?", harnessId, images: [image], attachments: [{ id: paste.id }] });
+      expect(opened.status, JSON.stringify(opened.body)).toBe(201);
+      const result = opened.body as SideThreadResult;
+      expect(result.side).toMatchObject({ contextMode: mode, title: "What is this?" });
+      const last = () => (t as TestApp).manager.get(result.snapshot.chatId).snapshot().items.findLast((item) => item.kind === "user");
+      await until(() => last()?.text.includes("What is this?") === true);
+      const sent = last() as Extract<ChatItem, { kind: "user" }>;
+      expect(sent.text).toContain(`[Pasted content is saved as ${paste.path} (1,234 lines).`);
+      // The picture is the side chat's own file, not the parent's, and the model sees it too.
+      expect(sent.text).toMatch(new RegExp(`\\[Image is saved as \\S*${result.snapshot.chatId}/\\S+\\.png\\.`));
+      expect(sent.images ?? []).toHaveLength(1);
+    }
+  });
+
+  it("asks nothing when an attachment cannot be taken", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const before = (t as TestApp).manager.list().length;
+    const side = (body: object) => agent.post(`/api/chats/${chat.chatId}/side`).send(body);
+    expect((await side({ question: "Q?", images: [{ mimeType: "image/jpeg", data: PNG }] })).body).toMatchObject({ code: "bad_image" });
+    expect((await side({ question: "Q?", attachments: [{ id: "nothing-here" }] })).status).toBe(404);
+    expect((await side({ images: [image] })).body).toMatchObject({ code: "bad_side_body" });
+    expect((t as TestApp).manager.list().length).toBe(before);
+    expect(await sideList(agent, chat.chatId)).toEqual([]);
+  });
+});
+
 describe("a side chat asked with its own harness, model and level", () => {
   it("starts in the picked harness with a portable copy, that harness's read-only, and the pick applied", async () => {
     t = await makeTestApp({ extraHarnesses: [promptOnly()] });

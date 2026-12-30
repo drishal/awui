@@ -190,3 +190,83 @@ fn a_window_that_closes_waits_for_what_is_on_its_way() {
     });
     assert_eq!(heard.lock().unwrap().len(), 2);
 }
+
+/// A server that answers by path, whatever order the window's workers ask in: its own features, and a refusal of every side question.
+fn side_server(features: Value) -> (String, Arc<Mutex<Vec<Heard>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let log = heard.clone();
+    let mut boot: Value = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/bootstrap.json")).unwrap();
+    boot["features"] = features;
+    std::thread::spawn(move || for socket in listener.incoming() {
+        let mut socket = socket.unwrap();
+        let asked = read(&mut socket);
+        let (status, body) = if asked.line == "GET /api/bootstrap" { (200, boot.to_string()) } else { (409, "{\"error\":{\"code\":\"side_limit\",\"message\":\"Too many side chats\"}}".to_string()) };
+        log.lock().unwrap().push(asked);
+        let _ = write!(socket, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    (base, heard)
+}
+
+/// `/btw` with a picture and a parked paste staged, sent the way Enter sends while the chat works.
+fn ask_with_attachments(base: &str, words: &str) -> Runtime<State> {
+    let mut rt = chat(base, "running");
+    rt.poll = Some(crate::poll);
+    rt.update(|s, tx| {
+        s.base = Some(base.to_string());
+        s.fixture_steer = true;
+        s.composer.images = vec![awui_view::images::PendingImage { id: 1.0, mime_type: awui_view::images::ImageMimeType::Png, data: "iVBORw0KGgo=".into(), width: None, height: None }];
+        s.composer.pastes = vec![crate::composer_send::ParkedPaste { id: "paste-0001".into(), path: "/tmp/p.txt".into(), bytes: 9, lines: 1 }];
+        s.draft = rune::TextEdit::new(words);
+        s.send_mode(crate::composer_send::SendMode::Steer, tx);
+    });
+    rt
+}
+
+fn staged(s: &State) -> (usize, usize) { (s.composer.images.len(), s.composer.pastes.len()) }
+
+#[test]
+fn a_side_question_takes_its_attachments_past_a_running_chat_and_a_refusal_puts_them_back() {
+    let (base, heard) = side_server(json!({ "sideChats": true, "sideChatAttachments": true }));
+    let mut rt = ask_with_attachments(&base, "/btw what is this?");
+    rt.update(|s, _| assert!(s.draft.text.is_empty() && staged(s) == (0, 0) && s.side_question.busy, "it left the composer"));
+    until(&mut rt, "it is refused", |s| !s.side_question.busy);
+    rt.update(|s, _| {
+        assert_eq!((s.draft.text.as_str(), staged(s)), ("/btw what is this?", (1, 1)));
+        assert!(!s.side_question.open, "the form cannot show an attachment");
+        assert!(s.toasts.toasts.iter().any(|toast| toast.text.contains("Too many side chats")));
+    });
+    let heard = heard.lock().unwrap();
+    let asked: Vec<_> = heard.iter().filter(|h| h.line.starts_with("POST")).collect();
+    assert_eq!(asked.iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["POST /api/chats/c1/side"], "never a steer into the running chat");
+    assert_eq!(asked[0].body, json!({ "question": "what is this?", "images": [{ "mimeType": "image/png", "data": "iVBORw0KGgo=" }], "attachments": [{ "id": "paste-0001" }] }));
+}
+
+#[test]
+fn an_older_server_is_not_asked_a_side_question_it_would_answer_without_its_attachments() {
+    let (base, heard) = side_server(json!({ "sideChats": true, "sideChatPick": true }));
+    let mut rt = ask_with_attachments(&base, "/btw what is this?");
+    until(&mut rt, "it is refused here", |s| !s.side_question.busy);
+    rt.update(|s, _| assert_eq!((s.draft.text.as_str(), staged(s)), ("/btw what is this?", (1, 1))));
+    assert!(heard.lock().unwrap().iter().all(|h| !h.line.starts_with("POST")));
+    // With no question there is nothing to send them with: they stay where they are.
+    let mut rt = ask_with_attachments(&base, "/btw");
+    rt.update(|s, _| assert_eq!((s.draft.text.as_str(), staged(s), s.side_question.busy), ("/btw", (1, 1), false)));
+}
+
+#[test]
+fn a_side_question_left_for_another_side_chat_does_not_block_the_next_one() {
+    let (base, _) = side_server(json!({ "sideChats": true }));
+    let mut rt = chat(&base, "idle");
+    rt.poll = Some(crate::poll);
+    rt.update(|s, tx| {
+        s.base = Some(base.clone());
+        s.draft = rune::TextEdit::new("/btw first");
+        s.send_mode(crate::composer_send::SendMode::Normal, tx);
+        // Another side chat is opened before this one is answered.
+        s.ops.bump(crate::r2::Destination::Side);
+    });
+    until(&mut rt, "its answer ends the wait", |s| !s.side_question.busy);
+    rt.update(|s, _| assert_eq!((s.draft.text.as_str(), s.side_question.open), ("/btw first", false), "the words come back, with no form over another chat"));
+}

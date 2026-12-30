@@ -70,7 +70,8 @@ pub enum ActionOutcome {
 /// Choose the action for one supplied send, including the exact text of a local refusal.
 pub fn action_for_send(input: &ActionInput) -> ActionOutcome {
     if let Some(side) = side_command(&input.text) {
-        if !input.images.is_empty() || !input.attachments.is_empty() { return ActionOutcome::Side { question: None, error: Some("Side chats take a text question only. Remove the attachment.".into()), opened: false }; }
+        // A bare command reopens a side chat, which would leave what is attached unsent.
+        if side.arg.is_empty() && !(input.images.is_empty() && input.attachments.is_empty()) { return ActionOutcome::Side { question: None, error: Some("Write a question to go with the attachment: /btw <question>.".into()), opened: false }; }
         if input.side { return ActionOutcome::Side { question: None, error: Some("Side chats cannot start inside a side chat.".into()), opened: false }; }
         if !input.on_side_opened { return ActionOutcome::Side { question: None, error: Some("The side chat opened, but this pane cannot show it.".into()), opened: true }; }
         return ActionOutcome::Side { question: (!side.arg.is_empty()).then_some(side.arg), error: None, opened: true };
@@ -85,11 +86,19 @@ pub fn action_for_send(input: &ActionInput) -> ActionOutcome {
 }
 
 fn message_body(input: &ActionInput) -> Value {
-    let mut body = json!({"text":input.text,"mode":input.mode});
-    if !input.images.is_empty() { body["images"] = Value::Array(input.images.clone()); }
-    if !input.attachments.is_empty() { body["attachments"] = Value::Array(input.attachments.iter().map(|id| json!({"id":id})).collect()); }
-    if input.compact_first { body["compactFirst"] = Value::Bool(true); }
-    body
+    let mut body = attachment_fields(&input.images, &input.attachments);
+    body.insert("text".into(), json!(input.text));
+    body.insert("mode".into(), json!(input.mode));
+    if input.compact_first { body.insert("compactFirst".into(), Value::Bool(true)); }
+    Value::Object(body)
+}
+
+/// The images and parked pastes of a message or a side question, as its request carries them; none adds nothing.
+pub fn attachment_fields(images: &[Value], attachments: &[String]) -> serde_json::Map<String, Value> {
+    let mut fields = serde_json::Map::new();
+    if !images.is_empty() { fields.insert("images".into(), json!(images)); }
+    if !attachments.is_empty() { fields.insert("attachments".into(), attachments.iter().map(|id| json!({"id":id})).collect()); }
+    fields
 }
 
 /// The optimistic status before an abort is acknowledged. An idle chat stays idle.
@@ -140,10 +149,10 @@ mod tests {
     }
 
     #[test]
-    fn side_chats_refuse_attachments_and_nesting() {
-        let mut with_image = input("/btw ask");
-        with_image.images.push(json!({"mimeType":"image/png"}));
-        assert!(matches!(action_for_send(&with_image), ActionOutcome::Side { error: Some(message), .. } if message.contains("Remove the attachment")));
+    fn side_chats_need_a_question_for_an_attachment_and_refuse_nesting() {
+        let with_image = |text: &str| ActionInput { images: vec![json!({"mimeType":"image/png"})], ..input(text) };
+        assert!(matches!(action_for_send(&with_image("/btw ask")), ActionOutcome::Side { question: Some(question), error: None, .. } if question == "ask"));
+        assert!(matches!(action_for_send(&with_image("/btw")), ActionOutcome::Side { error: Some(message), .. } if message.contains("Write a question")));
         let nested = ActionInput { side: true, ..input("/side ask") };
         assert!(matches!(action_for_send(&nested), ActionOutcome::Side { error: Some(message), .. } if message.contains("cannot start inside")));
         assert_eq!(action_for_send(&ActionInput { on_side_opened: false, ..input("/btw") }), ActionOutcome::Side { question: None, error: Some("The side chat opened, but this pane cannot show it.".into()), opened: true });

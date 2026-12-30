@@ -69,6 +69,7 @@ import type { ChatState } from "./chat-state.js";
 import { StatusWord } from "./components/StatusWord.js";
 import { chatIdFromHash, CONN_BANNER, setHash, STATUS_LABEL, useChatStream } from "./chat-stream.js";
 import { chatLink, chatLinkKey, linkedSnapshot, resolveChatKey } from "./chat-link.js";
+import { attachmentFields, SIDE_NEEDS_QUESTION } from "./chat-actions.js";
 import { appCommand, sideCommand } from "./commands.js";
 import { mergeHarnesses, useHarnessRecheck } from "./harness-status.js";
 import { Dialog } from "./components/Dialog.js";
@@ -2249,11 +2250,12 @@ export function App() {
     // while this chat runs must start a side chat, never be steered into this one (B2).
     const side = sideCommand(text);
     if (side) {
-      if (images.length > 0 || (options.attachments?.length ?? 0) > 0) {
-        fail(new Error("Side chats take a text question only. Remove the attachment."));
+      const attached = attachmentFields(images, options.attachments);
+      if (!side.arg && Object.keys(attached).length > 0) {
+        fail(new Error(SIDE_NEEDS_QUESTION));
         return false;
       }
-      return sideAsk(side);
+      return sideAsk(side, attached);
     }
     const command = mode === "normal" && images.length === 0 && (options.attachments?.length ?? 0) === 0 ? appCommand(text) : null;
     if (command) return runAppCommand(command.name, command.arg);
@@ -2262,8 +2264,7 @@ export function App() {
         body: {
           text,
           mode,
-          ...(images.length > 0 ? { images } : {}),
-          ...(options.attachments && options.attachments.length > 0 ? { attachments: options.attachments.map((id) => ({ id })) } : {}),
+          ...attachmentFields(images, options.attachments),
           ...(options.compactFirst ? { compactFirst: true } : {}),
         },
         ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
@@ -2501,11 +2502,11 @@ export function App() {
    * most recently used one when the command has no question (none yet: the form asks for one). It opens beside this chat on a wide
    * window and in a new tab on a narrow one; the parent keeps running either way.
    */
-  const sideAsk = async (command: { name: "btw" | "side"; arg: string }): Promise<boolean> => {
+  const sideAsk = async (command: { name: "btw" | "side"; arg: string }, attached: ReturnType<typeof attachmentFields> = {}): Promise<boolean> => {
     if (!chat) return false;
     try {
       const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, {
-        body: command.arg ? { question: command.arg } : {},
+        body: command.arg ? { question: command.arg, ...attached } : {},
         // A retried create asks for the same child; an open has nothing to duplicate.
         ...(command.arg ? { idempotencyKey: idempotencyKey() } : {}),
       });

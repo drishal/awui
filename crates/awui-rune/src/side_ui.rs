@@ -26,6 +26,8 @@ pub(crate) struct Question {
     /// Only the newest read of a harness's list may land.
     seq: u64,
     loading: bool,
+    /// The request the form waits for: an earlier one that still answers must not end this wait.
+    pub asked: u64,
     /// Whether the server takes a pick at all; an older one gets no pickers, never a pick it would drop.
     picks: bool,
     /// The open chip menu: "agent" or "effort" (the model picker is `State.picker`'s own).
@@ -448,15 +450,23 @@ pub(crate) fn ask(s: &mut State, turn: Option<u64>) {
     });
 }
 
-/// `/btw` with its question: asked at once of the parent's own, the form staying away unless the server refuses.
-pub(crate) fn ask_now(s: &mut State, question: &str) {
+/// `/btw` with its question and what is attached: asked at once of the parent's own, the form staying away unless the server refuses.
+pub(crate) fn ask_now(s: &mut State, question: &str, attached: serde_json::Map<String, Value>) {
+    let Some(chat) = s.session.as_ref().map(|session| session.chat_id.clone()) else { return };
+    let text = s.draft.text.clone();
+    let attempt = crate::composer_send::Attempt { key: crate::composer_send::new_key(), text: text.clone(), mode: "normal", image_ids: Vec::new(), attachments: Vec::new(), compact_first: false };
+    let sent = crate::lanes::Sent {
+        draft_key: crate::composer_ui::draft_key(s).unwrap_or_default(), text, attempt,
+        images: std::mem::take(&mut s.composer.images), refs: std::mem::take(&mut s.composer.refs), pastes: std::mem::take(&mut s.composer.pastes),
+    };
+    crate::composer_send::clear_after_send(&mut s.composer);
     ask(s, None);
     s.side_question.open = false;
     s.side_question.text = TextEdit::new(question);
     s.draft = TextEdit::new("");
     s.draft.focused = true;
     show(s);
-    s.ask_side();
+    s.send_side_question(attached, Some((chat, sent)));
 }
 
 /// The parent chat's own list, as its composer has it.

@@ -841,26 +841,6 @@ export interface SideThreadResult {
   reused: boolean;
 }
 
-/**
- * Open a side chat: ask a new question (about one turn, when `turn` is set), name one of this
- * parent's side chats, or name nothing to reopen the most recently used one. Every other
- * combination is refused, so a typo cannot create a chat nobody meant to start.
- */
-export const sideThreadSchema = z
-  .object({
-    /** The turn scope (Ask about this turn); a question's turn, never an open's. */
-    turn: z.number().int().min(1).max(10_000).optional(),
-    question: z.string().trim().min(1).max(MAX_OPINION_ASK_CHARS).optional(),
-    /** A side chat of this parent, by its durable id; exclusive with a turn and a question. */
-    sideId: z.string().min(1).max(64).optional(),
-    /** Who answers a new question: another harness than the parent's. The chat's text then goes to it, so only a person's pick sets it. */
-    harnessId: z.string().min(1).max(64).optional(),
-    /** The model and level a new side chat starts on; absent copies the parent's (or, in another harness, takes its default). An empty level is the model's own. */
-    model: z.string().min(1).max(512).optional(),
-    thinkingLevel: z.string().max(64).optional(),
-  })
-  .strict();
-
 /** A parent's side chats, newest use first: what the right rail and a side chat's header read. */
 export interface SideChatList {
   sideChats: SideChatSummary[];
@@ -1801,7 +1781,7 @@ export interface Bootstrap {
    * What this server can do that a client of an older server must not assume it can. Absent means
    * an old server: the terminal clients then hide the commands it would refuse.
    */
-  features?: { sideChats?: true; /** A new side chat may name its harness, model and level. */ sideChatPick?: true };
+  features?: { sideChats?: true; /** A new side chat may name its harness, model and level. */ sideChatPick?: true; /** A side question may carry images and pastes; an older native server drops the pastes unsaid. */ sideChatAttachments?: true };
 }
 
 export const VOICE_MAX_SECONDS = 300;
@@ -2489,6 +2469,29 @@ export const sendMessageSchema = z.object({
   /** Compact the context first, then send (a normal send while idle). */
   compactFirst: z.boolean().optional(),
 });
+/**
+ * Open a side chat: ask a new question (about one turn, when `turn` is set), name one of this
+ * parent's side chats, or name nothing to reopen the most recently used one. Every other
+ * combination is refused, so a typo cannot create a chat nobody meant to start.
+ */
+export const sideThreadSchema = z
+  .object({
+    /** The turn scope (Ask about this turn); a question's turn, never an open's. */
+    turn: z.number().int().min(1).max(10_000).optional(),
+    question: z.string().trim().min(1).max(MAX_OPINION_ASK_CHARS).optional(),
+    /** A side chat of this parent, by its durable id; exclusive with a turn and a question. */
+    sideId: z.string().min(1).max(64).optional(),
+    /** Who answers a new question: another harness than the parent's. The chat's text then goes to it, so only a person's pick sets it. */
+    harnessId: z.string().min(1).max(64).optional(),
+    /** The model and level a new side chat starts on; absent copies the parent's (or, in another harness, takes its default). An empty level is the model's own. */
+    model: z.string().min(1).max(512).optional(),
+    thinkingLevel: z.string().max(64).optional(),
+    /** Pictures and parked pastes sent with a new question, as a message carries them. The pastes are the parent chat's. */
+    images: z.array(imageAttachmentSchema).max(MAX_IMAGES).optional(),
+    attachments: z.array(pasteRefSchema).max(4).optional(),
+  })
+  .strict();
+
 export const patchConfigSchema = z
   .object({
     model: z.string().min(1).max(512).optional(),

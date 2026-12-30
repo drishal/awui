@@ -177,6 +177,26 @@ async fn a_side_question_takes_a_picked_harness_model_and_level(){
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_side_question_carries_its_pictures_and_pastes(){
+    let app=fixture(false).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"base conversation").await;let route=format!("/api/chats/{id}/side");
+    let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let(status,paste)=call(&app.base,"POST",&format!("/api/chats/{id}/pastes"),Some(json!({"text":"line\n".repeat(1_233)}))).await;assert_eq!(status,201,"{paste}");
+    // Another harness is seeded and the parent's own is forked: the question is the same in both.
+    for (harness,mode) in [("fake","fork"),("fake-prompt-only","seed")]{
+        let(status,side)=call(&app.base,"POST",&route,Some(json!({"question":"What is this?","harnessId":harness,"images":[{"mimeType":"image/png","data":png}],"attachments":[{"id":paste["id"]}]}))).await;assert_eq!(status,201,"{side}");
+        assert_eq!((&side["side"]["contextMode"],&side["side"]["title"]),(&json!(mode),&json!("What is this?")));
+        let child=side["snapshot"]["chatId"].as_str().unwrap();settle(&app,child).await;
+        let items=app.state.chats().get(child).unwrap().items();let asked=items.iter().rfind(|item|item["kind"]=="user").unwrap();let text=asked["text"].as_str().unwrap();
+        assert!(text.contains(&format!("[Pasted content is saved as {} (1,234 lines).",paste["path"].as_str().unwrap())),"{text}");
+        // The picture is the side chat's own file, not the parent's, and the model sees it too.
+        assert!(text.contains("What is this?")&&text.contains(&format!("/{child}/"))&&text.contains(".png."),"{text}");
+        assert_eq!(asked["images"].as_array().map(Vec::len),Some(1),"{asked}");
+    }
+    for (body,code) in [(json!({"question":"Q","images":[{"mimeType":"image/jpeg","data":png}]}),"bad_image"),(json!({"question":"Q","attachments":[{"id":"nothing-here"}]}),"paste_gone"),(json!({"attachments":[{"id":paste["id"]}]}),"bad_side_body")]{let(status,answer)=call(&app.base,"POST",&route,Some(body)).await;assert!(status>=400);assert_eq!(answer["code"],code,"{answer}");}
+    let(_,listed)=call(&app.base,"GET",&route,None).await;assert_eq!(listed["sideChats"].as_array().unwrap().len(),2,"{listed}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn a_side_question_is_read_only_forked_reopened_and_discarded(){
     let app=fixture(false).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"base conversation for a side question").await;
     let(status,side)=call(&app.base,"POST",&format!("/api/chats/{id}/side"),Some(json!({"question":"What changed?"}))).await;assert_eq!(status,201,"{side}");assert_eq!(side["readOnly"],true);assert_eq!(side["side"]["contextMode"],"fork");

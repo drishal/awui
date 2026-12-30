@@ -113,6 +113,15 @@ fn sniff_image(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// Refuse a picture that is not what it says before anything is made for it: its first bytes are enough to tell.
+pub fn check_images(images: &[Value]) -> Result<(), PasteProblem> {
+    let honest = |image: &Value| {
+        let head = image.get("data").and_then(Value::as_str).unwrap_or_default();
+        base64::engine::general_purpose::STANDARD.decode(head.get(..16).unwrap_or(head)).is_ok_and(|bytes| sniff_image(image.get("mimeType").and_then(Value::as_str).unwrap_or_default(), &bytes))
+    };
+    if images.iter().all(honest) { Ok(()) } else { Err(problem(400, "bad_image", "An attachment is not the image type it claims to be")) }
+}
+
 /// Save a verified raster image with an exclusive create, returning its private path.
 pub fn store_image(chat_id: &str, mime: &str, data: &str) -> Result<PathBuf, PasteProblem> {
     if !safe_chat(chat_id) {

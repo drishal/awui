@@ -26,6 +26,8 @@ pub enum Reply {
     SideForm(crate::side_ui::FormReply),
     /// A side chat was discarded, by its durable id.
     SideGone { id: String, result: Result<(), String> },
+    /// A side question answered: with the draft a `/btw` left and the chat it came from.
+    SideAsked { serial: u64, sent: Option<(String, crate::lanes::Sent)>, session: Result<crate::chat_page::Opened, String> },
     Open { destination: Destination, serial: u64, source: String, session: Result<crate::chat_page::Opened, String> },
     /// A sidebar row's chat opened on a worker (a resume POST can take seconds while its harness
     /// starts), so the UI thread keeps drawing and answering Wayland while it waits.
@@ -89,22 +91,33 @@ impl State {
             let _ = out.send(Reply::Open { destination: Destination::Side, serial: expected, source, session: crate::chat_page::opened(session) });
         });
     }
-    /// Ask the form's question of whoever it picked (all of it the parent's, for a plain `/btw`).
-    pub(crate) fn ask_side(&mut self) {
+    /// Ask the form's question of whoever it picked.
+    pub(crate) fn ask_side(&mut self) { self.send_side_question(Default::default(), None); }
+
+    /// The question on its way. A `/btw` gives what is attached and the whole draft it left, to come back if it is refused.
+    pub(crate) fn send_side_question(&mut self, attached: serde_json::Map<String, Value>, sent: Option<(String, crate::lanes::Sent)>) {
         if self.side_question.busy { return; }
         let turn = self.side_question.turn;
-        let pick = self.side_question.changed();
+        let mut body = self.side_question.changed();
         let prompt = self.side_question.text.text.trim().to_string();
         if prompt.is_empty() { return; }
-        let Some((base, serial, source)) = self.new_open(Destination::Side) else { return };
+        let Some((base, serial, _)) = self.new_open(Destination::Side) else { return };
         let Some(main) = self.session.as_ref() else { return };
         let chat = main.chat_id.clone();
         self.side_question.busy = true;
+        self.side_question.asked = serial;
         self.side_question.error = None;
         self.side.opening = Some("your question".into());
         self.ops.spawn(move |out| {
-            let opened = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&chat, &prompt, turn, pick).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
-            let _ = out.send(Reply::Open { destination: Destination::Side, serial, source, session: crate::chat_page::opened(opened) });
+            let opened = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| {
+                // An older server would ask the question without them, unsaid.
+                if !attached.is_empty() && client.bootstrap().map_err(|e| e.to_string())?.extra.get("features").is_none_or(|features| features["sideChatAttachments"] != true) {
+                    return Err("this server cannot take an attachment with a side question; update it, or remove the attachment".into());
+                }
+                body.extend(attached);
+                client.side_thread(&chat, &prompt, turn, body).map_err(|e| e.to_string())
+            }).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
+            let _ = out.send(Reply::SideAsked { serial, sent, session: crate::chat_page::opened(opened) });
         });
     }
 
@@ -295,6 +308,42 @@ impl State {
                     Err(error) => self.side.error = Some(error),
                 }
             }
+            Reply::SideAsked { serial, sent, session } => {
+                // The pane may have been given to another chat meanwhile; the question is answered all the same.
+                let shown = self.ops.expected[Destination::Side as usize] == serial;
+                let waited = self.side_question.asked == serial;
+                if waited { self.side_question.busy = false; }
+                if shown { self.side.opening = None; }
+                match session {
+                    Ok(session) => {
+                        if waited {
+                            self.side_question.open = false;
+                            self.side_question.turn = None;
+                            self.side_question.text = rune::TextEdit::new("");
+                        }
+                        if shown {
+                            self.side.adopt(session);
+                            self.side_asked();
+                        }
+                    }
+                    Err(error) => {
+                        if shown && self.side.session.is_none() { self.side.open = false; }
+                        match sent {
+                            // The form has no place for an attachment, and is no longer this chat's once the pane moved on.
+                            Some((chat, sent)) if !(shown && waited && sent.images.is_empty() && sent.pastes.is_empty()) => {
+                                let kept = crate::lanes::give_back(self, &chat, sent);
+                                self.toasts.push("side-failed", &format!("Could not ask: {error}{kept}"), crate::toasts::Kind::Danger, self.now);
+                            }
+                            // The words come back with the reason, a `/btw` typed in the composer too.
+                            _ if waited && (shown || self.side_question.open) => {
+                                self.side_question.open = true;
+                                self.side_question.error = Some(error);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             Reply::SideGone { id, result } => self.side_gone(&id, result),
             Reply::SideForm(reply) => crate::side_ui::landed(self, reply),
             Reply::WorkerPlan(reply) => crate::worker_plan_ui::apply(self, reply),
@@ -323,26 +372,6 @@ impl State {
                     }
                     }
                     (Destination::Side, result) => {
-                        if self.side_question.busy {
-                            self.side_question.busy = false;
-                            self.side.opening = None;
-                            match result {
-                                Ok(session) => {
-                                    self.side_question.open = false;
-                                    self.side_question.turn = None;
-                                    self.side_question.text = rune::TextEdit::new("");
-                                    self.side.adopt(session);
-                                    self.side_asked();
-                                }
-                                // The words come back with the reason, a `/btw` typed in the composer too.
-                                Err(error) => {
-                                    self.side_question.open = true;
-                                    self.side_question.error = Some(error);
-                                    if self.side.session.is_none() { self.side.open = false; }
-                                }
-                            }
-                            return;
-                        }
                         self.side.opening = None;
                         match result {
                             Ok(session) => self.side.adopt(session),

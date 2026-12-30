@@ -20,6 +20,15 @@ export interface ChatActions {
   handoff: (harnessId: string, draft: string, opts: HandoffOptions, key: string) => Promise<void>;
 }
 
+/** A bare `/btw` reopens a side chat, which would leave what is attached unsent. */
+export const SIDE_NEEDS_QUESTION = "Write a question to go with the attachment: /btw <question>.";
+
+/** The images and parked pastes of a message or a side question, as its request carries them; none adds nothing. */
+export const attachmentFields = (images: ImageAttachment[], attachments: string[] = []) => ({
+  ...(images.length > 0 ? { images } : {}),
+  ...(attachments.length > 0 ? { attachments: attachments.map((id) => ({ id })) } : {}),
+});
+
 export function chatActions(
   chat: ChatState,
   setChat: (update: (prev: ChatState | null) => ChatState | null) => void,
@@ -32,8 +41,9 @@ export function chatActions(
       // typed while this chat runs never lands in it as a steer (B2).
       const side = sideCommand(text);
       if (side) {
-        if (images.length > 0 || (options.attachments?.length ?? 0) > 0) {
-          fail(new Error("Side chats take a text question only. Remove the attachment."));
+        const attached = attachmentFields(images, options.attachments);
+        if (!side.arg && Object.keys(attached).length > 0) {
+          fail(new Error(SIDE_NEEDS_QUESTION));
           return false;
         }
         // The server refuses this too; here it is a sentence instead of a failed request.
@@ -43,7 +53,7 @@ export function chatActions(
         }
         try {
           const result = await api<SideThreadResult>(`/api/chats/${id}/side`, {
-            body: side.arg ? { question: side.arg } : {},
+            body: side.arg ? { question: side.arg, ...attached } : {},
             ...(side.arg ? { idempotencyKey: idempotencyKey() } : {}),
           });
           if (onSideOpened) onSideOpened(result.snapshot);
@@ -64,8 +74,7 @@ export function chatActions(
             body: {
               text,
               mode,
-              ...(images.length > 0 ? { images } : {}),
-              ...(options.attachments && options.attachments.length > 0 ? { attachments: options.attachments.map((a) => ({ id: a })) } : {}),
+              ...attachmentFields(images, options.attachments),
               ...(options.compactFirst ? { compactFirst: true } : {}),
             },
             ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),

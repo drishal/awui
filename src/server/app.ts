@@ -245,7 +245,7 @@ import { git } from "./git.js";
 import { commitStaged, GitActionError, stageFiles, unstageFiles } from "./git-actions.js";
 import { runCommand, runShellCommand } from "./run-command.js";
 import { PrWatches, readPrSnapshot, repairPrompt, clipRepairLog } from "./pr-watches.js";
-import type { PermissionModeInfo, PrDraft, RunResult, ServerSettings, WorktreeInfo } from "../shared/protocol.js";
+import type { ImageAttachment, PermissionModeInfo, PrDraft, RunResult, ServerSettings, WorktreeInfo } from "../shared/protocol.js";
 
 /** A setup command's limits: a real install can take minutes, and its output is read in a dialog. */
 const SETUP_TIMEOUT_MS = 5 * 60_000;
@@ -1538,7 +1538,7 @@ export async function createApp(deps: AppDeps) {
     }
   });
 
-  // Only sending a message may carry images; every other body stays small.
+  // Only a message and a side question may carry images; every other body stays small.
   const textJson = express.json({ limit: `${Math.ceil((MAX_MESSAGE_CHARS * 4) / 1024) + 64}kb` });
   const messageJson = express.json({
     limit: `${Math.ceil((MAX_MESSAGE_CHARS * 4 + MAX_IMAGES * Math.ceil(MAX_IMAGE_BYTES / 3) * 4) / 1024) + 64}kb`,
@@ -1550,7 +1550,7 @@ export async function createApp(deps: AppDeps) {
     // its own choosing, so the PUT is matched before the JSON parsers and its route
     // reads the body raw (64 KiB limit on the route, which is the only one that takes it).
     if (req.method === "PUT" && /^\/settings\/harness-marks\/[^/]+$/.test(req.path)) return next();
-    return (req.method === "POST" && /^\/(?:chats|rooms)\/[^/]+\/messages$/.test(req.path) ? messageJson : textJson)(req, res, next);
+    return (req.method === "POST" && /^\/(?:(?:chats|rooms)\/[^/]+\/messages|chats\/[^/]+\/side)$/.test(req.path) ? messageJson : textJson)(req, res, next);
   });
 
   app.post("/api/voice/speak", requireGrant("chat.write"), async (req, res) => {
@@ -1645,7 +1645,7 @@ export async function createApp(deps: AppDeps) {
       voiceMode: voiceModeOf(voiceConfig()),
       ...(speaks(voiceConfig()) ? { voiceSpeak: true as const } : {}),
       // What an older terminal client may rely on: `/btw` and `/side` exist here.
-      features: { sideChats: true, sideChatPick: true },
+      features: { sideChats: true, sideChatPick: true, sideChatAttachments: true },
     };
     res.json(payload);
   });
@@ -3801,12 +3801,19 @@ export async function createApp(deps: AppDeps) {
     res.json({ ok: true });
   });
 
-  app.post("/api/chats/:id/messages", requireGrant("chat.write"), async (req, res) => {
-    const chat = manager.get(req.params.id);
-    const { text, images, mode, compactFirst, attachments } = body(sendMessageSchema, req);
+  const checkImages = (images: ImageAttachment[]): void => {
     for (const image of images) {
       if (sniffImage(image.data) !== image.mimeType) throw new ChatError(400, "bad_image", "An attachment is not the image type it claims to be");
     }
+  };
+  /** What tells the agent where each parked paste is: the message itself carries only their ids. */
+  const pasteLines = async (chatId: string, attachments: Array<{ id: string }>): Promise<string[]> =>
+    (await Promise.all(attachments.map((a) => resolvePaste(chatId, a.id)))).map((p) => `[Pasted content is saved as ${p.path} (${p.lines.toLocaleString("en-US")} lines). Read that file with your tools rather than asking me to resend it.]`);
+
+  app.post("/api/chats/:id/messages", requireGrant("chat.write"), async (req, res) => {
+    const chat = manager.get(req.params.id);
+    const { text, images, mode, compactFirst, attachments } = body(sendMessageSchema, req);
+    checkImages(images);
     // The session was handed to a terminal (its resume line copied) and not reclaimed: writing
     // here alongside the pasted line would be a second writer, so the send waits until the
     // chat is closed (completing the handover) or reclaimed in the session list.
@@ -3815,11 +3822,11 @@ export async function createApp(deps: AppDeps) {
     }
     // Wake a parked chat before consuming attachments: a failed wake sends nothing and saves no image.
     await chat.ensureLive();
-    const pastes = attachments.length > 0 ? await Promise.all(attachments.map((a) => resolvePaste(chat.chatId, a.id))) : [];
+    const pastes = await pasteLines(chat.chatId, attachments);
     const config = chat.snapshot().config;
     // One preparation applies to normal sends, steering, follow-ups, and stop-and-send alike.
     const prepared = await prepareImages(chat.chatId, text, images, config.models, config.model);
-    const prompt = [...pastes.map((p) => `[Pasted content is saved as ${p.path} (${p.lines.toLocaleString("en-US")} lines). Read that file with your tools rather than asking me to resend it.]`), prepared.text].filter(Boolean).join("\n\n");
+    const prompt = [...pastes, prepared.text].filter(Boolean).join("\n\n");
     if (mode === "stopAndSend") {
       // Retain the harness's exact remaining list (including its order), not a fabricated duplicate queue.
       const rest = { steering: [...chat.snapshot().queue.steering], followUp: [...chat.snapshot().queue.followUp] };
@@ -4613,7 +4620,10 @@ export async function createApp(deps: AppDeps) {
    * can act on. The record is taken before the chat opens, so a crash cannot leave a child that
    * looks ordinary.
    */
-  const startSideChat = async (chat: Chat, input: { question: string; turn?: number; harnessId?: string; model?: string; thinkingLevel?: string }): Promise<{ started: Chat; record: SideChatRecord }> => {
+  const startSideChat = async (chat: Chat, input: { question: string; turn?: number; harnessId?: string; model?: string; thinkingLevel?: string; images?: ImageAttachment[]; attachments?: Array<{ id: string }> }): Promise<{ started: Chat; record: SideChatRecord }> => {
+    // Refused before anything is created: a bad picture or a paste that is gone asks nothing.
+    checkImages(input.images ?? []);
+    const question = [...(await pasteLines(chat.chatId, input.attachments ?? [])), input.question].join("\n\n");
     const turns = chat.userTurns();
     if (turns.length === 0) throw new ChatError(400, "no_turn", "Send a message first.");
     if (input.turn !== undefined && input.turn > turns.length) throw new ChatError(400, "no_turn", `This chat has ${turns.length} turn${turns.length === 1 ? "" : "s"}`);
@@ -4691,6 +4701,15 @@ export async function createApp(deps: AppDeps) {
         throw new ChatError(422, "side_config_rejected", `${adapter.displayName} refused that choice: ${errorMessage(error)}`);
       }
     };
+    /** Send the question with its pictures, kept as the side chat's own files and shown to a model that sees. */
+    const ask = async (fresh: Chat, text: string): Promise<void> => {
+      const { models, model } = fresh.snapshot().config;
+      const prepared = await prepareImages(fresh.chatId, text, input.images ?? [], models, model).catch(async (error: unknown) => {
+        await fresh.dispose("The side question's pictures could not be saved").catch(() => undefined);
+        throw error;
+      });
+      await fresh.send(prepared.text, "normal", prepared.images).catch(() => undefined);
+    };
     // fork → seed → brief, each skipped when it cannot carry what the parent has (S9).
     const modes: SideChatContextMode[] = [
       ...(!foreign && adapter.capabilities.supportsFork && chat.nativeId !== null && !busy ? (["fork"] as const) : []),
@@ -4710,7 +4729,7 @@ export async function createApp(deps: AppDeps) {
           const started = await manager.resume(adapter, workspace, forked.nativeId, undefined, { side: attachmentOf(record), ...(parentBot ? { bot: parentBot } : {}) });
           await applyPick(started);
           if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
-          await started.send(input.question, "normal").catch(() => undefined);
+          await ask(started, question);
           return { started, record };
         }
         await sideChats.add(record);
@@ -4721,14 +4740,14 @@ export async function createApp(deps: AppDeps) {
           await applyPick(started);
           if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
           // The seed carries the settled turns; the question comes with the run in progress when there is one.
-          await started.send(digest ? `${digest}\n\n${input.question}` : input.question, "normal").catch(() => undefined);
+          await ask(started, digest ? `${digest}\n\n${question}` : question);
           return { started, record };
         }
         const started = await manager.create(adapter, workspace, undefined, { side: attachmentOf(record), readOnly, ...(parentBot ? { bot: parentBot } : {}) });
         await copySettings(started);
         await applyPick(started);
         if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
-        await started.send(sideBriefPrompt(seed, { from: chat.adapter.displayName, project: workspace.name, question: input.question, digest }), "normal").catch(() => undefined);
+        await ask(started, sideBriefPrompt(seed, { from: chat.adapter.displayName, project: workspace.name, question, digest }));
         return { started, record };
       } catch (error) {
         // A session this attempt made is hidden by discarding its record; a failed fork made none.
@@ -4763,8 +4782,8 @@ export async function createApp(deps: AppDeps) {
 
   /**
    * A side chat: a question asked beside this chat, in a chat of its own so the main one is never
-   * touched. Three bodies: a question (a new chat, optionally about one turn, and
-   * optionally in a harness, model and level the person picked), a side id (open
+   * touched. Three bodies: a question (a new chat, optionally about one turn, with images and
+   * pastes, and in a harness, model and level the person picked), a side id (open
    * that one), or nothing (open the latest). Every other combination is refused. The child is
    * hidden from every session list, given none of awui's tools, and linked to this chat by the
    * native session that outlives its chat id.
@@ -4777,6 +4796,7 @@ export async function createApp(deps: AppDeps) {
     if (input.question === undefined) {
       if (input.turn !== undefined) throw new ChatError(400, "bad_side_body", "A turn needs a question: ask one, or name the side chat to open");
       if (input.harnessId !== undefined || input.model !== undefined || input.thinkingLevel !== undefined) throw new ChatError(400, "bad_side_body", "A harness, model or level goes with a new question");
+      if (input.images !== undefined || input.attachments !== undefined) throw new ChatError(400, "bad_side_body", "An attachment goes with a new question");
       if (!chat.sessionId) throw new ChatError(409, "parent_not_saved", "Try again when the parent session is ready.");
       const named = input.sideId !== undefined ? sideChats.get(input.sideId) : sideChats.of(chat.sessionId)[0];
       const record = named && named.parentSessionId === chat.sessionId ? named : undefined;
@@ -4792,6 +4812,8 @@ export async function createApp(deps: AppDeps) {
       ...(input.harnessId !== undefined ? { harnessId: input.harnessId } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
+      ...(input.images !== undefined ? { images: input.images } : {}),
+      ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
     });
     await sideChats.opened(record.id).catch(() => undefined);
     announceSideChats(record.parentSessionId);

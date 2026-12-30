@@ -118,16 +118,24 @@ test("a /btw typed while the parent runs is a side question, never a steer", asy
   await expect(parentPrompts(page)).toHaveCount(2);
 });
 
-test("a side command with an image sends nothing at all", async ({ page }) => {
+test("a side command takes its image along, and a bare one keeps it", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
   const calls = watchChatRequests(page);
   // A one-pixel PNG, attached the way the composer's own image button reads it.
   await page.locator('[data-pane="main"] input[type="file"]').first().setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
-  await expect(page.locator(".composer-images li")).toHaveCount(1);
-  await command(page, "/btw with a picture");
-  await expect(page.getByRole("alert").filter({ hasText: "Side chats take a text question only. Remove the attachment." })).toBeVisible();
+  const staged = page.locator('[data-pane="main"] .composer-images li');
+  await expect(staged).toHaveCount(1);
+  await command(page, "/btw");
+  await expect(page.getByRole("alert").filter({ hasText: "Write a question to go with the attachment: /btw <question>." })).toBeVisible();
+  await expect(staged).toHaveCount(1);
   expect(calls.some((call) => call.path.endsWith("/side"))).toBe(false);
+  await command(page, "/btw what is in the picture?");
+  await expect(sidePane(page).getByRole("heading", { name: "what is in the picture?" })).toBeVisible();
+  await expect(staged).toHaveCount(0);
+  // The side chat's question shows the picture; the main chat got neither.
+  await expect(sidePane(page).getByRole("button", { name: "View image #1" })).toBeVisible();
+  await expect(page.locator('[data-pane="main"]').getByRole("button", { name: "View image #1" })).toHaveCount(0);
   expect(calls.some((call) => call.path.endsWith("/messages") && call.body.includes("/btw"))).toBe(false);
 });
 

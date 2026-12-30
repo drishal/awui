@@ -70,6 +70,7 @@ export const golden: GoldenModule = {
     ["send", ["/side second\nline"]],
     ["send", ["/btw ask", { images: [{ mimeType: "image/png" }] }]],
     ["send", ["/btw ask", { attachments: ["paste-1"] }]],
+    ["send", ["/btw", { images: [{ mimeType: "image/png" }] }]],
     ["send", ["/side ask", { side: true }]],
     ["send", ["/btw", { canOpenSide: false }]],
     ["stop", ["running"]],

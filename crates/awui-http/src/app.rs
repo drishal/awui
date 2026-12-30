@@ -2022,7 +2022,7 @@ async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
         "startHarness": harness_views(&state).into_iter().find(|harness|harness["enabled"]!=false&&harness["available"]==true).and_then(|harness|harness["id"].as_str().map(str::to_string)),
         "pairing": { "urls": pairing },
         "limits": { "maxMessageChars": MAX_MESSAGE_CHARS },
-        "features": { "sideChats": true, "sideChatPick": true },
+        "features": { "sideChats": true, "sideChatPick": true, "sideChatAttachments": true },
     });
     let mut body = body;
     if let Some(mode) = crate::voice::voice_mode(crate::voice::config(&state).as_ref()) {
@@ -10234,8 +10234,9 @@ async fn list_side_chats(State(state): State<AppState>, axum::extract::Path(id):
     Json(json!({ "sideChats": list })).into_response()
 }
 
-/// `POST /api/chats/{id}/side {question?, turn?, sideId?, harnessId?, model?, thinkingLevel?}`: ask beside this
-/// chat, or reopen one. A new question may name who answers it; anything unnamed is the parent's own.
+/// `POST /api/chats/{id}/side {question?, turn?, sideId?, harnessId?, model?, thinkingLevel?, images?, attachments?}`: ask
+/// beside this chat, or reopen one. A new question may name who answers it (anything unnamed is the parent's own) and
+/// carry what a message carries.
 async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
@@ -10247,7 +10248,8 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     if chat.side_id().is_some() {
         return error_response(StatusCode::CONFLICT, "side_nested", "Side chats cannot start inside a side chat.", None);
     }
-    let body = match object_body(req, 32 * 1024).await {
+    // A question's images travel in the body, so the limit is a message's.
+    let body = match object_body(req, MAX_MESSAGE_BODY).await {
         Ok(body) => body,
         Err(response) => return response,
     };
@@ -10264,6 +10266,9 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     if question.is_none() {
         if picked_harness.is_some() || picked_model.is_some() || picked_level.is_some() {
             return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "A harness, model or level goes with a new question", None);
+        }
+        if body.get("images").is_some() || body.get("attachments").is_some() {
+            return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "An attachment goes with a new question", None);
         }
         if turn.is_some() {
             return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "A turn needs a question: ask one, or name the side chat to open", None);
@@ -10333,6 +10338,15 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     if question_text.encode_utf16().count() > 2000 {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "question: must be at most 2000 characters", None);
     }
+    // Refused before anything is created: a bad picture or a paste that is gone asks nothing. The pastes are this chat's.
+    let images = match attached_images(&body) {
+        Ok(images) => images,
+        Err(response) => return response,
+    };
+    let asked = match crate::paste_store::check_images(&images).and_then(|()| crate::paste_store::name_pastes(&chat.chat_id, body.get("attachments"), &question_text)) {
+        Ok(asked) => asked,
+        Err(error) => return paste_refusal(error),
+    };
     let read_only = adapter.capabilities().supports_read_only_open;
     let created_at = epoch_ms();
     let record_id = awui_harness::chats::uuid_v4();
@@ -10385,7 +10399,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     if capabilities.supports_model_selection && picked_model.is_none() && let Some(value)=copied("model"){patch.insert("model".into(),value);}
     if capabilities.supports_thinking_level && picked_model.is_none() && picked_level.is_none() && let Some(value)=copied("thinkingLevel"){patch.insert("thinkingLevel".into(),value);}
     if capabilities.supports_agent_selection && let Some(value)=copied("agent"){patch.insert("agent".into(),value);}
-    if !patch.is_empty()||picked_model.is_some()||picked_level.is_some(){child.opened(OPEN_WAIT).await;}
+    if !patch.is_empty()||picked_model.is_some()||picked_level.is_some()||!images.is_empty(){child.opened(OPEN_WAIT).await;}
     if !patch.is_empty(){let _=child.set_config(&Value::Object(patch));}
     // The person's own pick goes before the question: a refusal is theirs to see, never an answer from another model.
     // One at a time: a level belongs to the model it is set on.
@@ -10399,12 +10413,22 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     let actual_mode=child.side_meta().map(|meta|meta.context_mode).unwrap_or_else(||actual_mode.to_string());
     let digest=if busy&&turn.is_none(){chat.with_items(|items|awui_harness::handoff::side_digest(items.get(cut.len()..).unwrap_or_default(),parent_adapter.display_name()))}else{None};
     let prompt=match (actual_mode.as_str(),&digest){
-        ("brief",_)=>awui_harness::handoff::side_brief(&seed,parent_adapter.display_name(),&chat.workspace.name,&question_text,digest.as_deref()),
+        ("brief",_)=>awui_harness::handoff::side_brief(&seed,parent_adapter.display_name(),&chat.workspace.name,&asked,digest.as_deref()),
         // The seed carries the settled turns; the question comes with the run in progress when there is one.
-        ("seed",Some(digest))=>format!("{digest}\n\n{question_text}"),
-        _=>question_text,
+        ("seed",Some(digest))=>format!("{digest}\n\n{asked}"),
+        _=>asked,
     };
-    child.send(&prompt);
+    if images.is_empty() {
+        child.send(&prompt);
+    } else {
+        match crate::paste_store::prepare_images(&child.chat_id,&prompt,&images,&child.config_json()) {
+            Ok((prompt,images))=>child.send_with_images(&prompt,images),
+            Err(error)=>{
+                discard_record(&state,&record);
+                return paste_refusal(error);
+            }
+        }
+    }
     let _ = child.rename(&record.title);
     refresh_side_chats(&state, &parent_session);
     let summary = side_summary_of(&state, &state.side_chats().get(&record_id).unwrap_or(record));

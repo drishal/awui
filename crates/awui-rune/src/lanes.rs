@@ -222,7 +222,7 @@ fn settle(s: &mut State, chat: &str, job: Job, reply: Reply) {
 }
 
 /// Put a prompt that was not taken back in its chat's composer, or in the stash when something new is being written there.
-fn give_back(s: &mut State, chat: &str, sent: Sent) -> &'static str {
+pub fn give_back(s: &mut State, chat: &str, sent: Sent) -> &'static str {
     if s.session.as_ref().is_some_and(|session| session.chat_id == chat) {
         if s.draft.text.trim().is_empty() && s.composer.images.is_empty() && s.composer.pastes.is_empty() {
             s.draft = rune::TextEdit::new(&sent.text);
