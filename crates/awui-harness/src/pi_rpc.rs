@@ -137,16 +137,21 @@ impl PiRpc {
     pub fn is_closed(&self) -> bool { self.answers.0.lock().map(|answers| answers.closed).unwrap_or(true) }
     /// How the child ended and what it said last, for a chat's fatal line.
     pub fn exit_description(&self) -> String {
-        // The pipe's end comes first: by then the child is usually reaped, so its status is known too.
         let reason = self.stderr.lock().ok().map(|tail| tail.clone()).and_then(|tail| tail.reason(crate::stderr_tail::GRACE));
         let ended = self.exit_status();
         match reason { Some(reason) => format!("{ended}: {reason}"), None => ended }
     }
     /// The shell-like status once the child is reaped, or "its output closed" when the pipe ended while the
-    /// process still runs.
+    /// process still runs. An ending process closes its pipes before it can be reaped, so it gets a moment.
     fn exit_status(&self) -> String {
-        if let Some(status) = self.child.lock().ok().and_then(|child| child.as_ref().and_then(|child| child.try_wait().ok().flatten()))
-        {
+        let reaped = || self.child.lock().ok().and_then(|child| child.as_ref().and_then(|child| child.try_wait().ok().flatten()));
+        let deadline = std::time::Instant::now() + crate::stderr_tail::GRACE;
+        let mut status = reaped();
+        while status.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            status = reaped();
+        }
+        if let Some(status) = status {
             if let Some(code) = status.code() { return format!("exit status {code}") }
             #[cfg(unix)] {
                 use std::os::unix::process::ExitStatusExt;
