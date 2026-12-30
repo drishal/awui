@@ -21,6 +21,7 @@ pub struct SideAnswer {
 pub enum Reply {
     SideAction(SideAnswer),
     WorkerPlan(crate::worker_plan_ui::PlanReply),
+    SideForm(crate::side_ui::FormReply),
     Open { destination: Destination, serial: u64, source: String, session: Result<crate::chat_page::Opened, String> },
     /// A sidebar row's chat opened on a worker (a resume POST can take seconds while its harness
     /// starts), so the UI thread keeps drawing and answering Wayland while it waits.
@@ -89,13 +90,15 @@ impl State {
         self.side.opening = Some("your latest side chat".into());
         self.side.open = true;
         self.ops.spawn(move |out| {
-            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&parent, "", None).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&parent, "", None, Default::default()).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
             let _ = out.send(Reply::Open { destination: Destination::Side, serial, source: String::new(), session: crate::chat_page::opened(result) });
         });
     }
-    pub(crate) fn ask_about_turn(&mut self) {
+    /// Ask the form's question of whoever it picked (all of it the parent's, for a plain `/btw`).
+    pub(crate) fn ask_side(&mut self) {
         if self.side_question.busy { return; }
-        let Some(turn) = self.side_question.turn else { return };
+        let turn = self.side_question.turn;
+        let pick = self.side_question.changed();
         let prompt = self.side_question.text.text.trim().to_string();
         if prompt.is_empty() { return; }
         let Some((base, serial, source)) = self.new_open(Destination::Side) else { return };
@@ -105,7 +108,7 @@ impl State {
         self.side_question.error = None;
         self.side.opening = Some("your question".into());
         self.ops.spawn(move |out| {
-            let opened = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&chat, &prompt, Some(turn)).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
+            let opened = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&chat, &prompt, turn, pick).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
             let _ = out.send(Reply::Open { destination: Destination::Side, serial, source, session: crate::chat_page::opened(opened) });
         });
     }
@@ -293,6 +296,7 @@ impl State {
                     Err(error) => self.side.error = Some(error),
                 }
             }
+            Reply::SideForm(reply) => crate::side_ui::landed(self, reply),
             Reply::WorkerPlan(reply) => crate::worker_plan_ui::apply(self, reply),
             Reply::Listing(overview) => self.apply_listing(&overview),
             Reply::RowOpen { serial, row_id, opened } => {
@@ -321,13 +325,20 @@ impl State {
                     (Destination::Side, result) => {
                         if self.side_question.busy {
                             self.side_question.busy = false;
+                            self.side.opening = None;
                             match result {
                                 Ok(session) => {
+                                    self.side_question.open = false;
                                     self.side_question.turn = None;
                                     self.side_question.text = rune::TextEdit::new("");
                                     self.side.adopt(session);
                                 }
-                                Err(error) => self.side_question.error = Some(error),
+                                // The words come back with the reason, a `/btw` typed in the composer too.
+                                Err(error) => {
+                                    self.side_question.open = true;
+                                    self.side_question.error = Some(error);
+                                    if self.side.session.is_none() { self.side.open = false; }
+                                }
                             }
                             return;
                         }

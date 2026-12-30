@@ -1166,8 +1166,10 @@ impl Client {
     }
 
     /// A side question becomes its own live chat, with read-only enforcement stated by the server.
-    pub fn side_thread(&self, chat_id: &str, question: &str, turn: Option<u64>) -> Result<ChatSnapshot, ClientError> {
-        let mut body = serde_json::json!({"question":question});
+    /// `pick` is what the person changed of who answers (`awui_view::side::pick_body`); no question reopens the latest.
+    pub fn side_thread(&self, chat_id: &str, question: &str, turn: Option<u64>, pick: serde_json::Map<String, Value>) -> Result<ChatSnapshot, ClientError> {
+        let mut body = Value::Object(pick);
+        if !question.is_empty() { body["question"] = serde_json::json!(question); }
         if let Some(turn) = turn { body["turn"] = serde_json::json!(turn); }
         let answer: Value = self.decode(self.execute(api::endpoints::side_thread(chat_id, &body)?, None))?;
         serde_json::from_value(answer["snapshot"].clone()).map_err(|error| ClientError::Decode(format!("side chat snapshot: {error}")))

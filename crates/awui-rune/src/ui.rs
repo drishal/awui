@@ -430,6 +430,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.palette_open {
         frame = frame.child(crate::palette_ui::palette(s, cx.window_size()));
     }
+    if let Some(menus) = crate::side_ui::menus(s) { frame = frame.child(menus); }
     crate::dashboard_ui::menus(s, &mut layer, cx.window_size());
     if s.nav.browse {
         frame = frame.child(match s.nav.scope { crate::session_nav::Scope::Sessions => crate::browse_ui::dialog(s, cx.window_size()), crate::session_nav::Scope::Project => crate::project_search_ui::dialog(s, cx.window_size()) });
@@ -1941,19 +1942,14 @@ fn queued_bubble(s: &State) -> El {
 pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
     let draft = s.draft.text.trim().to_string();
     if awui_view::chat_actions::side_command(&draft).is_some() {
-        let opened = s.side.open;
-        match awui_view::chat_actions::action_for_send(&awui_view::chat_actions::ActionInput { text: draft.clone(), side: false, on_side_opened: opened, ..Default::default() }) {
+        match awui_view::chat_actions::action_for_send(&awui_view::chat_actions::ActionInput { text: draft.clone(), side: false, on_side_opened: true, ..Default::default() }) {
             awui_view::chat_actions::ActionOutcome::Side { question: Some(question), .. } => {
-                if let Some(turn) = s.source.last().map(|turn| turn.through as u64) {
-                    s.side_question.turn = Some(turn);
-                    s.side_question.text = TextEdit::new(&question);
-                    s.ask_about_turn();
-                    s.draft = TextEdit::new("");
-                }
+                if !s.side_question.busy { crate::side_ui::ask_now(s, &question); }
             }
             awui_view::chat_actions::ActionOutcome::Side { question: None, error, opened: _, .. } => {
                 s.draft = TextEdit::new("");
-                if s.side.open { s.open_overview_side(); }
+                // The latest side chat, or the form when there is none to reopen.
+                if s.session.as_ref().is_some_and(|session| session.value["sideChats"].as_array().is_some_and(|sides| !sides.is_empty())) { s.open_overview_side(); } else if error.is_none() { crate::side_ui::ask(s, None); }
                 if let Some(error) = error {
                     let now = s.now;
                     s.toasts.push("side-failed", &error, crate::toasts::Kind::Danger, now);

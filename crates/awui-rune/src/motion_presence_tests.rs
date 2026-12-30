@@ -171,7 +171,7 @@ pub(crate) fn audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     // The shared dialog shell (`dialog-in` 18 px on the spring, `dialog-out` 8 px quick), and its scrim.
     rt.settle_all();
     rt.frame(FRAME);
-    rt.update(|s, _| s.side_question.turn = Some(1));
+    rt.update(|s, _| s.side_question.open = true);
     let open: Vec<(Option<Shot>, Option<Shot>)> = (0..56).map(|_| {
         rt.frame(FRAME);
         let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], opacity: o });
@@ -220,7 +220,7 @@ fn reduced_motion_lands_popovers_and_dialogs_without_travel() {
     assert!(open.iter().flatten().all(|s| (s.y - rest[1]).abs() < 0.01 && (s.w - rest[2]).abs() < 0.01), "the menu does not travel: {open:?}");
     rt.settle_all();
     rt.frame(FRAME);
-    rt.update(|s, _| s.side_question.turn = Some(1));
+    rt.update(|s, _| s.side_question.open = true);
     let open = shots(&mut rt, "side-question-room", 30);
     settle(&mut rt);
     let rest = rt.presented("side-question-room").expect("dialog open").0;

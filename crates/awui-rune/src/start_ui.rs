@@ -197,28 +197,31 @@ fn start_pill(s: &State) -> El {
     group
 }
 
+/// One segment of a joined pill, before its insets, press and words: the start screen's three and the side form's.
+pub(crate) fn segment(t: &Theme, key: &'static str, label: impl Into<String>, open: bool) -> El {
+    row().key(key).role("button").label(label.into()).focusable(true).expanded(open).h_full().gap(6.0).center_y()
+        .fill(if open { t.active() } else { Color::TRANSPARENT })
+        .hover(t.active())
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+}
+pub(crate) fn segment_words(t: &Theme, words: impl Into<String>, open: bool) -> El { text(words.into()).font(theme::pill_label()).color(if open { t.text } else { t.text_2 }) }
+pub(crate) fn segment_chevron(t: &Theme, open: bool) -> El {
+    icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN)
+}
+
 /// The model segment (`.composer-pill-settings .pill-trigger`): the model alone, its level being the next segment's.
 fn start_model_chip(s: &State) -> El {
     let t = &s.theme;
-    let open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model);
+    let open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host != crate::picker_ui::PickerHost::Side);
     let default = s.start.catalog.default_model.clone().map(|d| awui_client::DefaultModel { thinking_level: None, ..d });
     let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), default, None, "Default model"), s.start.loading);
     let phone = crate::ui::narrow();
-    let label = text(words.clone()).font(theme::pill_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0);
-    let chip = row()
-        .key("start-model")
-        .role("button")
-        .label(words)
-        .focusable(true)
-        .expanded(open)
-        .h_full()
+    let label = segment_words(t, words.clone(), open).truncate().min_w(0.0);
+    let chip = segment(t, "start-model", words, open)
         .px(8.0)
-        .gap(6.0)
         .shrink_by(20.0)
         .min_w(0.0)
-        .center_y()
-        .fill(if open { t.active() } else { Color::TRANSPARENT })
-        .hover(t.active())
         .on_press(|s: &mut State| {
             if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
         })
@@ -230,11 +233,9 @@ fn start_model_chip(s: &State) -> El {
                 _ => false,
             }
         })
-        .press_scale(theme::PILL_PRESS)
-        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(segment_rule(t, phone))
         .child(if phone { label.grow(1.0) } else { label })
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+        .child(segment_chevron(t, open));
     crate::ripple::on(if phone { chip.grow(1.0) } else { chip.max_w(280.0) }, "start-model", 0.0, t.text, 0.14)
 }
 
@@ -244,29 +245,17 @@ fn start_effort_chip(s: &State) -> El {
     let open = s.start.menu.as_deref() == Some("effort");
     let inherited = if s.start.model.is_none() { s.start.catalog.default_model.as_ref().and_then(|d| d.thinking_level.as_deref()) } else { None };
     let level = if s.start.thinking.is_empty() { inherited.unwrap_or("default") } else { &s.start.thinking };
-    let chip = row()
-        .key("start-effort")
-        .role("button")
-        .label("Effort")
-        .focusable(true)
-        .expanded(open)
-        .h_full()
+    let chip = segment(t, "start-effort", "Effort", open)
         .pl(8.0)
         .pr(12.0)
-        .gap(6.0)
-        .center_y()
-        .fill(if open { t.active() } else { Color::TRANSPARENT })
-        .hover(t.active())
         .on_press(|s: &mut State| {
             s.start.menu = (s.start.menu.as_deref() != Some("effort")).then(|| "effort".into());
             s.close_pops();
             if s.start.menu.is_some() { crate::picker_ui::sync_start_effort(s); }
         })
-        .press_scale(theme::PILL_PRESS)
-        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(segment_rule(t, crate::ui::narrow()))
-        .child(text(awui_view::model_label::level_title(level)).font(theme::pill_label()).color(if open { t.text } else { t.text_2 }))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+        .child(segment_words(t, awui_view::model_label::level_title(level), open))
+        .child(segment_chevron(t, open));
     crate::ripple::on(chip, "start-effort", 0.0, t.text, 0.14)
 }
 
@@ -287,7 +276,7 @@ fn effort_menu(s: &State) -> Option<El> {
 fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) -> El {
     let t = &s.theme;
     let open = s.start.menu.as_deref() == Some(menu)
-        || (menu == "model" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model))
+        || (menu == "model" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host != crate::picker_ui::PickerHost::Side))
         || (menu == "role" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent));
     let menu_owned = menu.to_string();
     let menu_key = menu_owned.clone();
@@ -354,25 +343,13 @@ fn harness_chip(s: &State) -> El {
         Some(h) => crate::start_extras_ui::harness_mark_el(h, 16.0, ink, "start-agent-mark"),
         None => crate::start_extras_ui::fallback_mark_el(16.0, ink, "start-agent-mark"),
     };
-    let chip = row()
-        .key("start-agent")
-        .role("button")
-        .label("Agent for this chat".to_string())
-        .focusable(true)
-        .expanded(open)
-        .h_full()
+    let chip = segment(t, "start-agent", "Agent for this chat", open)
         .pl(12.0)
         .pr(8.0)
-        .gap(6.0)
         .shrink()
         .min_w(0.0)
         .max_w(180.0)
-        .center_y()
-        .fill(if open { t.active() } else { Color::TRANSPARENT })
-        .hover(t.active())
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("agent")).then(|| "agent".into()); s.close_pops(); })
-        .press_scale(theme::PILL_PRESS)
-        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(mark)
         .child(
             row()
@@ -380,8 +357,8 @@ fn harness_chip(s: &State) -> El {
                 .center_y()
                 .min_w(0.0)
                 .shrink()
-                .child(text(name).font(theme::pill_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0))
-                .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN)),
+                .child(segment_words(t, name, open).truncate().min_w(0.0))
+                .child(segment_chevron(t, open)),
         );
     // Square: the ripple clips its control, and a rounded half would cut a notch into the seam. The pill rounds the ends.
     crate::ripple::on(chip, "start-agent", 0.0, t.text, 0.14)
@@ -425,9 +402,7 @@ fn start_permission_chip(s: &State) -> El {
 
 /// One harness row (`HarnessMenu`'s option): its mark in its hue, its name, the reason it cannot be picked or
 /// its version, and a check on the current one. A blocked row is dimmed, disabled and presses nothing.
-fn harness_option(s: &State, h: &awui_client::HarnessStatus, index: usize) -> El {
-    let t = &s.theme;
-    let current = h.id == s.start.harness;
+fn harness_option(t: &Theme, h: &awui_client::HarnessStatus, key: String, current: bool, pick: fn(&mut State, String)) -> El {
     let blocked = !h.available;
     let hue = crate::harness_mark::accent(t, &h.accent);
     let ink = theme::srgb_mix(hue, t.text, 0.20);
@@ -435,7 +410,7 @@ fn harness_option(s: &State, h: &awui_client::HarnessStatus, index: usize) -> El
     let meta = if blocked { h.reason.clone().unwrap_or_else(|| "Not available".into()) } else { h.version.clone().or_else(|| h.version_detail.clone()).unwrap_or_default() };
     let id = h.id.clone();
     let mut row = row()
-        .key(format!("start-agent-{index}"))
+        .key(key.clone())
         .role("option")
         .label(h.display_name.clone())
         .checked(current)
@@ -449,8 +424,8 @@ fn harness_option(s: &State, h: &awui_client::HarnessStatus, index: usize) -> El
         .center_y()
         .fill(if current { t.hover() } else { Color::TRANSPARENT })
         .hover(if blocked { Color::TRANSPARENT } else { t.hover() });
-    row = if blocked { row.disabled(true).opacity(0.55) } else { row.on_press(move |s: &mut State| harness_pick(s, id.clone(), String::new())) };
-    let row = if blocked { row } else { crate::ripple::row(row, &format!("start-agent-{index}"), 10.0, t.text, 0.16) };
+    row = if blocked { row.disabled(true).opacity(0.55) } else { row.on_press(move |s: &mut State| pick(s, id.clone())) };
+    let row = if blocked { row } else { crate::ripple::row(row, &key, 10.0, t.text, 0.16) };
     row.child(mark)
         .child(text(h.display_name.clone()).font(theme::body_medium_13()).color(t.text).truncate())
         .child(el().grow(1.0).min_w(0.0))
@@ -458,11 +433,15 @@ fn harness_option(s: &State, h: &awui_client::HarnessStatus, index: usize) -> El
         .child(if current { icon("check", icons::CHECK, 13.0, t.accent) } else { el().w(13.0) })
 }
 
-/// The harness menu's listbox: an "Agent" head and every harness the server knows, blocked ones included.
+/// The start screen's harness menu.
 fn harness_menu(s: &State) -> Option<El> {
     if s.start.menu.as_deref() != Some("agent") { return None; }
-    let t = &s.theme;
-    let popup = crate::menus_ui::popup_fit(t, "start-agent-menu", "start-agent")
+    Some(agent_list(&s.theme, "start-agent", "Agent", &s.start.harnesses, &s.start.harness, |s| s.start.menu = None, harness_pick))
+}
+
+/// A harness listbox over its chip: a head and every harness given, blocked ones included. `shut` closes it.
+pub(crate) fn agent_list(t: &Theme, chip: &'static str, title: &str, harnesses: &[awui_client::HarnessStatus], current: &str, shut: fn(&mut State), pick: fn(&mut State, String)) -> El {
+    let popup = crate::menus_ui::popup_fit(t, &format!("{chip}-menu"), chip)
         .min_w(240.0)
         .max_w(340.0)
         .px(6.0)
@@ -470,19 +449,19 @@ fn harness_menu(s: &State) -> Option<El> {
         .pb(6.0)
         .gap(0.0)
         .role("listbox")
-        .label("Agent")
+        .label(title)
         .focus_group()
-        .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.start.menu = None; tx.focus("start-agent", true); })
-        .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
-            if matches!(k.key, rune::Key::Tab) { s.start.menu = None; tx.focus("start-agent", true); return true; }
+        .on_escape(move |s: &mut State, tx: &mut rune::Tx| { shut(s); tx.focus(chip, true); })
+        .on_key(move |s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+            if matches!(k.key, rune::Key::Tab) { shut(s); tx.focus(chip, true); return true; }
             false
         });
-    let mut list = col().key("start-agent-list").w_full().gap(2.0).max_h(320.0).scroll(rune::ScrollSpec { stick_bottom: false })
-        .child(text("Agent").font(theme::label()).color(t.muted).px(8.0).pt(6.0).pb(4.0));
-    for (index, harness) in s.start.harnesses.iter().enumerate() {
-        list = list.child(harness_option(s, harness, index));
+    let mut list = col().key(format!("{chip}-list")).w_full().gap(2.0).max_h(320.0).scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(text(title.to_string()).font(theme::label()).color(t.muted).px(8.0).pt(6.0).pb(4.0));
+    for (index, harness) in harnesses.iter().enumerate() {
+        list = list.child(harness_option(t, harness, format!("{chip}-{index}"), harness.id == current, pick));
     }
-    Some(popup.child(list))
+    popup.child(list)
 }
 
 /// The start permission listbox (`PermissionPicker.tsx`): 300 px wide, heading, wrapped descriptions,
@@ -545,7 +524,7 @@ fn folder_menu_row(t: &Theme, key: String, name: &str, path: &str, with_icon: bo
 
 /// Picking a harness reloads the other choices for that agent and this same folder, not the last chat.
 /// The sidebar moves with it, as the web's one harness choice does, so the new chat lands in the list shown.
-fn harness_pick(s: &mut State, id: String, _name: String) {
+fn harness_pick(s: &mut State, id: String) {
     let Some(harness) = s.start.harnesses.iter().find(|h| h.id == id) else { return };
     if !harness.available { s.start.error = Some(harness.reason.clone().unwrap_or_else(|| "Not available".into())); return; }
     s.start.menu = None;
@@ -1401,7 +1380,7 @@ mod tests {
         unavailable.available = false;
         unavailable.reason = Some("Install it first".into());
         s.start.harnesses.push(unavailable);
-        harness_pick(&mut s, "missing".into(), "Missing".into());
+        harness_pick(&mut s, "missing".into());
         assert_eq!(s.start.harness, "pi");
         assert_eq!(s.start.error.as_deref(), Some("Install it first"));
         assert!(s.start_rx.is_none());
@@ -1415,7 +1394,7 @@ mod tests {
         let mut other = fixture_harness();
         other.id = "other".into();
         s.start.harnesses.push(other);
-        harness_pick(&mut s, "other".into(), "Other".into());
+        harness_pick(&mut s, "other".into());
         assert_eq!((s.start.harness.as_str(), s.nav.harness.as_str()), ("other", "other"));
     }
 

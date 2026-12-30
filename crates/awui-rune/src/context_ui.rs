@@ -903,6 +903,11 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
     if section.count > section.rows.len() {
         rows = rows.child(text(format!("{} more", section.count - section.rows.len())).font(row_meta()).color(t.muted).px(6.0).py(4.0));
     }
+    if section.id == "sideChats" {
+        rows = rows.child(row().key("context-new-side").w_full().center().gap(5.0).padding(6.0).radius(6.0).role("button").label("New side chat").focusable(true).hover(t.hover())
+            .on_press(|s: &mut State| { s.island.close(); crate::side_ui::ask(s, None); })
+            .child(icon("plus", icons::PLUS, 12.0, t.text_2)).child(text("New side chat").font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.text_2)));
+    }
     card(s, section.id, &section.id, section.label, Some(section.count), section.attention.then_some(t.accent), rows)
 }
 

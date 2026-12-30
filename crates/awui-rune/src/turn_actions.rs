@@ -47,8 +47,7 @@ pub fn menu(s: &State, window: (f32, f32)) -> Option<El> {
         let restoring = id.clone();
         body = body.child(action(t, "ask", icons::CHAT, "Ask about this turn", move |s: &mut State| {
             let ordinal = s.source.iter().find(|turn| turn.id == asking).map_or(1, |turn| turn.through as u64);
-            s.side_question.turn = Some(ordinal);
-            s.side_question.error = None;
+            crate::side_ui::ask(s, Some(ordinal));
             s.turn_menu = None;
         }));
         body = body.child(action(t, "checkpoint", icons::UNDO, "Undo file changes from here", move |s: &mut State| {

@@ -572,6 +572,7 @@ fn second_opinion_dialog_state() -> State {
 
 fn side_question_dialog_state() -> State {
     let mut s = dialog_base();
+    s.side_question.open = true;
     s.side_question.turn = Some(1);
     s
 }
@@ -658,7 +659,7 @@ fn dialogs_scroll_internally_like_the_web() {
 #[test]
 fn dialogs_trap_focus_return_it_and_close_on_escape_and_backdrop() {
     let cases: [(&str, &str, &str, fn(&mut State), fn(&State) -> bool); 2] = [
-        ("side-question-close", "side-question-room", "side-question-scrim", |s| s.side_question.turn = Some(1), |s| s.side_question.turn.is_some()),
+        ("side-question-close", "side-question-room", "side-question-scrim", |s| s.side_question.open = true, |s| s.side_question.open),
         ("input", "snooze-until-room", "snooze-until-scrim", |s| crate::session_nav::open_snooze_until(s, "a"), |s| s.nav.snooze_dialog.is_some()),
     ];
     for (expected_focus, room_key, scrim_key, open, is_open) in cases {
@@ -974,4 +975,85 @@ fn rename_dialog_matches_web_shell_and_buttons() {
     assert!((cancel.rect[3] - 34.0).abs() <= 1.0, "cancel height {} vs web 34", cancel.rect[3]);
     assert!((go.rect[3] - 34.0).abs() <= 1.0, "save height {} vs web 34", go.rect[3]);
     assert_eq!(go.label.as_deref(), Some("Save"), "primary button matches web Save");
+}
+
+/// The side chat form's pickers over the form: each takes the pointer and the keyboard, and closes before the form does.
+#[test]
+fn the_side_chat_forms_pickers_open_over_it_and_close_before_it() {
+    fn settle(rt: &mut Runtime<State>) { for _ in 0..40 { rt.frame(1.0 / 60.0); } }
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        let r = by_key(rt, key).rect;
+        rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        settle(rt);
+    }
+    fn type_text(rt: &mut Runtime<State>, words: &str) { for c in words.chars() { rt.key(KeyEvent { key: Key::Text(c.to_string()), mods: Mods::default() }); } }
+    let shown = |rt: &Runtime<State>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
+    let mut s = dialog_base();
+    s.side_question.open = true;
+    s.harnesses = ["fake", "fake-b", "pi"].map(|id| {
+        let mut h = crate::harness_fixture(id != "pi", id, id);
+        h.capabilities.supports_project_folders = true;
+        h.capabilities.supports_thinking_level = true;
+        h
+    }).to_vec();
+    crate::side_ui::scene_pick(&mut s);
+    let mut rt = runtime_at(s, 1280.0, 800.0);
+    settle(&mut rt);
+    press(&mut rt, "side-ask-agent");
+    assert!(shown(&rt, "side-ask-agent-menu"));
+    press(&mut rt, "side-ask-agent-2");
+    assert_eq!(rt.state.side_question.pick.harness, "fake-b", "a harness that is not available cannot be picked");
+    // A press beside the menu closes it and leaves the form up.
+    press(&mut rt, "side-ask-agent");
+    assert!(shown(&rt, "side-ask-agent-menu"));
+    rt.pointer_down(5.0, 400.0);
+    rt.pointer_up(5.0, 400.0);
+    settle(&mut rt);
+    assert!(rt.state.side_question.menu.is_none() && rt.state.side_question.open);
+
+    press(&mut rt, "side-ask-model");
+    assert!(rt.state.picker.is_some() && shown(&rt, "side-ask-model-menu"));
+    type_text(&mut rt, "tin");
+    settle(&mut rt);
+    assert_eq!(rt.state.picker.as_ref().unwrap().query.text, "tin", "the search takes the typing, not the question");
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    settle(&mut rt);
+    assert!(rt.state.picker.is_none() && rt.state.side_question.open, "Escape closes the picker first");
+
+    press(&mut rt, "side-ask-effort");
+    assert!(shown(&rt, "side-ask-effort-menu"));
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    settle(&mut rt);
+    assert!(rt.state.side_question.menu.is_none() && rt.state.side_question.open);
+
+    // Back to the parent's own harness: its own model and level again, and nothing to send.
+    press(&mut rt, "side-ask-agent");
+    press(&mut rt, "side-ask-agent-0");
+    assert_eq!(rt.state.side_question.pick.harness, "fake");
+    assert!(rt.state.side_question.changed().is_empty());
+    type_text(&mut rt, "why?");
+    settle(&mut rt);
+    assert!(rt.state.side_question.text.text.ends_with("why?"), "the question has the keyboard again: {}", rt.state.side_question.text.text);
+}
+
+/// `/btw` with its question works with the side pane closed, and a refusal gives the words back in the form.
+#[test]
+fn btw_asks_with_the_pane_closed_and_a_refusal_returns_the_question() {
+    let mut s = dialog_base();
+    s.base = Some("http://127.0.0.1:1".into());
+    s.draft = rune::TextEdit::new("/btw why this file?");
+    assert!(!s.side.open);
+    let mut rt = runtime(s);
+    rt.update(|s, tx| crate::ui::send(s, tx));
+    assert!(rt.state.side.open && rt.state.side_question.busy && !rt.state.side_question.open, "asked at once, with no form in the way");
+    assert!(rt.state.draft.text.is_empty());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while rt.state.side_question.busy && std::time::Instant::now() < until {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let ask = &rt.state.side_question;
+    assert!(ask.open && ask.error.is_some(), "the refusal is said in the form");
+    assert_eq!(ask.text.text, "why this file?");
 }

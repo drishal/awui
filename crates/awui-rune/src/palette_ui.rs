@@ -30,6 +30,7 @@ pub enum Act {
     Find,
     Handoff,
     WorkerPlan,
+    SideChat,
     CloseChat,
     Beside,
     PopOut,
@@ -93,6 +94,7 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Find in this chat", glyph: icons::SEARCH, detail: "Find text inside this chat", keys: &["Ctrl", "F"], section: "Chat", act: Act::Find },
     Item { label: "Hand off", glyph: icons::SWAP, detail: "Continue in another harness, with a briefing", keys: &[], section: "Chat", act: Act::Handoff },
     Item { label: "Worker plan…", glyph: icons::AGENTS, detail: "Review the lead/worker proposal; only Confirm starts workers", keys: &[], section: "Chat", act: Act::WorkerPlan },
+    Item { label: "New side chat…", glyph: icons::CHAT, detail: "Ask about this conversation without adding to it", keys: &[], section: "Chat", act: Act::SideChat },
     Item { label: "Close chat", glyph: icons::X, detail: "Close this chat tab", keys: &["Ctrl", "W"], section: "Chat", act: Act::CloseChat },
     Item { label: "Open a chat beside this one", glyph: icons::SPLIT, detail: "split", keys: &[], section: "Chat", act: Act::Beside },
     Item { label: crate::popout::OUT, glyph: icons::NEW_TAB, detail: "Pop this chat out; the run goes on", keys: &[], section: "Chat", act: Act::PopOut },
@@ -176,6 +178,8 @@ fn visible(s: &State, act: Act) -> bool {
         Act::Memory => s.memory_enabled,
         Act::PopOut => !crate::popout::is_child() && s.session.is_some(),
         Act::PopBack => crate::popout::is_child(),
+        // Nothing has been said yet for a side chat to read.
+        Act::SideChat => s.session.is_some() && !s.turns.is_empty(),
         _ => true,
     }
 }
@@ -257,6 +261,7 @@ fn run_command(s: &mut State, index: usize) {
             Act::Find => crate::find_ui::open(s),
             Act::Handoff => s.open_handoff_menu(),
             Act::WorkerPlan => crate::worker_plan_ui::open(s),
+            Act::SideChat => crate::side_ui::ask(s, None),
             Act::CloseChat => {
                 let at = s.active_tab;
                 s.close_tab(at);

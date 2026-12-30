@@ -184,7 +184,7 @@ fn assert_retained_exit(rt: &mut Runtime<State>, key: &str, what: &str) -> Vec<O
 #[test]
 fn a_dialog_stays_mounted_through_its_exit_and_cannot_be_clicked_out_of_it() {
     let mut rt = runtime(false, 1280.0, 800.0);
-    rt.update(|s, _| s.side_question.turn = Some(1));
+    rt.update(|s, _| s.side_question.open = true);
     rt.frame(0.0);
     let opened = sample(&mut rt, "side-question-room", 30);
     settle(&mut rt, 10);
@@ -204,7 +204,7 @@ fn a_dialog_stays_mounted_through_its_exit_and_cannot_be_clicked_out_of_it() {
     assert!(exiting.iter().all(|s| s.is_some_and(|s| s.inert)), "the dialog is inert while leaving: {exiting:?}");
     let (cx, cy) = (896.0, 322.0);
     pointer_click(&mut rt, cx, cy);
-    assert!(rt.state.side_question.turn.is_none(), "the mid-exit click did not reopen or strand the dialog");
+    assert!(!rt.state.side_question.open, "the mid-exit click did not reopen or strand the dialog");
     let rest = sample(&mut rt, "side-question-room", 20);
     let present: Vec<Option<Sample>> = exiting.into_iter().chain(rest).collect();
     // `dialog-out` is 0.12 s on `--ease-out`: visible for its first few 60 Hz frames, retired once it has faded out.
@@ -488,7 +488,7 @@ fn the_dashboard_opens_and_leaves_through_its_exit() {
 #[test]
 fn reduced_motion_lands_a_dialog_at_once() {
     let mut rt = runtime(true, 1280.0, 800.0);
-    rt.update(|s, _| s.side_question.turn = Some(1));
+    rt.update(|s, _| s.side_question.open = true);
     rt.frame(0.0);
     let opened = sample(&mut rt, "side-question-room", 4);
     settle(&mut rt, 10);

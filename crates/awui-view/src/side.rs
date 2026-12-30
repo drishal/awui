@@ -20,6 +20,29 @@ pub fn picker(sessions: &[ProjectSession], current_session: Option<&str>, curren
     rows
 }
 
+/// Who answers a new side question: what the form shows (web's `side-pick.ts`). A `None` model is the harness's own
+/// default, an empty level the model's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SidePick {
+    pub harness: String,
+    pub model: Option<String>,
+    pub thinking: String,
+}
+
+/// The part of a pick the request carries: only what differs from the parent, so the server copies the rest and an
+/// untouched form is the plain `/btw`.
+pub fn pick_body(parent: &SidePick, pick: &SidePick) -> serde_json::Map<String, serde_json::Value> {
+    let mut body = serde_json::Map::new();
+    let foreign = pick.harness != parent.harness;
+    let model = pick.model.is_some() && (foreign || pick.model != parent.model);
+    // A changed model starts on its own level, so the one shown beside it is said too.
+    let level = if foreign || model { !pick.thinking.is_empty() || (!foreign && pick.thinking != parent.thinking) } else { pick.thinking != parent.thinking };
+    if foreign { body.insert("harnessId".into(), pick.harness.clone().into()); }
+    if model { body.insert("model".into(), pick.model.clone().into()); }
+    if level { body.insert("thinkingLevel".into(), pick.thinking.clone().into()); }
+    body
+}
+
 /// One end of the file comparison. The current work tree sorts after every checkpoint.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -64,6 +87,21 @@ pub fn restore_receipt(receipt: &serde_json::Value) -> Option<RestoreReceipt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same cases as `tests/unit/side-pick.test.ts`.
+    #[test]
+    fn a_side_pick_sends_only_what_was_changed() {
+        let pick = |harness: &str, model: Option<&str>, thinking: &str| SidePick { harness: harness.into(), model: model.map(Into::into), thinking: thinking.into() };
+        let parent = pick("pi", Some("a/one"), "high");
+        let body = |next: SidePick| serde_json::Value::Object(pick_body(&parent, &next));
+        assert_eq!(body(parent.clone()), serde_json::json!({}));
+        assert_eq!(body(pick("pi", Some("a/two"), "high")), serde_json::json!({"model":"a/two","thinkingLevel":"high"}));
+        assert_eq!(body(pick("pi", Some("a/two"), "")), serde_json::json!({"model":"a/two","thinkingLevel":""}));
+        assert_eq!(body(pick("pi", Some("a/one"), "low")), serde_json::json!({"thinkingLevel":"low"}));
+        assert_eq!(body(pick("omp", None, "")), serde_json::json!({"harnessId":"omp"}));
+        assert_eq!(body(pick("omp", Some("b/x"), "low")), serde_json::json!({"harnessId":"omp","model":"b/x","thinkingLevel":"low"}));
+    }
+
     #[test]
     fn picker_excludes_the_main_session_and_orders_live_then_recent() {
         let rows = vec![

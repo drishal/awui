@@ -111,10 +111,7 @@ fn shift_for(drag: &FavDrag, index: usize) -> f32 {
 /// The saved favourites order for the open picker's harness, tail keys included.
 fn saved_favorites(s: &State) -> Vec<String> {
     let Some(picker) = &s.picker else { return vec![] };
-    let source = match picker.host {
-        crate::picker_ui::PickerHost::Chat => crate::picker_ui::chat_source(s),
-        crate::picker_ui::PickerHost::Start => crate::picker_ui::start_source(s),
-    };
+    let source = crate::picker_ui::source_of(s, picker.host);
     source.prefs.map_or_else(Vec::new, |p| p.favorites)
 }
 
@@ -154,10 +151,7 @@ pub fn fav_keyboard(s: &mut State, ev: &rune::KeyEvent) -> bool {
     // The editor may have reset `active` on the caret move this key also caused; the cursor
     // the keyboard/hover last placed (fav_cursor) is the row the person means.
     let active = picker.fav_cursor.unwrap_or(picker.active);
-    let source = match picker.host {
-        crate::picker_ui::PickerHost::Chat => crate::picker_ui::chat_source(s),
-        crate::picker_ui::PickerHost::Start => crate::picker_ui::start_source(s),
-    };
+    let source = crate::picker_ui::source_of(s, picker.host);
     let (sections, _, _) = crate::picker_ui::sections(&source, "", false);
     let Some(fav_section) = sections.iter().find(|sec| sec.provider == "Favorites") else { return false };
     // With no query the Favorites section is first, so the flat active index is the favourite's.

@@ -2458,8 +2458,9 @@ impl State {
         self.dashboard.filter_menu = None;
         self.remote.presence = None;
         // An open picker owns its own close (Escape returns focus to the composer); it is not a pop.
-        if self.picker.is_some() { self.draft.focused = true; }
+        if self.side_question.open { self.side_question.text.focused = true; } else if self.picker.is_some() { self.draft.focused = true; }
         self.picker = None;
+        self.side_question.menu = None;
         if self.worker_plan_menu.is_some() { self.worker_plan_menu = None; }
     }
 
@@ -3178,6 +3179,7 @@ impl State {
         if self.start.menu.as_deref() == Some("effort") {
             return crate::picker_ui::start_stops(self).len();
         }
+        if self.side_question.menu == Some("effort") { return side_ui::stops(self).len(); }
         crate::ui::level_count(&self.levels)
     }
 
@@ -4860,6 +4862,8 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if key.key == Key::Escape && crate::voice_ui::escape(s) { return true; }
     // The picture viewer owns Escape and the arrows while it is up (the web's lightbox keydown).
     if key.key == Key::Escape && s.worker_plan_menu.is_some() { s.worker_plan_menu = None; return true; }
+    // A menu over the side chat form closes before the form does.
+    if key.key == Key::Escape && s.side_question.open && (s.side_question.menu.is_some() || s.picker.is_some()) { s.close_pops(); return true; }
     if image_store::viewer_key(s, &key.key) { return true; }
     if agent_transcript_ui::key(s, &key.key) { return true; }
     if key.key == Key::Escape && s.file_viewer.search_open {
@@ -6375,7 +6379,18 @@ fn scene_session_nav(s: &mut State, scene: &str) {
 }
 
 fn scene_question(s: &mut State) {
+    s.side_question.open = true;
     s.side_question.turn = Some(1);
+}
+fn scene_question_pick(s: &mut State) {
+    s.side_question.open = true;
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "fake-b", "Fake B"), harness_fixture(false, "pi", "Pi")];
+    for harness in &mut s.harnesses { harness.capabilities.supports_project_folders = true; harness.capabilities.supports_thinking_level = true; }
+    side_ui::scene_pick(s);
+}
+fn scene_question_agents(s: &mut State) {
+    scene_question_pick(s);
+    s.side_question.menu = Some("agent");
 }
 fn scene_target(s: &mut State) {
     s.handoff.choosing_target = true;
@@ -7015,6 +7030,8 @@ fn main() {
             ("r2-restore", scene_restore),
             ("r2-handover", scene_handover),
             ("r2-question", scene_question),
+            ("side-pick", scene_question_pick),
+            ("side-pick-agents", scene_question_agents),
             ("r2-target", scene_target),
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
             ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),

@@ -164,7 +164,7 @@ pub enum PickKind { Model, Agent }
 
 /// Which surface open the picker: choosing commits a pending start choice or a chat's config patch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PickerHost { Chat, Start }
+pub enum PickerHost { Chat, Start, Side }
 
 /// The open picker. The row a key moves to is `active` in the flat list; a pointer picks the same rows.
 #[derive(Debug)]
@@ -278,10 +278,10 @@ const UNSEEN: f32 = 0.001;
 
 /// The open model panel's element, and the chip it pours out of.
 pub(crate) fn panel_key(host: PickerHost) -> &'static str {
-    match host { PickerHost::Chat => "model-menu", PickerHost::Start => "start-model-menu" }
+    match host { PickerHost::Chat => "model-menu", PickerHost::Start => "start-model-menu", PickerHost::Side => "side-ask-model-menu" }
 }
 fn chip_key(host: PickerHost) -> &'static str {
-    match host { PickerHost::Chat => "model-chip", PickerHost::Start => "start-model" }
+    match host { PickerHost::Chat => "model-chip", PickerHost::Start => "start-model", PickerHost::Side => "side-ask-model" }
 }
 
 /// The open picker's clocks: its pour, and the first look at a list, which brings the active row to its middle.
@@ -764,10 +764,13 @@ fn foot(t: &Theme, model: &ModelInfo) -> El {
 
 /// The levels the start screen's effort menu offers: the chosen model's own when it lists them (omp's
 /// per-model efforts), else the harness's (`StartScreen.tsx`'s `levelsOf`).
-pub(crate) fn start_levels(s: &State) -> Vec<String> {
-    let key = s.start.model.clone().or_else(|| s.start.catalog.default_model.as_ref().map(|d| d.model.clone()));
-    let own = key.and_then(|key| s.start.catalog.models.iter().find(|m| m.key == key).map(|m| m.levels.clone())).filter(|levels| !levels.is_empty());
-    own.unwrap_or_else(|| s.start.catalog.thinking_levels.clone())
+pub(crate) fn start_levels(s: &State) -> Vec<String> { levels_of(&s.start.catalog, s.start.model.as_deref()) }
+
+/// The levels a model takes (the harness's default when none is picked): its own list, else the harness's.
+pub(crate) fn levels_of(catalog: &awui_client::ModelCatalog, model: Option<&str>) -> Vec<String> {
+    let key = model.or_else(|| catalog.default_model.as_ref().map(|d| d.model.as_str()));
+    let own = key.and_then(|key| catalog.models.iter().find(|m| m.key == key).map(|m| m.levels.clone())).filter(|levels| !levels.is_empty());
+    own.unwrap_or_else(|| catalog.thinking_levels.clone())
 }
 
 /// That menu's stops: no level at all (the model's own default) first, then its levels weakest first.
@@ -792,11 +795,16 @@ pub(crate) fn set_start_thinking(s: &mut State, stop: usize) {
 /// mounts on its value (the composer's popover may have left it on another track).
 pub(crate) fn sync_start_effort(s: &mut State) {
     let stops = start_stops(s);
-    let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
-    s.start.effort_stop = stop;
+    s.start.effort_stop = seat_effort(s, &stops, &s.start.thinking.clone());
+}
+
+/// Put the shared slider's bead on a level's stop, still; the stop it stands on.
+pub(crate) fn seat_effort(s: &mut State, stops: &[String], level: &str) -> usize {
+    let stop = crate::ui::stop_for_level(Some(level), stops);
     let xs = crate::effort_stops(stops.len(), crate::ui::TRACK_W);
     s.effort = crate::effort::initial_state(xs[stop.min(xs.len() - 1)], &xs);
     s.effort.from = stop;
+    stop
 }
 
 /// The prefs-shaped list the compare order ranks (favorites marked, hidden apart, custom added).
@@ -1139,13 +1147,26 @@ pub(crate) fn start_source(s: &State) -> ModelSource {
     }
 }
 
-/// The sources the open picker actually reads (chat or start), for key handling and choices.
-fn current_source(s: &State) -> Option<ModelSource> {
-    match s.picker.as_ref()?.host {
-        PickerHost::Chat => Some(chat_source(s)),
-        PickerHost::Start => Some(start_source(s)),
+/// The new side chat form's model source: the catalogue of the harness picked there.
+fn side_source(s: &State) -> ModelSource {
+    let ask = &s.side_question;
+    ModelSource {
+        harness: ask.pick.harness.clone(),
+        models: ask.catalog.models.clone().into(),
+        current: ask.pick.model.clone(),
+        default_model: ask.catalog.default_model.as_ref().map(|d| d.model.clone()),
+        prefs: s.model_prefs.get(&ask.pick.harness).cloned(),
+        recents: s.prefs.strings(&format!("recentModels.{}", ask.pick.harness)),
     }
 }
+
+/// What a picker on this surface reads.
+pub(crate) fn source_of(s: &State, host: PickerHost) -> ModelSource {
+    match host { PickerHost::Chat => chat_source(s), PickerHost::Start => start_source(s), PickerHost::Side => side_source(s) }
+}
+
+/// The source the open picker actually reads, for key handling and choices.
+fn current_source(s: &State) -> Option<ModelSource> { Some(source_of(s, s.picker.as_ref()?.host)) }
 
 /// Switch between the list and Compare, each starting on the model in use as the panel itself does.
 fn compare(s: &mut State) {
@@ -1197,19 +1218,22 @@ impl State {
         match self.picker.as_ref()?.host {
             PickerHost::Chat => self.session.as_ref().and_then(|session| session.value.get("config")).and_then(|c| c.get("model")).and_then(|m| m.as_str()).map(str::to_string),
             PickerHost::Start => Some(self.start.model.clone().or_else(|| self.start.catalog.default_model.as_ref().map(|d| d.model.clone()))?),
+            PickerHost::Side => self.side_question.pick.model.clone().or_else(|| self.side_question.catalog.default_model.as_ref().map(|d| d.model.clone())),
         }
     }
 
     /// Open the composer's model picker, with `typed` already searched (a letter on the focused chip).
     pub(crate) fn open_model_picker(&mut self, typed: &str) {
+        self.open_model_picker_on(if self.session.is_none() { PickerHost::Start } else { PickerHost::Chat }, typed);
+    }
+
+    pub(crate) fn open_model_picker_on(&mut self, host: PickerHost, typed: &str) {
         self.close_pops();
-        let start = self.session.is_none();
-        let host = if start { PickerHost::Start } else { PickerHost::Chat };
         let mut picker = PickerState::new(PickKind::Model, host);
         picker.query = TextEdit::new(typed);
         picker.query_seen = typed.to_string();
         // Type-ahead takes the first match; opened plain, the current model is the active row.
-        let source = if start { start_source(self) } else { chat_source(self) };
+        let source = source_of(self, host);
         let current = source.current.clone().or_else(|| source.default_model.clone());
         let flat = sections(&source, typed, false).1;
         picker.active = if typed.is_empty() { flat.iter().position(|m| Some(m.key.as_str()) == current.as_deref()).unwrap_or(0) } else { 0 };
@@ -1217,7 +1241,8 @@ impl State {
         // A scene is built before the first frame: it stands open, and nothing pours.
         if self.now > 0.0 && !self.reduced_motion() && crate::appearance_ui::liquid(self) { picker.pour = Pour::New; }
         self.draft.focused = false;
-        if start { self.start.menu = None; }
+        self.side_question.text.focused = false;
+        if host == PickerHost::Start { self.start.menu = None; }
         self.picker = Some(picker);
     }
 
@@ -1271,7 +1296,7 @@ pub(crate) fn choose_active(s: &mut State) {
 pub(crate) fn choose(s: &mut State, key: &str) {
     let Some(picker) = &s.picker else { return };
     let host = picker.host;
-    let source = match host { PickerHost::Chat => chat_source(s), PickerHost::Start => start_source(s) };
+    let source = source_of(s, host);
     let is_add = !source.models.iter().any(|m| m.key == key) && model_prefs::is_model_key(key);
     if is_add {
         save_pref(s, PrefEdit::Add, key);
@@ -1294,6 +1319,7 @@ pub(crate) fn choose(s: &mut State, key: &str) {
         PickerHost::Chat => {
             if source.current.as_deref() != Some(key) { s.patch_config(serde_json::json!({ "model": key })); }
         }
+        PickerHost::Side => crate::side_ui::choose_model(s, key),
     }
     close(s);
 }
@@ -1307,7 +1333,7 @@ pub(crate) enum PrefEdit { Favorite, Hide, Remove, Add, Favorites(Vec<String>) }
 /// surfaces on the popover and the previous prefs stay.
 pub(crate) fn save_pref(s: &mut State, edit: PrefEdit, key: &str) {
     let Some(picker) = &s.picker else { return };
-    let harness = match picker.host { PickerHost::Chat => chat_source(s).harness, PickerHost::Start => start_source(s).harness };
+    let harness = source_of(s, picker.host).harness;
     let prefs = s.model_prefs.get(&harness).cloned().unwrap_or_else(model_prefs::no_model_prefs);
     let next = match edit {
         PrefEdit::Favorite => model_prefs::toggle_favorite_model(&prefs, key),
@@ -1321,13 +1347,13 @@ pub(crate) fn save_pref(s: &mut State, edit: PrefEdit, key: &str) {
     // The chat's own session client answers first (its base is the server this chat lives on);
     // the start screen reads the live base, else the base this window opened against.
     let client = match picker.host {
-        PickerHost::Chat => s.session.as_ref().map(|session| session.chat_client()).or_else(|| s.start_client()),
+        PickerHost::Chat | PickerHost::Side => s.session.as_ref().map(|session| session.chat_client()).or_else(|| s.start_client()),
         PickerHost::Start => s.start_client().or_else(|| s.base.clone().and_then(|base| awui_client::Client::new(&base).ok())),
     };
     let Some(client) = client else {
         // Offline fixtures keep the choice for this run only (never a fake server write).
         match picker.host {
-            PickerHost::Chat => { s.model_prefs.insert(harness, next); }
+            PickerHost::Chat | PickerHost::Side => { s.model_prefs.insert(harness, next); }
             PickerHost::Start => { s.start.model_prefs.insert(harness, next); }
         }
         refocus_search(s);
@@ -1360,6 +1386,10 @@ pub(crate) fn refresh(s: &mut State) {
             if let Some(picker) = &mut s.picker { picker.refresh_seq += 1; picker.refreshing = true; }
             // The catalog reply clears the spinner through the start receive arm; stale seqs are refused there.
             s.load_start_config(true);
+        }
+        PickerHost::Side => {
+            if let Some(picker) = &mut s.picker { picker.refreshing = true; }
+            crate::side_ui::read_models(s, true);
         }
         PickerHost::Chat => {
             let Some(session) = &s.session else { return };
@@ -1396,6 +1426,8 @@ pub(crate) fn agent_choose(s: &mut State, id: &str) {
     let Some(picker) = &s.picker else { return };
     match picker.host {
         PickerHost::Start => { s.start.agent = Some(id.to_string()); }
+        // The form has no role choice of its own.
+        PickerHost::Side => {}
         PickerHost::Chat => {
             let (_, current) = s.agents_and_current();
             if current.as_deref() != Some(id) { s.patch_config(serde_json::json!({ "agent": id })); }
@@ -1427,10 +1459,10 @@ pub(crate) fn agent_activate(s: &mut State) {
 
 /// Close the picker and return focus to the surface that opened it (the composer field or the start draft).
 pub(crate) fn close(s: &mut State) {
-    let was_start = s.picker.as_ref().is_some_and(|p| p.host == PickerHost::Start);
+    let host = s.picker.as_ref().map(|p| p.host);
     s.picker = None;
-    if was_start { s.start.menu = None; }
-    s.draft.focused = true;
+    if host == Some(PickerHost::Start) { s.start.menu = None; }
+    if host == Some(PickerHost::Side) { s.side_question.text.focused = true; } else { s.draft.focused = true; }
 }
 
 /// After a prefs/refresh/compare click, the search owns typing again.

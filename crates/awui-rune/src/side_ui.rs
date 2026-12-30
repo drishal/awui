@@ -7,13 +7,42 @@ use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
 use crate::{State, session};
 use awui_view::model::Request;
+use awui_view::side::SidePick;
 
+/// The form that starts a side chat: the question, and who answers it (the web's `SideThreadDialog`).
 #[derive(Default)]
 pub(crate) struct Question {
+    pub open: bool,
+    /// The turn it is about; none is the conversation as it stands.
     pub turn: Option<u64>,
     pub text: TextEdit,
     pub busy: bool,
     pub error: Option<String>,
+    /// The parent as it was when the form opened: a change in the chat behind it must not turn an untouched form into a pick.
+    parent: SidePick,
+    pub pick: SidePick,
+    /// What the picked harness offers.
+    pub catalog: awui_client::ModelCatalog,
+    /// Only the newest read of a harness's list may land.
+    seq: u64,
+    loading: bool,
+    /// Whether the server takes a pick at all; an older one gets no pickers, never a pick it would drop.
+    picks: bool,
+    /// The open chip menu: "agent" or "effort" (the model picker is `State.picker`'s own).
+    pub menu: Option<&'static str>,
+    effort_stop: usize,
+}
+
+impl Question {
+    /// The part of the pick the request carries.
+    pub fn changed(&self) -> serde_json::Map<String, Value> { awui_view::side::pick_body(&self.parent, &self.pick) }
+}
+
+/// What the form reads off the UI thread.
+pub(crate) enum FormReply {
+    /// The harnesses as they are now, and whether this server takes a pick.
+    Harnesses { seq: u64, result: Result<awui_client::Bootstrap, String> },
+    Models { seq: u64, result: Result<awui_client::ModelCatalog, String> },
 }
 #[derive(Default)]
 pub(crate) struct SideState {
@@ -362,29 +391,247 @@ fn respond(s: &mut State, id: &str, answer: session::Answer) {
     s.side_request(crate::r2::SideRequest::Approval { id: id.into(), request: s.side.session.as_ref().and_then(|session| session.value["pending"].as_array().and_then(|pending| pending.iter().find(|request| request["id"].as_str() == Some(id)).cloned())).unwrap_or_default(), answer });
 }
 
-pub(crate) fn question(s: &State, window: (f32, f32)) -> Option<El> {
-    let turn = s.side_question.turn?;
+/// Open the form on a turn, or on the whole conversation, with the parent's own harness, model and level.
+pub(crate) fn ask(s: &mut State, turn: Option<u64>) {
+    let Some(session) = &s.session else { return };
+    let config = &session.value["config"];
+    let words = |v: &Value| v.as_str().map(str::to_string);
+    let parent = SidePick { harness: words(&session.value["harnessId"]).unwrap_or_default(), model: words(&config["model"]), thinking: words(&config["thinkingLevel"]).unwrap_or_default() };
+    let base = session.base.clone();
+    let seq = s.side_question.seq + 1;
+    let mut text = TextEdit::new("");
+    text.focused = true;
+    s.draft.focused = false;
+    s.side_question = Question { open: true, turn, text, pick: parent.clone(), parent, seq, picks: s.side_question.picks, ..Default::default() };
+    s.side_question.catalog = own_catalog(s);
+    s.ops.spawn(move |out| {
+        let result = awui_client::Client::new(&base).and_then(|client| client.bootstrap()).map_err(|e| e.to_string());
+        let _ = out.send(crate::r2::Reply::SideForm(FormReply::Harnesses { seq, result }));
+    });
+}
+
+/// `/btw` with its question: asked at once of the parent's own, the form staying away unless the server refuses.
+pub(crate) fn ask_now(s: &mut State, question: &str) {
+    ask(s, None);
+    s.side_question.open = false;
+    s.side_question.text = TextEdit::new(question);
+    s.draft = TextEdit::new("");
+    s.draft.focused = true;
+    s.side.open = true;
+    s.ask_side();
+}
+
+/// The parent chat's own list, as its composer has it.
+fn own_catalog(s: &State) -> awui_client::ModelCatalog {
+    let levels = s.session.as_ref().and_then(|session| serde_json::from_value(session.value["config"]["thinkingLevels"].clone()).ok()).unwrap_or_default();
+    awui_client::ModelCatalog { models: s.catalogue.chat(s).to_vec(), thinking_levels: levels, ..Default::default() }
+}
+
+/// Read the picked harness's models (`fresh` re-reads the harness itself).
+pub(crate) fn read_models(s: &mut State, fresh: bool) {
+    let Some(session) = &s.session else { return };
+    let (base, workspace, harness) = (session.base.clone(), session.workspace_id(), s.side_question.pick.harness.clone());
+    s.side_question.seq += 1;
+    s.side_question.loading = true;
+    let seq = s.side_question.seq;
+    s.ops.spawn(move |out| {
+        let result = awui_client::Client::new(&base).and_then(|client| client.harness_models(&harness, &workspace, fresh)).map_err(|e| e.to_string());
+        let _ = out.send(crate::r2::Reply::SideForm(FormReply::Models { seq, result }));
+    });
+}
+
+pub(crate) fn landed(s: &mut State, reply: FormReply) {
+    match reply {
+        // The form still asks the parent's own harness without this list.
+        FormReply::Harnesses { result: Err(_), .. } => {}
+        FormReply::Harnesses { result: Ok(boot), .. } => {
+            s.side_question.picks = boot.extra.get("features").is_some_and(|features| features["sideChatPick"].as_bool() == Some(true));
+            s.harnesses = boot.harnesses;
+        }
+        FormReply::Models { seq, .. } if seq != s.side_question.seq => {}
+        FormReply::Models { result, .. } => {
+            s.side_question.loading = false;
+            if let Some(picker) = &mut s.picker && picker.host == crate::picker_ui::PickerHost::Side { picker.refreshing = false; }
+            match result {
+                Ok(mut catalog) => {
+                    // The parent's own model is what it runs on, not the harness's default.
+                    if !foreign(s) { catalog.default_model = None; }
+                    s.side_question.catalog = catalog;
+                }
+                // The side chat can still start on the harness's own default.
+                Err(error) => s.side_question.error = Some(error),
+            }
+        }
+    }
+}
+
+fn foreign(s: &State) -> bool { s.side_question.pick.harness != s.side_question.parent.harness }
+
+fn pick_harness(s: &mut State, id: String) {
+    s.side_question.menu = None;
+    s.side_question.text.focused = true;
+    if id == s.side_question.pick.harness { return; }
+    s.side_question.error = None;
+    s.side_question.loading = false;
+    if id == s.side_question.parent.harness {
+        s.side_question.seq += 1;
+        s.side_question.pick = s.side_question.parent.clone();
+        s.side_question.catalog = own_catalog(s);
+        return;
+    }
+    s.side_question.pick = SidePick { harness: id, ..Default::default() };
+    s.side_question.catalog = Default::default();
+    read_models(s, false);
+}
+
+pub(crate) fn choose_model(s: &mut State, key: &str) {
+    let ask = &mut s.side_question;
+    ask.pick.model = Some(key.to_string());
+    // A level the new model does not take would be refused when the side chat starts: back to its default.
+    if !crate::picker_ui::levels_of(&ask.catalog, Some(key)).contains(&ask.pick.thinking) { ask.pick.thinking.clear(); }
+}
+
+/// The form's effort stops: the model's own default, then its levels.
+pub(crate) fn stops(s: &State) -> Vec<String> {
+    let ask = &s.side_question;
+    std::iter::once(String::new()).chain(crate::picker_ui::levels_of(&ask.catalog, ask.pick.model.as_deref())).collect()
+}
+
+fn set_level(s: &mut State, stop: usize) {
+    let stops = stops(s);
+    let stop = stop.min(stops.len().max(2) - 1);
+    s.side_question.effort_stop = stop;
+    s.effort_last_stop = stop;
+    s.side_question.pick.thinking = crate::ui::level_at(stop, &stops);
+}
+
+fn toggle_menu(s: &mut State, menu: &'static str) {
+    let next = (s.side_question.menu != Some(menu)).then_some(menu);
+    s.close_pops();
+    s.side_question.menu = next;
+    if next == Some("effort") {
+        let level = s.side_question.pick.thinking.clone();
+        s.side_question.effort_stop = crate::picker_ui::seat_effort(s, &stops(s), &level);
+    }
+}
+
+/// Who answers: the start screen's joined pill, on the form's own pick.
+fn answered_by(s: &State, name: &str, models: bool, levels: bool) -> El {
+    use crate::start_ui::{segment, segment_chevron, segment_words};
     let t = &s.theme;
-    let enforced = s.session.as_ref().is_some_and(|session| session.value["capabilities"]["supportsReadOnlyOpen"].as_bool().unwrap_or(false));
-    let description = if enforced {
-        "It reads and answers in a separate side chat. Nothing is added to this conversation."
-    } else {
-        "This harness cannot enforce read-only. The side chat is instructed to change nothing and may ask for approvals. Nothing is added to this conversation."
+    let ask = &s.side_question;
+    let phone = crate::ui::narrow();
+    let radius = if phone { 22.0 } else { crate::composer_ui::CAPSULE_R };
+    let open = ask.menu == Some("agent");
+    let ink = |accent: &str| theme::srgb_mix(crate::harness_mark::accent(t, accent), t.text, 0.20);
+    let mark = match s.harnesses.iter().find(|h| h.id == ask.pick.harness) {
+        Some(h) => crate::start_extras_ui::harness_mark_el(h, 16.0, ink(&h.accent), "side-ask-agent-mark"),
+        None => crate::start_extras_ui::fallback_mark_el(16.0, t.muted, "side-ask-agent-mark"),
     };
+    let agent = segment(t, "side-ask-agent", format!("Agent for this side chat: {name}"), open).pl(12.0).pr(8.0).shrink().min_w(0.0).max_w(180.0)
+        .on_press(|s: &mut State| toggle_menu(s, "agent"))
+        .child(mark).child(segment_words(t, name, open).truncate().min_w(0.0)).child(segment_chevron(t, open));
+    let mut pill = row().key("side-ask-pill").h(if phone { 44.0 } else { 32.0 }).min_w(0.0).max_w(440.0).shrink().radius(radius).clip_rounded(radius).fill(t.hover())
+        .child(crate::ripple::on(agent, "side-ask-agent", 0.0, t.text, 0.14));
+    if models {
+        let open = s.picker.is_some();
+        let default = ask.catalog.default_model.clone().map(|d| awui_client::DefaultModel { thinking_level: None, ..d });
+        let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&ask.catalog.models, ask.pick.model.as_deref(), default, None, "Default model"), ask.loading);
+        let model = segment(t, "side-ask-model", words.clone(), open).px(8.0).shrink_by(20.0).min_w(0.0)
+            .on_press(|s: &mut State| if s.picker.is_some() { crate::picker_ui::close(s) } else { s.open_model_picker_on(crate::picker_ui::PickerHost::Side, "") })
+            .child(crate::composer_ui::segment_rule(t, phone)).child(segment_words(t, words, open).truncate().min_w(0.0)).child(segment_chevron(t, open));
+        pill = pill.child(crate::ripple::on(model, "side-ask-model", 0.0, t.text, 0.14));
+    }
+    if models && levels {
+        let open = ask.menu == Some("effort");
+        let inherited = if ask.pick.model.is_none() { ask.catalog.default_model.as_ref().and_then(|d| d.thinking_level.as_deref()) } else { None };
+        let level = if ask.pick.thinking.is_empty() { inherited.unwrap_or("default") } else { &ask.pick.thinking };
+        let effort = segment(t, "side-ask-effort", "Effort", open).pl(8.0).pr(12.0)
+            .on_press(|s: &mut State| toggle_menu(s, "effort"))
+            .child(crate::composer_ui::segment_rule(t, phone)).child(segment_words(t, awui_view::model_label::level_title(level), open)).child(segment_chevron(t, open));
+        pill = pill.child(crate::ripple::on(effort, "side-ask-effort", 0.0, t.text, 0.14));
+    }
+    row().w_full().child(pill)
+}
+
+/// The form's open menu, over the form in the dialogs' own layer: each hangs on a chip inside the dialog, so the dialog
+/// lets it take the keyboard, and the sheet under it takes the press beside it, which would otherwise close the form.
+pub(crate) fn menus(s: &State) -> Option<El> {
+    let ask = &s.side_question;
+    if !ask.open { return None; }
+    let t = &s.theme;
+    let mut layer = Vec::new();
+    if ask.menu.is_some() || s.picker.is_some() {
+        layer.push(el().key("side-ask-dismiss").modal_exempt(true).absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut State| s.close_pops()));
+    }
+    if s.picker.as_ref().is_some_and(|p| p.host == crate::picker_ui::PickerHost::Side) {
+        let host = crate::picker_ui::PickerHost::Side;
+        layer.push(crate::picker_ui::model_menu(s, &crate::picker_ui::source_of(s, host), crate::picker_ui::model_popup(host)));
+    }
+    match ask.menu {
+        Some("agent") => {
+            let mut choices: Vec<_> = s.harnesses.iter().filter(|h| h.enabled != Some(false) && (h.id == ask.parent.harness || h.capabilities.supports_project_folders)).cloned().collect();
+            // The parent's own harness is running this very chat, whatever a check of it said.
+            for h in &mut choices { h.available |= h.id == ask.parent.harness; }
+            layer.push(crate::start_ui::agent_list(t, "side-ask-agent", "Answered by", &choices, &ask.pick.harness, |s| s.side_question.menu = None, pick_harness));
+        }
+        Some("effort") => layer.push(crate::menus_ui::popup(t, "side-ask-effort-menu", "side-ask-effort", crate::ui::TRACK_W + 24.0).px(12.0).py(10.0)
+            .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.side_question.menu = None; tx.focus("side-ask-effort", true); })
+            .child(crate::ui::effort_body(s, ask.effort_stop, stops(s).len(), crate::ui::TRACK_W, &crate::picker_ui::start_level_title(&ask.pick.thinking), set_level))),
+        _ => {}
+    }
+    Some(layer.into_iter().fold(el().key("side-ask-menus").absolute(0.0, 0.0).size(0.0, 0.0), |held, menu| held.portal(crate::dialog::MODALS, menu)))
+}
+
+pub(crate) fn question(s: &State, window: (f32, f32)) -> Option<El> {
+    let ask = &s.side_question;
+    if !ask.open { return None; }
+    let t = &s.theme;
+    let foreign = foreign(s);
+    let other = s.harnesses.iter().find(|h| h.id == ask.pick.harness);
+    let name = other.map_or_else(|| ask.pick.harness.clone(), |h| h.display_name.clone());
+    let own = |key: &str| s.session.as_ref().is_some_and(|session| session.capability(key));
+    let (enforced, models, levels) = match other.filter(|_| foreign).map(|h| &h.capabilities) {
+        Some(can) => (can.supports_read_only_open, can.supports_model_selection, can.supports_thinking_level),
+        None => (!foreign && own("supportsReadOnlyOpen"), !foreign && own("supportsModelSelection"), !foreign && own("supportsThinkingLevel")),
+    };
+    let description = if enforced {
+        "It reads and answers in a separate side chat. Nothing is added to this conversation.".to_string()
+    } else {
+        format!("{} cannot enforce read-only. The side chat is instructed to change nothing and may ask for approvals. Nothing is added to this conversation.", if foreign { &name } else { "This harness" })
+    };
+    let (label, hint) = if ask.turn.is_some() { ("Question about this turn", "Why did it choose that approach?") } else { ("Side question", "Ask anything about this conversation") };
     let mut body = col().w_full().px(18.0).pb(18.0).gap(10.0)
         .child(text(description).font(theme::small()).color(t.muted).wrap())
-        .child(TextInput::new(&s.side_question.text).label("Question about this turn").placeholder("Why did it choose that approach?").width(None)
-            .on_edit(|s: &mut State| &mut s.side_question.text).on_submit(|s: &mut State, _tx| s.ask_about_turn()).build(&s.kit).key("side-question-input"));
-    if let Some(error) = &s.side_question.error {
+        .child(TextInput::new(&ask.text).label(label).placeholder(hint).width(None)
+            .on_edit(|s: &mut State| &mut s.side_question.text).on_submit(|s: &mut State, _tx| s.ask_side()).build(&s.kit).key("side-question-input"));
+    if ask.picks { body = body.child(answered_by(s, &name, models && !ask.catalog.models.is_empty(), levels && stops(s).len() > 1)); }
+    if foreign { body = body.child(text(format!("This conversation's text goes to {name}.")).font(theme::small()).color(t.muted).wrap()); }
+    if let Some(error) = &ask.error {
         body = body.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());
     }
-    body = body.child(crate::dialog::foot(s, close_question, if s.side_question.busy { "Asking…".into() } else { "Ask".into() }, !s.side_question.busy && !s.side_question.text.text.trim().is_empty(), crate::State::ask_about_turn));
-    Some(crate::dialog::web_shell(s, "side-question", &format!("Ask about turn {turn}"), 480.0, window, close_question, body))
+    body = body.child(crate::dialog::foot(s, close_question, if ask.busy { "Asking…".into() } else { "Ask".into() }, !ask.busy && !ask.text.text.trim().is_empty(), crate::State::ask_side));
+    let title = ask.turn.map_or_else(|| "New side chat".to_string(), |turn| format!("Ask about turn {turn}"));
+    Some(crate::dialog::web_shell(s, "side-question", &title, 480.0, window, close_question, body))
 }
 
 fn close_question(s: &mut State) {
-    s.side_question.turn = None;
-    s.side_question.text = TextEdit::new("");
-    s.side_question.busy = false;
-    s.side_question.error = None;
+    s.close_pops();
+    let ask = &mut s.side_question;
+    ask.open = false;
+    ask.turn = None;
+    ask.text = TextEdit::new("");
+    ask.busy = false;
+    ask.error = None;
+    // A list still being read has nowhere to land.
+    ask.seq += 1;
+}
+
+/// The form with another harness picked, for a still.
+pub(crate) fn scene_pick(s: &mut State) {
+    s.side_question.parent.harness = "fake".into();
+    s.side_question.pick = SidePick { harness: "fake-b".into(), model: Some("fake/tiny".into()), thinking: "low".into() };
+    s.side_question.picks = true;
+    s.side_question.catalog = serde_json::from_value(serde_json::json!({"models":[{"key":"fake/tiny","provider":"fake","id":"tiny","name":"Tiny"}],"thinkingLevels":["low","medium","high"],"defaultModel":null})).unwrap_or_default();
+    s.side_question.text = TextEdit::new("Why did it choose that approach?");
 }
