@@ -197,7 +197,7 @@ describe("the side route", () => {
     expect(result.snapshot.chatId).not.toBe(chat.chatId);
     expect(result.snapshot.harnessId).toBe("fake");
     // It carries its own summary, not the parent's content: a fork through turn 1, read-only enforced.
-    expect(result.side).toMatchObject({ status: expect.stringMatching(/running|done/), contextMode: "fork", readOnly: true, anchorTurn: 1, throughTurn: 1 });
+    expect(result.side).toMatchObject({ status: expect.stringMatching(/running|done/), contextMode: "fork", readOnly: true, anchorTurn: 1, throughTurn: 1, inheritedTurns: 1 });
     expect(result.reused).toBe(false);
 
     // The question is the side chat's own first new turn, and the fork carried the block above it.
@@ -488,7 +488,7 @@ describe("how a side chat gets its context", () => {
     await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "slow second" });
     await until(() => (t as TestApp).manager.get(chat.chatId).status === "running");
     const busy = await started(agent, chat, "and this one?");
-    expect(busy.side).toMatchObject({ contextMode: "seed", throughTurn: 1 });
+    expect(busy.side).toMatchObject({ contextMode: "seed", throughTurn: 1, inheritedTurns: 1 });
     const child = (t as TestApp).manager.get(busy.snapshot.chatId!);
     await until(() => child.userTurns().length >= 1);
     // The seeded turns came first; the new prompt is the last one, with the snapshot before the question.
@@ -509,7 +509,7 @@ describe("how a side chat gets its context", () => {
     await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "hello side" });
     await until(() => (t as TestApp).manager.get(chat.chatId).status === "idle");
     const side = await started(agent, chat, "what now?");
-    expect(side.side.contextMode).toBe("brief");
+    expect(side.side).toMatchObject({ contextMode: "brief", inheritedTurns: 0 });
     const child = (t as TestApp).manager.get(side.snapshot.chatId!);
     await until(() => child.userTurns().length >= 1);
     // Same model, thinking level, and harness: a side chat never answers as another provider.

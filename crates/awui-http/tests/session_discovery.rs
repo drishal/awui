@@ -526,6 +526,7 @@ async fn a_native_preview_reads_the_harness_file_with_the_reference_bounds() {
         title: "A side question".into(),
         anchor_turn: Some(1),
         through_turn: 1,
+        inherited_turns: Some(1),
         context_mode: "fork".into(),
         read_only: false,
         tool_activity: false,
@@ -566,7 +567,7 @@ async fn owned_and_discarded_sessions_never_open_a_second_writer() {
     app.state.side_chats().add(SideChatRecord {
         id: "discarded".into(), parent_session_id: "probe:probe-s2".into(), parent_workspace_id: app.ws1.id.clone(),
         session_id: "probe:probe-s2".into(), harness_id: "probe".into(), workspace_id: app.ws1.id.clone(),
-        title: "Discarded".into(), anchor_turn: Some(1), through_turn: 1, context_mode: "brief".into(),
+        title: "Discarded".into(), anchor_turn: Some(1), through_turn: 1, inherited_turns: None, context_mode: "brief".into(),
         read_only: true, tool_activity: false, last_status: "done".into(), interrupted: false,
         created_at: 1, updated_at: 1, last_opened_at: 1,
     });

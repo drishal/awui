@@ -3372,7 +3372,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     }
     if let Some(record) = side {
         state.side_chats().opened(&record.id);
-        chat.attach_side(awui_harness::chats::SideMeta { id: record.id, parent_session_id: record.parent_session_id, read_only: record.read_only, context_mode: record.context_mode, anchor_turn: record.anchor_turn, through_turn: record.through_turn, created_at: record.created_at });
+        chat.attach_side(awui_harness::chats::SideMeta { id: record.id, parent_session_id: record.parent_session_id, read_only: record.read_only, context_mode: record.context_mode, anchor_turn: record.anchor_turn, through_turn: record.through_turn, inherited_turns: record.inherited_turns, created_at: record.created_at });
     }
     attach_metadata(&state,&chat).await;
     resume_after_explicit_open(&state, &chat);
@@ -10207,6 +10207,7 @@ async fn resume_side(state: &AppState, record: &crate::side_chats::SideChatRecor
         context_mode: record.context_mode.clone(),
         anchor_turn: record.anchor_turn,
         through_turn: record.through_turn,
+        inherited_turns: record.inherited_turns,
         created_at: record.created_at,
     });
     if let Some(session) = chat.session_id()
@@ -10299,7 +10300,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     if side_id.is_some() {
         return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "Ask a question, or open a side chat by its id, not both", None);
     }
-    let turns=chat.items().iter().filter(|item|item.get("kind").and_then(Value::as_str)==Some("user")&&item.get("command").and_then(Value::as_bool)!=Some(true)).count();
+    let turns=user_turns(&chat);
     if turns==0{return error_response(StatusCode::BAD_REQUEST,"no_turn","Send a message first.",None);}
     if turn.is_some_and(|turn|turn>turns as i64){return error_response(StatusCode::BAD_REQUEST,"no_turn",&format!("This chat has {turns} turn{}",if turns==1{""}else{"s"}),None);}
     let Some(parent_session) = chat.session_id() else {
@@ -10385,11 +10386,13 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     }
     let Some(child)=child else{return error_response(StatusCode::BAD_GATEWAY,"side_start_failed",&format!("{} could not start a side chat: {failure}",adapter.display_name()),None)};
 
+    // What it opened on, before its own first prompt: a seed keeps only some of the parent's turns, so only the chat can count them.
+    let inherited_turns=Some(user_turns(&child) as i64);
     child.attach_side(awui_harness::chats::SideMeta {
-        id: record_id.clone(),parent_session_id:parent_session.clone(),read_only,context_mode:actual_mode.to_string(),anchor_turn:turn,through_turn,created_at,
+        id: record_id.clone(),parent_session_id:parent_session.clone(),read_only,context_mode:actual_mode.to_string(),anchor_turn:turn,through_turn,inherited_turns,created_at,
     });
     let record = crate::side_chats::SideChatRecord {
-        id: record_id.clone(),parent_session_id:parent_session.clone(),parent_workspace_id:chat.workspace.id.clone(),session_id:child.session_id().unwrap_or_default(),harness_id:adapter.id().to_string(),workspace_id:chat.workspace.id.clone(),title:question_text.chars().take(80).collect(),anchor_turn:turn,through_turn,context_mode:actual_mode.to_string(),read_only,tool_activity:false,last_status:"running".into(),interrupted:false,created_at,updated_at:created_at,last_opened_at:created_at,
+        id: record_id.clone(),parent_session_id:parent_session.clone(),parent_workspace_id:chat.workspace.id.clone(),session_id:child.session_id().unwrap_or_default(),harness_id:adapter.id().to_string(),workspace_id:chat.workspace.id.clone(),title:question_text.chars().take(80).collect(),anchor_turn:turn,through_turn,inherited_turns,context_mode:actual_mode.to_string(),read_only,tool_activity:false,last_status:"running".into(),interrupted:false,created_at,updated_at:created_at,last_opened_at:created_at,
     };
     state.side_chats().add(record.clone());
     state.invalidate_sessions();
@@ -10433,6 +10436,11 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     refresh_side_chats(&state, &parent_session);
     let summary = side_summary_of(&state, &state.side_chats().get(&record_id).unwrap_or(record));
     (StatusCode::CREATED, Json(json!({ "snapshot": child.snapshot_json(), "readOnly": read_only, "side": summary, "reused": false }))).into_response()
+}
+
+/// The prompts a chat holds as turns: a command the harness answered itself is none.
+fn user_turns(chat: &awui_harness::chats::Chat) -> usize {
+    chat.with_items(|items| items.iter().filter(|item| item.get("kind").and_then(Value::as_str) == Some("user") && item.get("command").and_then(Value::as_bool) != Some(true)).count())
 }
 
 /// Discard one record: close its writer, hide its native session, and tell the parent's viewers.

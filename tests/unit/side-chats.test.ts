@@ -19,6 +19,7 @@ const record = (over: Partial<SideChatRecord> = {}): SideChatRecord => {
     title: "why is it slow?",
     anchorTurn: null,
     throughTurn: 2,
+    inheritedTurns: 2,
     contextMode: "fork",
     readOnly: false,
     toolActivity: false,
@@ -47,6 +48,7 @@ describe("the side-chat store", () => {
       expect(again.of("fake:parent-1").map((r) => r.id)).toEqual(["b", "a"]);
       expect(again.of("fake:parent-2").map((r) => r.id)).toEqual(["other-parent"]);
       expect(again.get("a")?.contextMode).toBe("fork");
+      expect(again.summary(again.get("a")!, null).inheritedTurns).toBe(2);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

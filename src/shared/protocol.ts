@@ -821,6 +821,8 @@ export interface SideChatSummary {
   anchorTurn: number | null;
   /** How far into the parent it reads, as a fork counts user turns: display, and the fork cut. */
   throughTurn: number;
+  /** How many of its first prompts are copies of the parent's (a fork's or a seed's): clients fold those away. Absent on a record older than this. */
+  inheritedTurns?: number;
   contextMode: SideChatContextMode;
   /** True only when the harness enforces read-only; a chat asked to change nothing says false. */
   readOnly: boolean;

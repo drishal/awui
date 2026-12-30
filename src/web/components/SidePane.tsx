@@ -479,6 +479,8 @@ export function SidePane({
                 items={chat.items}
                 status={chat.status}
                 runStartedAt={chat.runStartedAt}
+                side={chat.side}
+                parentTitle={ownSide && main.snapshot?.title ? plainTitle(main.snapshot.title) : null}
                 workspace={chat.workspace.path}
                 canFork={false}
                 onFork={() => undefined}

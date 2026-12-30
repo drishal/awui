@@ -564,6 +564,8 @@ pub struct SideMeta {
     /// The parent turn this side chat was opened on; None for a slash-created one.
     pub anchor_turn: Option<i64>,
     pub through_turn: i64,
+    /// How many of its first prompts are copies of the parent's, once they are in; None on a record older than this.
+    pub inherited_turns: Option<i64>,
     pub created_at: i64,
 }
 
@@ -4089,7 +4091,7 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
                 _ => "done",
             };
             let tool_activity = state.items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool"));
-            json!({
+            let mut wire = json!({
                 "id": side.id,
                 "chatId": self.chat.chat_id,
                 "sessionId": state.session_id,
@@ -4102,7 +4104,9 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
                 "toolActivity": tool_activity && !side.read_only,
                 "createdAt": side.created_at,
                 "updatedAt": now_ms(),
-            })
+            });
+            if let Some(turns) = side.inherited_turns { wire["inheritedTurns"] = json!(turns); }
+            wire
         });
         use serde::ser::SerializeStruct;
         let mut wire = serializer.serialize_struct("Snapshot", 31)?;

@@ -4664,6 +4664,7 @@ export async function createApp(deps: AppDeps) {
       title,
       anchorTurn: input.turn ?? null,
       throughTurn: cut.throughTurn,
+      inheritedTurns: 0,
       readOnly,
       toolActivity: false,
       lastStatus: "running" as const,
@@ -4703,6 +4704,11 @@ export async function createApp(deps: AppDeps) {
     };
     /** Send the question with its pictures, kept as the side chat's own files and shown to a model that sees. */
     const ask = async (fresh: Chat, text: string): Promise<void> => {
+      // What it opened on, before its own first prompt: a seed keeps only some of the parent's turns, so only the chat can count them.
+      if (fresh.side) {
+        fresh.side.inheritedTurns = fresh.userTurns().length;
+        await sideChats.update(fresh.side.id, { inheritedTurns: fresh.side.inheritedTurns });
+      }
       const { models, model } = fresh.snapshot().config;
       const prepared = await prepareImages(fresh.chatId, text, input.images ?? [], models, model).catch(async (error: unknown) => {
         await fresh.dispose("The side question's pictures could not be saved").catch(() => undefined);

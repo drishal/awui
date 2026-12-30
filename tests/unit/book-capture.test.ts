@@ -440,7 +440,7 @@ describe("memory capture after a settled run", () => {
     await waitUntil(() => writer.status === "idle");
     const side = await o.app.manager.create(o.app.fake, ws, undefined, {
       bare: true,
-      side: { id: "side-1", parentSessionId: "fake:parent", parentChatId: null, readOnly: false, contextMode: "brief", anchorTurn: null, throughTurn: 0, createdAt: Date.now(), toolActivity: false },
+      side: { id: "side-1", parentSessionId: "fake:parent", parentChatId: null, readOnly: false, contextMode: "brief", anchorTurn: null, throughTurn: 0, inheritedTurns: 0, createdAt: Date.now(), toolActivity: false },
     });
     await side.send("side chat has plenty of words for a capture", "normal");
     await waitUntil(() => side.status === "idle");

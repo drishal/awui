@@ -5,8 +5,9 @@
 //  - Hermes Desktop: flat-not-boxed, pinned prompts, red only for failures.
 import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BRING_BACK } from "../../shared/continue-on.js";
-import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeAction, NoticeItem, RequestItem, SecondOpinion, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
-import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconReply, IconSearch, IconSidebar, IconSpark, IconSpeaker, IconStop, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
+import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeAction, NoticeItem, RequestItem, SecondOpinion, SideChatSummary, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
+import { IconAlertCircle, IconArchive, IconChat, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconReply, IconSearch, IconSidebar, IconSpark, IconSpeaker, IconStop, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
+import { ownTurns } from "../side-history.js";
 import { api, errorText } from "../api.js";
 import { promptLink } from "../prompt-link.js";
 import { findRanges, findTurns, foldsToOpen, highlights as paint, stepMatch, thoughtsWith } from "../find.js";
@@ -1789,6 +1790,8 @@ export function Conversation({
   items,
   status,
   runStartedAt = null,
+  side = null,
+  parentTitle = null,
   workspace,
   canFork,
   onFork,
@@ -1819,6 +1822,10 @@ export function Conversation({
   status: ChatStatus;
   /** When the run the chat is busy with was accepted (the server's clock), so only its own turn draws live. */
   runStartedAt?: number | null;
+  /** A side chat: the turns it took from its parent are one line at the top, "Context from …", never drawn again. */
+  side?: SideChatSummary | null;
+  /** The parent's title for that line, where the parent is on screen. */
+  parentTitle?: string | null;
   workspace: string;
   canFork: boolean;
   onFork: (through: number) => void;
@@ -1874,7 +1881,7 @@ export function Conversation({
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const cache = useRef(new Map<string, Turn>());
   const turns = useMemo(() => {
-    const fresh = buildTurns(items, status, runStartedAt);
+    const fresh = ownTurns(side, items, buildTurns(items, status, runStartedAt));
     const previous = cache.current;
     const next = new Map<string, Turn>();
     const stable = fresh.map((turn) => {
@@ -1885,7 +1892,7 @@ export function Conversation({
     });
     cache.current = next;
     return stable;
-  }, [items, status, runStartedAt]);
+  }, [items, status, runStartedAt, side]);
   const switches = useMemo(() => modelSwitches(turns), [turns]);
   const promptedIds = useMemo(() => turns.filter((t) => t.prompt !== null).map((t) => t.id), [turns]);
   // One batch feeds the chapter rail and the sticky prompt, so neither measures the turns a second time.
@@ -2388,6 +2395,12 @@ export function Conversation({
               <RowOpenContext.Provider value={rows}>
               <FoldContext.Provider value={overrides}>
               <div className="thread" ref={watchThread}>
+                {side ? (
+                  <p className="side-context" title={parentTitle ?? undefined}>
+                    <IconChat size={14} />
+                    <span>Context from {parentTitle ? <strong>{parentTitle}</strong> : "the main chat"}</span>
+                  </p>
+                ) : null}
                 {(from > 0 ? turns.slice(from) : turns).map((turn) => (
                   <Fragment key={turn.id}>
                     {switches.has(turn.id) ? (

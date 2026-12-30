@@ -152,6 +152,9 @@ pub struct SideChat {
     pub status: Option<SideChatStatus>,
     pub anchor_turn: Option<u64>,
     pub through_turn: u64,
+    /// How many of its first prompts are the parent's; absent on a record older than this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherited_turns: Option<u64>,
     pub context_mode: Option<SideChatContextMode>,
     pub read_only: bool,
     pub tool_activity: bool,

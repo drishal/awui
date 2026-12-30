@@ -11,6 +11,7 @@ import { save, load } from "../storage.js";
 import { motionOff } from "../morph.js";
 import { IconAgents, IconArrowRight, IconChat, IconPlus, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning, IconX } from "../icons.js";
 import { chapters, type ChapterMark } from "../chapters.js";
+import { ownTurns } from "../side-history.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
 import { buildTurns } from "../turns.js";
 import { Dialog } from "./Dialog.js";
@@ -101,7 +102,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   const runs = useMemo(() => runEntries(chat.items), [chat.items]);
   // The same outline the transcript's own prompt turns make, computed here because the card draws it:
   // no second summary and no second store. Three prompts is the threshold the jump row and the chapters card keep.
-  const turns = useMemo(() => buildTurns(chat.items, chat.status, chat.runStartedAt ?? null), [chat.items, chat.status, chat.runStartedAt]);
+  const turns = useMemo(() => ownTurns(chat.side, chat.items, buildTurns(chat.items, chat.status, chat.runStartedAt ?? null)), [chat.side, chat.items, chat.status, chat.runStartedAt]);
   const chapterItems = useMemo(() => chapters(turns), [turns]);
   const hasChapters = chapterItems.length >= MIN_PROMPTS;
   const jobs = useMemo(() => (part && shownJobs ? endedJobs(chat.items, shownJobs) : jobEntries(chat.items)), [chat.items, part, shownJobs]);

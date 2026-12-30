@@ -35,6 +35,19 @@ impl SideTabs {
     }
 }
 
+/// How many leading turns of a side chat are the parent's (web's `side-history.ts`): what it knows, not what was said in it.
+/// With the question not there yet that is every turn. `cut` is a transcript that starts at a compaction: a seed's turns can
+/// no longer be counted there, and drawing one of the parent's beats hiding one of its own.
+pub fn inherited(side: &SideChatSummary, turns: &[crate::turns::Turn], cut: bool) -> usize {
+    let number = |key: &str| side.extra.get(key).and_then(serde_json::Value::as_f64);
+    let fork = side.extra.get("contextMode").and_then(serde_json::Value::as_str) == Some("fork");
+    let known = number("inheritedTurns").or_else(|| number("throughTurn").filter(|_| fork)).unwrap_or(0.0);
+    if known == 0.0 || (cut && !fork) { return 0; }
+    let created = number("createdAt").unwrap_or(f64::INFINITY);
+    turns.iter().position(|turn| turn.through > known || (fork && turn.through > 0.0 && turn.prompt.as_ref().and_then(|prompt| prompt.at).is_some_and(|at| at >= created)))
+        .unwrap_or(turns.len())
+}
+
 /// "Add to chat": a side chat's newest answer as a quote for the parent's draft (web's `side-quote.ts`), which is read, and
 /// may be edited, before anything is sent. None when there is nothing safe to quote: the newest turn still runs, stopped or
 /// failed, said nothing, or is not the side chat's own (a fork opens on the parent's turns; after a restart cut its first
@@ -139,6 +152,17 @@ mod tests {
             let items = serde_json::from_value(case["items"].clone()).unwrap();
             let turns = crate::turns::build_turns(items, serde_json::from_value(case["status"].clone()).unwrap(), None);
             assert_eq!(side_quote(&side, &turns).as_deref(), case["quote"].as_str(), "{}", case["name"]);
+        }
+    }
+
+    /// The same cases as `tests/unit/side-history.test.ts`.
+    #[test]
+    fn a_side_chats_own_turns_begin_after_the_parents() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/side-history.json"))).unwrap();
+        for case in cases {
+            let side: SideChatSummary = serde_json::from_value(case["side"].clone()).unwrap();
+            let turns = crate::turns::build_turns(serde_json::from_value(case["items"].clone()).unwrap(), serde_json::from_value(serde_json::json!("idle")).unwrap(), None);
+            assert_eq!(inherited(&side, &turns, case["cut"] == true) as u64, case["inherited"].as_u64().unwrap(), "{}", case["name"]);
         }
     }
 

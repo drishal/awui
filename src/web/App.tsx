@@ -3786,6 +3786,7 @@ export function App() {
                   items={chat.items}
                   status={chat.status}
                   runStartedAt={chat.runStartedAt}
+                  side={chat.side}
                   workspace={chat.workspace.path}
                   canFork={chat.capabilities.supportsFork}
                   onFork={forkChat}

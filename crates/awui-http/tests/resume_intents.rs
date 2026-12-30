@@ -209,7 +209,7 @@ async fn shutdown_selection_takes_only_running_user_chats() {
     bot.mark_running(); bot.attach_bot("bot", "Atlas", "fake");
     assert!(sessions_to_resume([&bot]).is_empty());
     let side = f.state.chats().create(f.state.adapter_for("fake").unwrap().as_ref(), f.workspace.clone());
-    side.attach_side(SideMeta { id: "side".into(), parent_session_id: created["sessionId"].as_str().unwrap().into(), read_only: true, context_mode: "brief".into(), anchor_turn: None, through_turn: 0, created_at: 0 });
+    side.attach_side(SideMeta { id: "side".into(), parent_session_id: created["sessionId"].as_str().unwrap().into(), read_only: true, context_mode: "brief".into(), anchor_turn: None, through_turn: 0, inherited_turns: None, created_at: 0 });
     side.mark_running();
     assert!(sessions_to_resume([&side]).is_empty());
     let ordinary = f.state.chats().create(f.state.adapter_for("fake").unwrap().as_ref(), f.workspace.clone());

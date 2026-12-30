@@ -274,7 +274,9 @@ fn body(s: &State, t: &Theme) -> El {
 
 fn live(s: &State, t: &Theme) -> El {
     let mut log = col().key("side-transcript").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: true }).gap(18.0).py(14.0);
-    for (i, turn) in s.side.turns.iter().enumerate() {
+    let own = own_from(s);
+    if own.is_some() { log = log.child(context_line(s, t)); }
+    for (i, turn) in s.side.turns.iter().enumerate().skip(own.unwrap_or(0)) {
         log = log.child(view_turn(s, turn, i));
     }
     for (i, request) in s.side.requests.iter().enumerate() {
@@ -289,6 +291,24 @@ fn live(s: &State, t: &Theme) -> El {
     col().key("side-live").w_full().h_full().child(pane_head(s, t)).child(hairline(t)).child(log)
         .children(s.side.error.as_ref().filter(|_| is_live).map(|error| text(error.clone()).font(theme::small()).color(t.danger).wrap().px(16.0).py(8.0)))
         .child(composer)
+}
+
+/// Where a side chat's own turns begin, or none for an ordinary chat: the parent's before it are one line, never drawn again.
+fn own_from(s: &State) -> Option<usize> {
+    let value = &s.side.session.as_ref()?.value;
+    let side: awui_view::context_panel::SideChatSummary = serde_json::from_value(value["side"].clone()).ok()?;
+    let cut = value["items"][0]["kind"].as_str() == Some("notice") && value["items"][0]["earlier"].as_bool() == Some(true);
+    Some(awui_view::side::inherited(&side, &s.side.source, cut).min(s.side.turns.len()))
+}
+
+/// The web's `.side-context`: what the side chat knows from its parent, as one quiet row.
+fn context_line(s: &State, t: &Theme) -> El {
+    let parent = s.session.as_ref().filter(|_| crate::side_tabs_ui::shown(s).is_some()).and_then(|x| x.value["title"].as_str()).filter(|title| !title.is_empty());
+    let name = parent.map_or_else(|| "the main chat".to_string(), awui_view::plain_title::plain_title);
+    row().key("side-context").w_full().px(8.0).gap(8.0).center_y().label(format!("Context from {name}"))
+        .child(icon("side-context-mark", icons::CHAT, 14.0, t.muted))
+        .child(text("Context from").font(theme::small()).color(t.muted).shrink_by(0.0))
+        .child(text(name).font(theme::small()).color(if parent.is_some() { t.text_2 } else { t.muted }).truncate().shrink().min_w(0.0))
 }
 
 fn stop_or_send(s: &mut State) {

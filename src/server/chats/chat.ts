@@ -137,6 +137,8 @@ export interface SideAttachment {
   anchorTurn: number | null;
   /** How far into the parent it reads, as a fork counts user turns. */
   throughTurn: number;
+  /** How many of its first prompts are the parent's, once they are in; null on a record older than this. */
+  inheritedTurns: number | null;
   createdAt: number;
   /** A prompt-only chat's first tool call: its instruction alone no longer holds the worktree still. */
   toolActivity: boolean;
@@ -1722,6 +1724,7 @@ export class Chat implements CheckpointHost {
       status: sideStatusOf(this.status, this.pendingCount > 0),
       anchorTurn: side.anchorTurn,
       throughTurn: side.throughTurn,
+      ...(side.inheritedTurns !== null ? { inheritedTurns: side.inheritedTurns } : {}),
       contextMode: side.contextMode,
       readOnly: side.readOnly,
       toolActivity: side.toolActivity,

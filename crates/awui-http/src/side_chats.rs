@@ -38,6 +38,8 @@ pub struct SideChatRecord {
     pub title: String,
     pub anchor_turn: Option<i64>,
     pub through_turn: i64,
+    /// How many of its first prompts are copies of the parent's; None on a record older than this field.
+    pub inherited_turns: Option<i64>,
     pub context_mode: String,
     /// True only when the harness enforces read-only; a chat asked to change nothing says false.
     pub read_only: bool,
@@ -63,6 +65,7 @@ impl Default for SideChatRecord {
             title: String::new(),
             anchor_turn: None,
             through_turn: 0,
+            inherited_turns: None,
             context_mode: "brief".to_string(),
             read_only: false,
             tool_activity: false,
@@ -107,6 +110,7 @@ fn clean(mut raw: SideChatRecord) -> Option<SideChatRecord> {
     }
     raw.anchor_turn = raw.anchor_turn.filter(|turn| *turn >= 1);
     raw.through_turn = raw.through_turn.max(0);
+    raw.inherited_turns = raw.inherited_turns.map(|turns| turns.max(0));
     raw.title = raw.title.chars().take(MAX_TITLE_CHARS).collect();
     if raw.created_at == 0 {
         return None;
@@ -241,6 +245,9 @@ impl SideChats {
             "createdAt": record.created_at,
             "updatedAt": record.updated_at,
         });
+        if let Some(turns) = record.inherited_turns {
+            out["inheritedTurns"] = json!(turns);
+        }
         if record.interrupted {
             out["interrupted"] = json!(true);
         }

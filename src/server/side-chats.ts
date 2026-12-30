@@ -33,6 +33,8 @@ export interface SideChatRecord {
   title: string;
   anchorTurn: number | null;
   throughTurn: number;
+  /** How many of its first prompts are copies of the parent's; null on a record older than this field. */
+  inheritedTurns: number | null;
   contextMode: SideChatContextMode;
   /** True only when the harness enforces read-only; a chat asked to change nothing says false. */
   readOnly: boolean;
@@ -66,6 +68,7 @@ function clean(raw: unknown): SideChatRecord | null {
   if (createdAt === null) return null;
   const anchorTurn = finite(raw.anchorTurn);
   const throughTurn = finite(raw.throughTurn) ?? 0;
+  const inheritedTurns = finite(raw.inheritedTurns);
   const status = statusOf(raw.lastStatus) ?? "needs_attention";
   // A run that was going when the last process stopped is not running now: nothing resumes it.
   const interrupted = raw.interrupted === true || status === "running";
@@ -79,6 +82,7 @@ function clean(raw: unknown): SideChatRecord | null {
     title: typeof raw.title === "string" ? raw.title.slice(0, 80) : "",
     anchorTurn: anchorTurn !== null && anchorTurn >= 1 ? Math.floor(anchorTurn) : null,
     throughTurn: Math.max(0, Math.floor(throughTurn)),
+    inheritedTurns: inheritedTurns === null ? null : Math.max(0, Math.floor(inheritedTurns)),
     contextMode: modeOf(raw.contextMode) ?? "brief",
     readOnly: raw.readOnly === true,
     toolActivity: raw.toolActivity === true,
@@ -164,6 +168,7 @@ export class SideChats {
       contextMode: record.contextMode,
       anchorTurn: record.anchorTurn,
       throughTurn: record.throughTurn,
+      inheritedTurns: record.inheritedTurns,
       createdAt: record.createdAt,
       toolActivity: record.toolActivity,
     };
@@ -179,6 +184,7 @@ export class SideChats {
       status: record.lastStatus,
       anchorTurn: record.anchorTurn,
       throughTurn: record.throughTurn,
+      ...(record.inheritedTurns !== null ? { inheritedTurns: record.inheritedTurns } : {}),
       contextMode: record.contextMode,
       readOnly: record.readOnly,
       toolActivity: record.toolActivity,

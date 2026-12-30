@@ -161,6 +161,8 @@ async fn a_side_question_takes_a_picked_harness_model_and_level(){
     // Another harness gets a portable copy, never a fork, and its own word on read-only.
     let(status,side)=call(&app.base,"POST",&route,Some(json!({"question":"Second view?","harnessId":"fake-prompt-only","model":"fake/slow","thinkingLevel":"high"}))).await;assert_eq!(status,201,"{side}");
     assert_eq!(side["snapshot"]["harnessId"],"fake-prompt-only");assert_eq!(side["side"]["contextMode"],"seed");assert_eq!(side["readOnly"],false);
+    // Its first prompts are the parent's; both the record and the chat itself say how many, also once reopened.
+    assert_eq!((&side["side"]["inheritedTurns"],&side["snapshot"]["side"]["inheritedTurns"]),(&json!(1),&json!(1)));
     let child=side["snapshot"]["chatId"].as_str().unwrap();settle(&app,child).await;
     let config=app.state.chats().get(child).unwrap().config_json();assert_eq!((&config["model"],&config["thinkingLevel"]),(&json!("fake/slow"),&json!("high")));
     let(status,reopened)=call(&app.base,"POST",&route,Some(json!({"sideId":side["side"]["id"]}))).await;assert_eq!(status,200,"{reopened}");assert_eq!(reopened["snapshot"]["harnessId"],"fake-prompt-only");
@@ -202,7 +204,7 @@ async fn a_side_question_is_read_only_forked_reopened_and_discarded(){
     let(status,side)=call(&app.base,"POST",&format!("/api/chats/{id}/side"),Some(json!({"question":"What changed?"}))).await;assert_eq!(status,201,"{side}");assert_eq!(side["readOnly"],true);assert_eq!(side["side"]["contextMode"],"fork");
     let child=side["snapshot"]["chatId"].as_str().unwrap();settle(&app,child).await;
     let(status,listed)=call(&app.base,"GET",&format!("/api/chats/{id}/side"),None).await;assert_eq!(status,200);assert_eq!(listed["sideChats"].as_array().unwrap().len(),1);
-    let(status,reopened)=call(&app.base,"POST",&format!("/api/chats/{id}/side"),Some(json!({"sideId":side["side"]["id"]}))).await;assert_eq!(status,200,"{reopened}");assert_eq!(reopened["reused"],true);assert_eq!(reopened["side"]["chatId"],child);
+    let(status,reopened)=call(&app.base,"POST",&format!("/api/chats/{id}/side"),Some(json!({"sideId":side["side"]["id"]}))).await;assert_eq!(status,200,"{reopened}");assert_eq!(reopened["reused"],true);assert_eq!(reopened["snapshot"]["side"]["inheritedTurns"],1);assert_eq!(reopened["side"]["chatId"],child);
     let(status,_)=call(&app.base,"DELETE",&format!("/api/chats/{}/side/{}",child,side["side"]["id"].as_str().unwrap()),None).await;assert_eq!(status,409);
     let(status,_)=call(&app.base,"DELETE",&format!("/api/chats/{id}/side"),None).await;assert_eq!(status,400);
     let(status,_)=call(&app.base,"DELETE",&format!("/api/chats/{}/side/{}",id,side["side"]["id"].as_str().unwrap()),None).await;assert_eq!(status,200);

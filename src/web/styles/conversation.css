@@ -98,8 +98,35 @@
 }
 
 .thread > .turn:first-child,
-.thread > .model-switch:first-child + .turn {
+.thread > .model-switch:first-child + .turn,
+.thread > .side-context:first-child {
   margin-top: auto;
+}
+
+/* A side chat's first line: the parent's turns it knows, as one quiet row in place of drawing them again. */
+.side-context {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  color: var(--muted-text);
+  font-size: var(--chat-small);
+}
+
+.side-context > svg {
+  flex: none;
+}
+
+.side-context > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-context strong {
+  color: var(--text-2);
+  font-weight: 500;
 }
 
 .turn {

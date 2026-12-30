@@ -335,6 +335,7 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   overview-stream.ts          One EventSource per tab (reference-counted) for lightweight session statuses and room summaries; reconnect/full-refresh on gap.
   context-panel.ts             Dedupe actual subagents by native reported run identity; count background jobs, unfinished delegated workers and valid per-browser folds from the existing snapshot, not session-shared new state.
   side-tabs.ts                 Which side chats of a parent are open as tabs in the side pane, in their opened order, which neighbour a closed one leaves shown, and the strip's rows (pure; SidePane keeps the ids, per parent session, for the page's life).
+  side-history.ts              Where a side chat's own turns begin: how many of the turns on show are its parent's copies, which "Context from …" stands for (pure; awui-view's side.rs is the same, held to one fixture).
   side-quote.ts                "Add to chat": a side chat's newest answer as a quote for its parent's draft, or null when there is none safe to quote (pure; awui-view's side.rs is the same, held to one golden).
   components/ContextPanel.tsx  Borderless per-chat right rail and ~280 px detail for workers, runs, jobs, pending human questions, project races/opinions/review and usage. Links open true child/tool/review views; activates no agent nor approval.
   shared/overview-events.ts  Shared reconciliation: known rows patched in place, unknown ids cause full refresh; asking cleared only by a current snapshot/delta.
