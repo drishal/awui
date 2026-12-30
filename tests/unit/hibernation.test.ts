@@ -631,8 +631,10 @@ describe("hibernation", () => {
 			await reap();
 			expect(a.hasLive && b.hasLive).toBe(true);
 			// Past the 60 s floor with same timestamp: oldest first, tie by chatId.
-			manager.setIdleSinceForTest(a.chatId, Date.now() - 120_000);
-			manager.setIdleSinceForTest(b.chatId, Date.now() - 120_000);
+			// One reading of the clock: two could fall either side of a millisecond, and then there is no tie to break.
+			const past = Date.now() - 120_000;
+			manager.setIdleSinceForTest(a.chatId, past);
+			manager.setIdleSinceForTest(b.chatId, past);
 			await reap();
 			const releasedFirst = [a, b].sort((x, y) => x.chatId.localeCompare(y.chatId))[0];
 			expect(releasedFirst?.parked).toBe(true);
