@@ -404,8 +404,8 @@ fn summary_row(t: &Theme, totals: &Value, range: usize) -> El {
 /// At <=640px its meta column leaves, as the web does; the rest remains one named button.
 fn top_chat_row(t: &Theme, report: &Value, entry: &Value, i: usize, phone: bool) -> El {
     let session = entry.get("session").cloned().unwrap_or(Value::Null);
-    let title = session.get("title").and_then(Value::as_str).unwrap_or("New chat");
-    let title = if title.is_empty() { "New chat" } else { title };
+    let title = awui_view::plain_title::plain_title(session.get("title").and_then(Value::as_str).unwrap_or_default());
+    let title = if title.is_empty() { "New chat" } else { title.as_str() };
     let totals = entry.get("totals").unwrap_or(&Value::Null);
     let open_id = session.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     let harness = session.get("harnessId").and_then(Value::as_str).unwrap_or("?");
