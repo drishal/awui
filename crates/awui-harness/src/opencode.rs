@@ -1909,6 +1909,8 @@ mod tests {
         let chat=scene.chat(None);
         chat.send("hello");
         until(|| done_with(&chat,"Echo: hello")).await;
+        // A chat is idle a moment before its last figures are read.
+        until(|| chat.snapshot()["usage"]["input"].as_u64().is_some_and(|input|input>0)).await;
         let first=chat.snapshot()["context"].clone();
         assert!(first["tokens"].as_u64().is_some_and(|tokens|tokens>0),"{first}");
         let once=chat.snapshot()["usage"]["input"].as_u64().expect("a usage");

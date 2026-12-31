@@ -1191,7 +1191,8 @@ mod live {
         scene.wait(||chat.status()==crate::chats::Status::Idle,3).await;
         assert_eq!(scene.record("permissions")[1],json!({"outcome":"selected","optionId":"reject-once"}));
         assert_eq!(chat.items().iter().filter(|item|item["kind"]=="tool").last().unwrap()["status"],"error");
-        chat.send("slow please");
+        // Long enough to still be going when the stop is pressed (it writes a letter every 5 ms).
+        chat.send(&format!("slow please{}", ", and on".repeat(60)));
         scene.wait(||Scene::assistants(&chat).iter().any(|item|item["text"].as_str().is_some_and(|text|text.contains("slow"))),3).await;
         chat.abort();
         scene.wait(||chat.status()==crate::chats::Status::Idle,3).await;

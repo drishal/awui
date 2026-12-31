@@ -1321,8 +1321,9 @@ mod live {
         scene.prompt(&chat, "hello there").await;
         assert_eq!(chat.items().iter().map(|item| item["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["user", "assistant"]);
         assert_eq!(chat.items()[1]["streaming"], false);
+        // A chat is idle a moment before its last figures are read, the context first and the usage after it.
+        scene.wait(|| chat.snapshot()["usage"]["cost"] == 0.01 && !chat.snapshot()["context"]["tokens"].is_null(), 3).await;
         assert_eq!(chat.snapshot()["usage"]["turns"], 1);
-        assert_eq!(chat.snapshot()["usage"]["cost"], 0.01);
         assert_eq!(chat.snapshot()["context"], json!({"tokens":112,"window":256000,"percent":0}));
         assert_eq!(scene.record("prompts"), vec![json!("hello there")]);
         let id = chat.session_id().unwrap().split_once(':').unwrap().1.to_string();

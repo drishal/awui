@@ -3089,7 +3089,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         chat.send("first prompt");
         until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
         chat.compact(None).expect("a compaction starts");
-        until(|| chat.snapshot()["context"]["tokens"] == 2100).await;
+        // The figure and the divider come one after the other.
+        until(|| chat.snapshot()["context"]["tokens"] == 2100 && rows(&chat).len() == 3).await;
         assert_eq!(rows(&chat), vec!["user: first prompt", "assistant: claude says first prompt", "notice: Compacted conversation"]);
         chat.compact(Some("nothing")).expect("the CLI is asked");
         until(|| rows(&chat).contains(&"notice: Not enough messages to compact.".to_string())).await;
