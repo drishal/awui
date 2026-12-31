@@ -6,7 +6,7 @@ import type { InteractionAnswer, InteractionFormData, InteractionRequest } from 
 import { MAX_DENIAL_REASON_CHARS } from "../../shared/protocol.js";
 import { clampInteractionFormHeight, INTERACTION_FORM_MIN_HEIGHT, readInteractionFormCancel, readInteractionFormHeight, readInteractionFormSubmit } from "../../shared/interaction-form.js";
 import { frameChannelMatches, frameChannelToken, withFrameChannel } from "../../shared/frame-channel.js";
-import { HTML_RENDER_THEME_MESSAGE, htmlRenderThemeFragment, htmlRenderThemeFromStyles, type HtmlRenderTheme } from "../../shared/html-render.js";
+import { HTML_RENDER_THEME_MESSAGE, htmlRenderThemeFragment } from "../../shared/html-render.js";
 import { useNow } from "../hooks.js";
 import { IconCheck, IconStop, IconX } from "../icons.js";
 import type { FoldedRequest } from "../approval-fold.js";
@@ -14,6 +14,7 @@ import { approvalConsequence } from "../approval-consequence.js";
 import { approvalAnswers, isApproval } from "../../shared/approval.js";
 import { choicesOf, splitStep } from "../questions.js";
 import { Dot } from "./Dot.js";
+import { readTheme, useHtmlRenderTheme } from "./HtmlRenderFrame.js";
 
 function Countdown({ expiresAt }: { expiresAt: number }) {
   const now = useNow(true);
@@ -112,21 +113,14 @@ function FormQuestion({
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(INTERACTION_FORM_MIN_HEIGHT * 2);
-  const [theme, setTheme] = useState<HtmlRenderTheme>(() => htmlRenderThemeFromStyles(getComputedStyle(document.documentElement)));
+  const theme = useHtmlRenderTheme();
   // The token only this frame's document is given (frame-channel.ts): a document
   // that navigates the frame later has a new URL without it.
   const [channel] = useState(frameChannelToken);
   // The URL's theme is the first paint's; later theme changes are posted, so a
   // reload never throws away answers already typed into the form.
-  const [firstUrl] = useState(() => (src ? withFrameChannel(src + htmlRenderThemeFragment(htmlRenderThemeFromStyles(getComputedStyle(document.documentElement))), channel) : null));
+  const [firstUrl] = useState(() => (src ? withFrameChannel(src + htmlRenderThemeFragment(readTheme()), channel) : null));
 
-  useEffect(() => {
-    const root = document.documentElement;
-    const update = () => setTheme(htmlRenderThemeFromStyles(getComputedStyle(root)));
-    const observer = new MutationObserver(update);
-    observer.observe(root, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
-    return () => observer.disconnect();
-  }, []);
   useEffect(() => {
     frame.current?.contentWindow?.postMessage({ method: HTML_RENDER_THEME_MESSAGE, theme }, "*");
   }, [theme]);

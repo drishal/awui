@@ -102,6 +102,16 @@ test("pin a rendered page, version it, and open only that page as a guest", asyn
   expect(heightAfter).toBe(heightBefore);
   expect(heightAfter).not.toBe(900);
   expect(initialRenderId).toMatch(/^[0-9a-f]{32}$/);
+  // The system turning dark or light touches nothing on the page's root, yet the frame's colours follow it.
+  const background = () => getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  const seen = new Set<string>();
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme });
+    const own = await page.evaluate(background);
+    seen.add(own);
+    await expect.poll(() => inner?.evaluate(background)).toBe(own);
+  }
+  expect(seen.size).toBe(2);
   await page.getByRole("button", { name: "Pin page", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pin to Page Atlas" }).click();
   await expect(page.getByRole("dialog", { name: "Fake report" })).toBeVisible();

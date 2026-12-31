@@ -9,32 +9,26 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HtmlRenderRef } from "../../shared/protocol.js";
 import { frameChannelMatches, frameChannelToken, withFrameChannel } from "../../shared/frame-channel.js";
-import { HTML_RENDER_COLUMN_WIDTH, htmlRenderFrameHeight, htmlRenderThemeFragment, readHtmlRenderContentHeight, type HtmlRenderTheme } from "../../shared/html-render.js";
-
+import { HTML_RENDER_COLUMN_WIDTH, htmlRenderFrameHeight, htmlRenderThemeFragment, htmlRenderThemeFromStyles, readHtmlRenderContentHeight, type HtmlRenderTheme } from "../../shared/html-render.js";
 import { PageFrameMenu } from "./PageFrameMenu.js";
-const THEME_VAR_NAMES = ["--bg", "--surface", "--surface-2", "--border", "--text", "--text-2", "--muted", "--accent", "--accent-hover", "--link", "--ok", "--danger", "--warn", "--info", "--orange", "--thinking", "--font-sans", "--font-mono"] as const;
 
 /** The app's theme as the page's variables, read from :root's computed styles. */
-export function readTheme(): HtmlRenderTheme {
-  const styles = getComputedStyle(document.documentElement);
-  const variables: Record<string, string> = {};
-  for (const name of THEME_VAR_NAMES) {
-    const value = styles.getPropertyValue(name).trim();
-    if (value !== "") variables[name] = value;
-  }
-  const scheme = styles.getPropertyValue("color-scheme").trim();
-  return { appearance: scheme === "light" ? "light" : "dark", variables };
-}
+export const readTheme = (): HtmlRenderTheme => htmlRenderThemeFromStyles(getComputedStyle(document.documentElement));
 
-/** The live theme, re-read whenever :root's theme attributes change. */
-function useHtmlRenderTheme(): HtmlRenderTheme {
+/** The live theme, re-read whenever :root's theme attributes change, or the system's scheme (which touches no attribute). */
+export function useHtmlRenderTheme(): HtmlRenderTheme {
   const [theme, setTheme] = useState<HtmlRenderTheme>(readTheme);
   useEffect(() => {
     const root = document.documentElement;
     const update = () => setTheme(readTheme());
     const observer = new MutationObserver(update);
     observer.observe(root, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
-    return () => observer.disconnect();
+    const system = window.matchMedia("(prefers-color-scheme: dark)");
+    system.addEventListener("change", update);
+    return () => {
+      observer.disconnect();
+      system.removeEventListener("change", update);
+    };
   }, []);
   return theme;
 }
@@ -109,8 +103,8 @@ export function HtmlRenderDocument(props: { src: string; title: string; onWidth:
       frame.contentWindow?.postMessage({ method: "awui-html-render/link-opened", id: data.id }, "*");
     };
     window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
   }, [channel]);
-
 
   return (
     <iframe
