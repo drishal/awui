@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A newer push to a pull request replaces the run before it. On rust and main every push is built to the end.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -76,9 +77,80 @@ jobs:
       - run: npm run build
       - run: cargo test --workspace --locked --no-fail-fast
 
+  # The files a release has, built from this commit and stamped with it. The server's package is started, and its
+  # page fetched, before it is written.
+  package:
+    name: Package / ${{ matrix.part }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: linux-server
+            build: npm run build:release
+          - part: linux-desktop
+            build: npm run build:release:desktop
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux
+        with:
+          native: 'true'
+          browser: 'false'
+      - if: matrix.part == 'linux-desktop'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+      - run: node scripts/set-version.mjs --edge "$GITHUB_SHA"
+      - run: ${{ matrix.build }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.part }}
+          path: dist/packages/*
+          if-no-files-found: error
+          retention-days: 7
+
+  package-windows:
+    name: Package / windows
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: '0.17.1'
+          # It saves a new copy after every run, which would push the other caches out.
+          use-cache: false
+      - run: rustup default 1.99.1-x86_64-pc-windows-msvc
+      - run: node scripts/set-version.mjs --edge $env:GITHUB_SHA
+      - run: npm.cmd ci --no-audit --no-fund
+      - run: npm.cmd run build:binary
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/packages/*
+          if-no-files-found: error
+          retention-days: 7
+
   required:
     name: Required checks
-    needs: [changes, web, rust]
+    needs: [changes, web, rust, package, package-windows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -88,7 +160,51 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           WEB: ${{ needs.web.result }}
           RUST: ${{ needs.rust.result }}
+          PACKAGE: ${{ needs.package.result }}
+          WINDOWS: ${{ needs.package-windows.result }}
           CODE: ${{ needs.changes.outputs.code }}
         run: |
           [[ $CHANGES == success && $WEB == success ]]
-          [[ $RUST == success || ( $CODE == false && $RUST == skipped ) ]]
+          for job in "$RUST" "$PACKAGE" "$WINDOWS"; do
+            [[ $job == success || ( $CODE == false && $job == skipped ) ]]
+          done
+
+  # `awui update edge` installs what this puts out: the newest commit on rust that passed every job above. Files in a
+  # workflow run need a GitHub sign-in to download, so they go to one pre-release whose files each commit replaces.
+  edge:
+    name: Publish the latest build
+    needs: required
+    if: github.event_name == 'push' && github.ref == 'refs/heads/rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: edge
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          # Two pushes build at the same time, and the older may finish last.
+          if published=$(gh api "repos/$GH_REPO/git/ref/tags/edge" --jq .object.sha); then
+            if [[ $(gh api "repos/$GH_REPO/compare/$published...$GITHUB_SHA" --jq .status) == behind ]]; then
+              echo "a newer commit is already published"
+              exit 0
+            fi
+          else
+            gh release create edge --prerelease --target "$GITHUB_SHA" --title edge --notes ''
+          fi
+          gh run download "$GITHUB_RUN_ID" --dir packages
+          server=$(basename packages/linux-server/*.tar.gz -x86_64-unknown-linux-gnu.tar.gz)
+          version=${server#awui-serve-}
+          gh release upload edge packages/*/* --clobber
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$GITHUB_SHA" -F force=true --silent
+          # awui reads the version from the title, so its new files are all there first and the old ones go last.
+          gh release edit edge --prerelease --title "$version" --notes "The newest commit on \`rust\` that passed CI ($GITHUB_SHA), for trying what comes next. It is not a release: every commit replaces these files. \`awui update edge\` installs it on Linux, and \`awui update\` goes back to the latest release."
+          gh release view edge --json assets --jq '.assets[].name' | { grep -vF -- "$version" || true; } | while read -r old; do
+            gh release delete-asset edge "$old" --yes
+          done
