@@ -19,15 +19,15 @@ png = "0.18"
 # Rune's own decoder sits behind its live `ImageCache`, so the same `image` build (already in this
 # tree through `rune-image`) is named directly with only the four formats a prompt may carry.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-base64 = "0.22"
+base64 = "0.23"
 # Dictation capture: microphone input on its own thread (PCM -> WAV in memory); no other audio API is added.
 cpal = "0.18"
 # The code and diff engines sit behind `code_ui`, the only module that names this crate's types.
-opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "4edbedb75051e94fd7de4d3650682fdf3726dce9" }
+opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "8610528310d1033fefdaa2a27bd6b7443680229b" }
 # One pinned Ghostty VT engine serves both terminal emulation and input encoding; its Rust API is unreleased.
-libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c" }
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "d02969b987f5bb413bff1a08e42c5ad70af4acf8", features = ["vendored"] }
 # `opencode-ui` is not awui's design system: only its public `Pal` type crosses this seam.
-opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "4edbedb75051e94fd7de4d3650682fdf3726dce9" }
+opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "8610528310d1033fefdaa2a27bd6b7443680229b" }
 # One view reads a real server (--live): its JSON, and nothing else. The crate is a demo, so
 # The view model and live chat are shared with other native clients; the demo adds only JSON beside them.
 serde_json = "1"
@@ -40,7 +40,7 @@ awui-link = { path = "../awui-link" }
 awui-desktop = { path = "../awui-desktop" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.28", features = ["feature"] }
+nix = { version = "0.32", features = ["feature"] }
 
 # Line tables keep backtraces useful without the 18-23 GB a full-debug Rune build took.
 [profile.dev]

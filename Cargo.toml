@@ -31,23 +31,23 @@ serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a time read from JSON must equal the same time read from a harness's SQLite store.
 serde_json = { version = "1", features = ["raw_value", "preserve_order", "float_roundtrip"] }
 thiserror = "2"
-brotli = "8"
+brotli = "9"
 flate2 = "1"
 http-body-util = "0.1"
 bytes = "1"
-sha2 = "0.10"
-base64 = "0.22"
-hmac = "0.12"
+sha2 = "0.11"
+base64 = "0.23"
+hmac = "0.13"
 subtle = "2"
-rand = "0.9"
+rand = "0.10"
 # A temporary LAN advertisement should use DNS-SD directly, without adding a second discovery service.
-mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
-scrypt = "0.11"
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
+scrypt = "0.12"
 serde_norway = "0.9"
 libc = "0.2"
 # A real path without Windows' `\\?\` prefix, which agents, git and people cannot use; std's own call elsewhere.
 dunce = "1"
-windows-sys = "0.61"
+windows-sys = "0.101"
 
 [profile.dev]
 debug = "line-tables-only"

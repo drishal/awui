@@ -6,7 +6,7 @@
 use std::{collections::HashMap, future::Future, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
 use serde::{Serialize, de::DeserializeOwned};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;

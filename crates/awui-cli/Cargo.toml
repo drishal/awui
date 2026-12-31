@@ -19,17 +19,17 @@ awui-harness = { workspace = true }
 awui-link = { workspace = true }
 base64.workspace = true
 awui-proto = { workspace = true }
-rand = "0.9"
+rand = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 # `awui install desktop` unpacks and checks a downloaded client; both are already in the server.
 sha2.workspace = true
-zstd = "0.13"
+zstd = "0.14"
 ureq = { version="3", default-features=false, features=["rustls"] }
 tokio = { workspace = true, features = ["io-std"] }
 
 # Integration tests use the same two real in-process servers as the computers HTTP slice.
 [dev-dependencies]
 awui-serve = { path = "../awui-serve" }
-rand = "0.9"
+rand = "0.10"

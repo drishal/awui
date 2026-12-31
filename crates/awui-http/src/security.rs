@@ -112,10 +112,11 @@ fn scrypt_hash(
     keylen: u32,
 ) -> Option<Vec<u8>> {
     let log_n = n.trailing_zeros();
-    if 1u32 << log_n != n || log_n > u8::MAX as u32 {
+    // The library takes any key length: a damaged file must not leave a key short enough to guess.
+    if 1u32 << log_n != n || log_n > u8::MAX as u32 || !(10..=64).contains(&keylen) {
         return None;
     }
-    let params = scrypt::Params::new(log_n as u8, r, p, keylen as usize).ok()?;
+    let params = scrypt::Params::new(log_n as u8, r, p).ok()?;
     let mut out = vec![0u8; keylen as usize];
     scrypt::scrypt(password.as_bytes(), salt, &params, &mut out).ok()?;
     Some(out)
@@ -191,7 +192,7 @@ impl PasswordAuth {
 
     /// The install secret's salt for this username, as the TypeScript server derives it.
     pub fn login_salt(secret: &[u8], username: &str) -> [u8; 16] {
-        use hmac::Mac;
+        use hmac::{KeyInit, Mac};
         let mut mac =
             hmac::Hmac::<Sha256>::new_from_slice(secret).expect("hmac accepts any key length");
         mac.update(b"login-salt\0");
@@ -512,7 +513,7 @@ impl Security {
     }
 
     fn sign(&self, payload: &str) -> String {
-        use hmac::Mac;
+        use hmac::{KeyInit, Mac};
         let mut mac = hmac::Hmac::<Sha256>::new_from_slice(&self.options.secret)
             .expect("hmac accepts any key length");
         mac.update(payload.as_bytes());

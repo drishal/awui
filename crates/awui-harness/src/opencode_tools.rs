@@ -18,7 +18,7 @@ pub fn tool_name<'a>(name:&'a str,family:&str)->Option<&'a str>{
     Some(tool)
 }
 pub fn family_of(name:&str)->Option<&'static str>{if tool_name(name,"render").is_some(){Some("render")}else if tool_name(name,"orchestrate").is_some(){Some("orchestrate")}else{None}}
-fn chat_id(env:&[(String,String)]) ->String{let mut digest=Sha256::new();digest.update(format!("{}\n{}\n",value_of(env,"AWUI_RENDER_TOKEN"),value_of(env,"AWUI_ORCH_TOKEN")));let hex=format!("{:x}",digest.finalize());hex[..16].to_string()}
+fn chat_id(env:&[(String,String)]) ->String{let mut digest=Sha256::new();digest.update(format!("{}\n{}\n",value_of(env,"AWUI_RENDER_TOKEN"),value_of(env,"AWUI_ORCH_TOKEN")));digest.finalize()[..8].iter().map(|byte|format!("{byte:02x}")).collect()}
 fn value_of(env:&[(String,String)],name:&str)->String{env.iter().find(|(key,_)|key==name).map(|(_,value)|value.clone()).filter(|s|!s.is_empty()).unwrap_or_default()}
 /// Whether a chat can reach the render bridge at all. The bridge is this executable's own
 /// `awui render` stdio server, so no Node runtime and no checkout extension file gates it.

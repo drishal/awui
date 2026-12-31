@@ -23,7 +23,7 @@ sha2 = { workspace = true }
 bytes = { workspace = true }
 base64 = { workspace = true }
 serde_norway = { workspace = true }
-zstd = "0.13"
+zstd = "0.14"
 regex = "1"
 # Hermes keeps its sessions in a SQLite store. Bundled: the `sqlite3` program is not on every machine,
 # and without it a person's Hermes chats would silently be missing.
@@ -31,5 +31,5 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled"] 
 # The managed app-server daemon speaks JSON-RPC over a WebSocket on a Unix socket
 # (`<home>/app-server-control/app-server-control.sock`); the same upstream crate its
 # Chromium capture already links, so no second WS implementation joins the tree.
-tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

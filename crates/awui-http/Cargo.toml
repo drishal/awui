@@ -19,7 +19,7 @@ portable-pty = { workspace = true }
 awui-harness = { workspace = true }
 awui-view = { workspace = true }
 # The model catalogue comes packed (model_scores.rs); awui-harness already brings it.
-zstd = "0.13"
+zstd = "0.14"
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_norway = { workspace = true }
@@ -48,7 +48,7 @@ futures = "0.3"
 
 # The LAN names Windows answers to; the link discovery already builds it.
 [target.'cfg(windows)'.dependencies]
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

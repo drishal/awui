@@ -1655,7 +1655,7 @@ fn dotted<'a>(body: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 fn signature_hex(secret: &str, body: &[u8]) -> String {
-    use hmac::Mac;
+    use hmac::{KeyInit, Mac};
     let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key length");
     mac.update(body);
     mac.finalize().into_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
