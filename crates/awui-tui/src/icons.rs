@@ -10,7 +10,7 @@ pub enum Set { #[default] Nerd, Unicode }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
     Read, Edit, Write, Run, Test, Search, Web, Agents, Plan, Mcp, Other, Script, Eval,
-    Thought, Answer, Agent, Running, Failed, Waiting, Stopped, Opened, Closed, Notice, Compaction,
+    Thought, Agent, Running, Failed, Waiting, Stopped, Opened, Closed, Notice, Compaction,
     TaskDone, TaskActive, TaskPending, TaskCancelled, OpenChat, Unread, Project,
 }
 
@@ -26,7 +26,7 @@ impl Set {
             Mark::Read => ("\u{ea7b}", "●"), Mark::Edit => ("\u{ea73}", "●"), Mark::Write => ("\u{eb4b}", "●"), Mark::Run => ("\u{ea85}", "●"),
             Mark::Test => ("\u{ea79}", "●"), Mark::Search => ("\u{ea6d}", "●"), Mark::Web => ("\u{eb01}", "●"), Mark::Agents => ("\u{ea7e}", "●"),
             Mark::Plan => ("\u{eab3}", "●"), Mark::Mcp => ("\u{eb2d}", "●"), Mark::Other => ("\u{eb6d}", "●"), Mark::Script => ("\u{eac4}", "●"), Mark::Eval => ("\u{ebaf}", "●"),
-            Mark::Thought => ("\u{ea61}", "◇"), Mark::Answer => ("\u{ea6b}", "●"), Mark::Agent => ("\u{eb99}", "●"), Mark::Running => ("\u{eb19}", "*"),
+            Mark::Thought => ("\u{ea61}", "◇"), Mark::Agent => ("\u{eb99}", "●"), Mark::Running => ("\u{eb19}", "*"),
             Mark::Failed => ("\u{ea87}", "!"), Mark::Waiting => ("\u{eb32}", "?"), Mark::Stopped => ("\u{ead7}", "–"), Mark::Opened => ("\u{eab4}", "▾"), Mark::Closed => ("\u{eab6}", "›"),
             Mark::Notice => ("\u{ea74}", "·"), Mark::Compaction => ("\u{eaf5}", "·"),
             Mark::TaskDone => ("\u{eba4}", "x"), Mark::TaskActive => ("\u{eb2c}", ">"), Mark::TaskPending => ("\u{ebb5}", " "), Mark::TaskCancelled => ("\u{eabd}", "-"),

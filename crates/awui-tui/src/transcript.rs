@@ -136,7 +136,7 @@ fn turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, look: &Look, action
     }
     if !source.answer.is_empty() {
         gap(&mut rows);
-        rows.extend(crate::markdown::linked_rows(&source.answer, width, Role::Text, look.links).into_iter().enumerate().map(|(at, line)| prose(line, if at == 0 { look.icons.mark(Mark::Answer) } else { " " }, Role::Accent)));
+        rows.extend(crate::markdown::linked_rows(&source.answer, width, Role::Text, look.links).into_iter().map(|line| prose(line, " ", Role::Text)));
     }
     if let Some(run) = source.work_after.as_ref().filter(|run| !run.steps.is_empty()) { gap(&mut rows); work(&mut rows, run); }
     let notices = source.errors.iter().chain(&source.after).filter(|notice| notice.fallback.is_none()).collect::<Vec<_>>();
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(lines[..4], [" ┃", " ┃ showcase", " ╹", ""], "{lines:#?}");
         assert_eq!(rows[..3].iter().map(|row| row.face).collect::<Vec<_>>(), [Some(Face::Prompt), Some(Face::Prompt), Some(Face::PromptFoot)]);
         assert!(lines.iter().any(|line| line.contains("Edit src/server.ts · +3 −2")), "{lines:#?}");
-        assert!(lines.iter().any(|line| line.starts_with(" ● Echo: showcase")), "{lines:#?}");
+        assert!(lines.iter().any(|line| line.starts_with("   Echo: showcase")), "{lines:#?}");
         assert!(lines.last().is_some_and(|line| line.contains("8 calls · ") && line.contains("2 files +")), "{lines:#?}");
         assert!(lines.windows(2).all(|pair| !(pair[0].is_empty() && pair[1].is_empty())), "one blank at a time: {lines:#?}");
         assert!(lines.iter().all(|line| crate::text::width(line) <= 102), "{lines:#?}");
@@ -229,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn the_answers_mark_never_clips_a_wide_document_and_code_has_one_face() {
+    fn a_wide_answer_is_never_clipped_and_code_has_one_face() {
         let value = serde_json::json!({"status":"idle", "items":[
             {"kind":"user","id":"u","text":"explain\nin two lines","at":1000},
             {"kind":"assistant","id":"a","text":"# Heading\n\n[docs](https://example.test)\n\n```rust\nlet x = 1;\n\nlet y = 2;\n```\n","streaming":false,"thinking":"","at":3000,"endedAt":6400}
@@ -238,7 +238,7 @@ mod tests {
         let lines = text(&rows);
         assert_eq!(lines[..4], [" ┃", " ┃ explain", " ┃ in two lines", " ╹"]);
         assert!(rows[..3].iter().all(|row| row.face == Some(Face::Prompt)), "the prompt's face covers every line");
-        assert!(lines.contains(&" ● Heading".into()), "{lines:#?}");
+        assert!(lines.contains(&"   Heading".into()), "{lines:#?}");
         let code = rows.iter().map(|row| row.face == Some(Face::Code(3))).collect::<Vec<_>>();
         assert_eq!(code.iter().filter(|face| **face).count(), 4, "label, two lines and the blank between them: {lines:#?}");
         assert!(lines.iter().all(|line| crate::text::width(line) <= 35), "{lines:#?}");

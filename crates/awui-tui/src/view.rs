@@ -481,7 +481,7 @@ mod tests {
         let row = |words: &str| (0..45u16).find(|&y| (0..160u16).map(|x| buffer.cell((x, y)).expect("cell").symbol()).collect::<String>().contains(words)).unwrap_or_else(|| panic!("{words}"));
         let left = |words: &str| { let y = row(words); (34..160u16).find(|&x| buffer.cell((x, y)).expect("cell").symbol() != " ").expect("ink") };
         // The band is 104 wide from column 44: marks at 45, text at 47, and the last text cell at 145.
-        assert_eq!((left("┃ showcase"), left("● Edit"), left("● Echo: showcase"), left("Σ 8 calls"), left("fake · Echo")), (45, 45, 45, 45, 45));
+        assert_eq!((left("┃ showcase"), left("● Edit"), left("  Echo: showcase"), left("Σ 8 calls"), left("fake · Echo")), (45, 45, 47, 45, 45));
         // A call is a branch, a mark and its words; what an edit changed is washed from the number column to the edge.
         let y = row("● Edit");
         assert_eq!([45, 47, 49].map(|x| buffer.cell((x, y)).unwrap().symbol()), ["┌", "●", "E"]);

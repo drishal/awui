@@ -259,7 +259,7 @@ mod tests {
         assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 160)));
         assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#171a20"));
         assert!(text(&document).contains("Echo: hello there"));
-        let answer = rows.iter().filter(|row| text(&json!({"cells": [row]})).contains("● Echo: hello there")).flat_map(|row| row.as_array().into_iter().flatten().skip(40)).find(|cell| cell["symbol"] == "E").expect("echo cell");
+        let answer = rows.iter().filter(|row| text(&json!({"cells": [row]})).contains("  Echo: hello there")).flat_map(|row| row.as_array().into_iter().flatten().skip(40)).find(|cell| cell["symbol"] == "E").expect("echo cell");
         assert_eq!(answer["style"]["fg"], json!("#f5f6f7"));
         assert!(["bold", "italic", "underline", "dim", "reversed"].iter().all(|name| answer["style"].get(name).is_some()));
     }
