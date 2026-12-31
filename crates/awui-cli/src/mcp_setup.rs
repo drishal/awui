@@ -493,19 +493,23 @@ fn terminal_ask() -> Option<Box<dyn FnMut(&str) -> bool>> {
     if !std::io::stdin().is_terminal() {
         return None;
     }
-    Some(Box::new(|_command: &str| prompt_yes()))
+    Some(Box::new(|_command: &str| prompt("Run it?", false)))
 }
 
-/// The one terminal question: `Run it? [y/N]`, yes/y in any case.
-fn prompt_yes() -> bool {
+/// One yes/no question on the terminal; an empty answer means `default`, and only yes/y in any case means yes.
+pub(crate) fn prompt(question: &str, default: bool) -> bool {
     let mut answer = String::new();
     let mut stdout = std::io::stdout();
-    let _ = write!(stdout, "Run it? [y/N] ");
+    let _ = write!(stdout, "{question} {} ", if default { "[Y/n]" } else { "[y/N]" });
     let _ = stdout.flush();
     if std::io::stdin().lock().read_line(&mut answer).is_err() {
         return false;
     }
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    match answer.trim().to_ascii_lowercase().as_str() {
+        // The end of the input is not an answer, so it never counts as the yes an empty line can be.
+        "" => default && !answer.is_empty(),
+        reply => matches!(reply, "y" | "yes"),
+    }
 }
 
 /// Availability and gateway discovery are the same adapters as server startup.

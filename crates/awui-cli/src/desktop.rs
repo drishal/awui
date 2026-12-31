@@ -9,12 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use awui_core::config::Env;
-use sha2::{Digest, Sha256};
 
-/// Where the releases are; `AWUI_RELEASES_URL` names another copy laid out the same way (a mirror, a folder as `file://`).
-const RELEASES: &str = "https://github.com/drishal/awui/releases/download";
-/// Neither the download nor what it unpacks to may fill a disk: today they are about 50 and 160 MB.
-const MAX_PACKED: u64 = 256 << 20;
+/// What the download unpacks to may not fill a disk: today it is about 160 MB.
 const MAX_CLIENT: u64 = 768 << 20;
 
 fn executable(path: &Path) -> bool {
@@ -46,48 +42,30 @@ pub fn find_rune(current_exe: &Path, env: &Env) -> Option<PathBuf> {
         .find(|candidate| executable(candidate))
 }
 
-/// One file of a release, by curl, which knows this computer's proxy and certificates and draws its own progress.
-fn download(url: &str, to: &Path, progress: bool) -> Result<(), String> {
-    let mut command = awui_core::process::command("curl", &[]);
-    command.args(["-fL", "--proto", "=https,file", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60"])
-        .args(["--max-filesize", &MAX_PACKED.to_string(), if progress { "--progress-bar" } else { "-sS" }, "-o"]).arg(to).args(["--", url])
-        .stdin(std::process::Stdio::null());
-    // The progress bar is drawn on stderr, so only the quiet request's words can be kept for the error.
-    if progress { command.stderr(std::process::Stdio::inherit()); }
-    let output = command.output().map_err(|error| format!("cannot run curl, which downloads the client: {error}"))?;
-    if output.status.success() { return Ok(()) }
-    let said = String::from_utf8_lossy(&output.stderr);
-    Err(format!("cannot download {url}{}{}", if said.trim().is_empty() { "" } else { ": " }, said.trim()))
-}
-
-/// Unpack a verified download and prove it starts here, before it takes the installed client's place.
-fn unpack(packed: &Path, sum: &Path, client: &Path, version: &str) -> Result<(), String> {
-    let bytes = std::fs::read(packed).map_err(|error| format!("cannot read the download: {error}"))?;
-    let expected = std::fs::read_to_string(sum).map_err(|error| format!("cannot read the checksum: {error}"))?;
-    let actual: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-    if expected.split_whitespace().next() != Some(actual.as_str()) {
-        return Err("the download does not match its published checksum, so nothing was installed; try again".into())
-    }
-    let mut from = zstd::stream::read::Decoder::new(bytes.as_slice()).map_err(|error| format!("cannot unpack the download: {error}"))?.take(MAX_CLIENT);
+/// `version`'s client, downloaded into `dir`, checked, unpacked, and started once.
+pub(crate) fn fetch(env: &Env, version: &str, dir: &Path, out: &mut dyn Write) -> Result<PathBuf, String> {
+    let missing = format!("awui {version} may have no desktop client for this computer; ./setup.sh --rune in a checkout builds one");
+    let packed = crate::update::fetch(env, version, &format!("awui-rune-{version}-{}-unknown-linux-gnu.zst", std::env::consts::ARCH), &missing, dir, out)?;
+    let client = dir.join("awui-rune");
+    let from = std::fs::File::open(&packed).map_err(|error| format!("cannot read the download: {error}"))?;
+    let mut from = zstd::stream::read::Decoder::new(from).map_err(|error| format!("cannot unpack the download: {error}"))?.take(MAX_CLIENT);
     {
-        let mut to = std::fs::File::create(client).map_err(|error| format!("cannot write {}: {error}", client.display()))?;
+        let mut to = std::fs::File::create(&client).map_err(|error| format!("cannot write {}: {error}", client.display()))?;
         std::io::copy(&mut from, &mut to).map_err(|error| format!("cannot unpack the download: {error}"))?;
     }
     #[cfg(unix)] {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(client, std::fs::Permissions::from_mode(0o755)).map_err(|error| format!("cannot set {} permissions: {error}", client.display()))?;
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).map_err(|error| format!("cannot set {} permissions: {error}", client.display()))?;
     }
-    // `awui desktop` starts it detached with nowhere to print, so a missing system library is only ever told here.
-    let output = Command::new(client).arg("--version").stdin(std::process::Stdio::null()).output().map_err(|error| format!("the client does not run on this computer: {error}"))?;
-    if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == version { return Ok(()) }
-    Err(format!("the client does not run on this computer, so nothing was installed: {}", String::from_utf8_lossy(&output.stderr).trim()))
+    crate::update::try_out(&client, "awui-rune", version)?;
+    Ok(client)
 }
 
 /// A client someone set up by hand is not this command's to replace or remove: `setup.sh --rune`'s link into a checkout,
 /// or a launcher script around one. Both are tiny, and a released client is over a hundred megabytes.
 fn refuse_foreign(target: &Path) -> Result<(), String> {
     if std::fs::symlink_metadata(target).is_ok_and(|metadata| metadata.len() < 1 << 20) {
-        return Err(format!("{} is a link or a script for a client built from source, not a downloaded one; it was left alone (remove it yourself to use the released client)", target.display()))
+        return Err(format!("{} is a link or a script for a client built from source, not a downloaded one; it was left alone (`awui update` replaces a link, and awui with it)", target.display()))
     }
     Ok(())
 }
@@ -99,20 +77,8 @@ pub(crate) fn install(env: &Env, out: &mut dyn Write) -> Result<(), String> {
     let target = bin.join("awui-rune");
     refuse_foreign(&target)?;
     crate::service::create_private_dir(&bin)?;
-    let name = format!("awui-rune-{version}-{}-unknown-linux-gnu.zst", std::env::consts::ARCH);
-    let url = format!("{}/v{version}/{name}", env.non_empty("AWUI_RELEASES_URL").unwrap_or(RELEASES).trim_end_matches('/'));
-    let part = |kind: &str| bin.join(format!(".awui-rune.{}.{kind}", std::process::id()));
-    let (sum, packed, client) = (part("sha256"), part("zst"), part("tmp"));
-    let result = (|| {
-        // The small file first: a version without a desktop client is told before anything big is fetched.
-        download(&format!("{url}.sha256"), &sum, false).map_err(|error| format!("{error}\nawui {version} may have no desktop client for this computer; ./setup.sh --rune in a checkout builds one"))?;
-        writeln!(out, "downloading awui-rune {version}").map_err(|error| error.to_string())?;
-        download(&url, &packed, true)?;
-        unpack(&packed, &sum, &client, version)?;
-        std::fs::rename(&client, &target).map_err(|error| format!("cannot install {}: {error}", target.display()))
-    })();
-    for file in [&sum, &packed, &client] { let _ = std::fs::remove_file(file); }
-    result?;
+    let staging = crate::update::Staging::new(&bin)?;
+    crate::update::place(&fetch(env, version, &staging.0, out)?, &target)?;
     writeln!(out, "awui-rune {version} installed at {}; start it with `awui desktop`.", target.display()).map_err(|error| error.to_string())
 }
 

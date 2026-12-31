@@ -212,6 +212,99 @@ fn a_claude_chat_shows_the_page_its_own_awui_render_published() {
     assert!(temporary.path.join("state/html-render").join(format!("{}.html", page["id"].as_str().unwrap())).is_file());
 }
 
+/// From a checkout's links to a release, to the next one, and back, against a release folder on disk (curl reads `file://`).
+#[cfg(target_os = "linux")]
+#[test]
+fn update_installs_a_whole_release_and_never_stops_a_live_chat_unasked() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let binary = Path::new(env!("CARGO_BIN_EXE_awui-serve"));
+    let temporary = Temporary::new();
+    let root = &temporary.path;
+    std::fs::write(root.join("config/awui/config.yml"), "# isolated update test\n").unwrap();
+    let shell = |script: String| assert!(Command::new("sh").args(["-euc", &script]).status().unwrap().success(), "{script}");
+    // A released program is large, which is how it is told from a launcher someone wrote.
+    let program = |script: &str| format!("#!/bin/sh\n{script}\nexit\n{}", "#".repeat(1 << 20));
+    let arch = std::env::consts::ARCH;
+    let publish = |version: &str, server: &str| {
+        let dir = root.join("releases").join(format!("v{version}"));
+        std::fs::create_dir_all(dir.join("pack")).unwrap();
+        for (name, script) in [("awui-serve", server), ("awui-tui", "echo tui"), ("awui-rune", &format!("echo {version}"))] {
+            let file = dir.join("pack").join(name);
+            std::fs::write(&file, program(script)).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(dir.join(format!("awui-rune-{version}-{arch}-unknown-linux-gnu.zst")), zstd::encode_all(program(&format!("echo {version}")).as_bytes(), 3).unwrap()).unwrap();
+        shell(format!("cd '{}'; tar -czf awui-serve-{version}-{arch}-unknown-linux-gnu.tar.gz -C pack .; for file in awui-*; do sha256sum \"$file\" > \"$file.sha256\"; done", dir.display()));
+        let tags: Vec<_> = std::fs::read_dir(root.join("releases")).unwrap().filter_map(|entry| entry.unwrap().file_name().into_string().ok()).filter(|name| name.starts_with('v')).chain(["v99.0.0-rc.1".into()])
+            .map(|tag| serde_json::json!({"tag_name": tag, "draft": false, "prerelease": true})).collect();
+        std::fs::write(root.join("releases/releases.json"), serde_json::to_string(&tags).unwrap()).unwrap();
+    };
+    let (systemctl, log) = (root.join("bin/systemctl"), root.join("systemctl.log"));
+    std::fs::write(&systemctl, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display())).unwrap();
+    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = root.join("home/.local/bin");
+    let update = |args: &[&str]| {
+        let output = isolated(&mut Command::new(binary), &temporary).env("AWUI_RELEASES_URL", format!("file://{}", root.join("releases").display())).env("AWUI_SYSTEMCTL_BIN", &systemctl)
+            .arg("update").args(args).stdin(Stdio::null()).output().unwrap();
+        (output.status.code(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+    };
+    let version = |name: &str| String::from_utf8(Command::new(bin.join(name)).arg("--version").output().unwrap().stdout).unwrap().trim().to_string();
+    let restarts = || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|line| *line == "--user restart awui.service").count();
+    let names = || { let mut names: Vec<_> = std::fs::read_dir(&bin).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect(); names.sort(); names };
+
+    publish("1.9.0", "echo 1.9.0");
+    let (code, said) = update(&[]);
+    assert_eq!(code, Some(1));
+    assert!(said.contains("install service"), "nothing is installed here yet: {said}");
+
+    // What `setup.sh --rune` leaves: links into a checkout, one of which is running with no chat open.
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["awui", "awui-rune"] {
+        std::fs::write(root.join("bin").join(name), "the checkout's build").unwrap();
+        symlink(root.join("bin").join(name), bin.join(name)).unwrap();
+    }
+    symlink("awui", bin.join("atui")).unwrap();
+    let server = Server::start(binary, &temporary);
+    let (code, said) = update(&[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("setup.sh --update"), "the way back to the checkout is named: {said}");
+    assert_eq!((version("awui"), version("awui-rune"), restarts()), ("1.9.0".into(), "1.9.0".into(), 1));
+    assert_eq!(names(), ["atui", "awui", "awui-rune", "awui-tui"]);
+    assert_eq!(std::fs::read_to_string(root.join("bin/awui")).unwrap(), "the checkout's build", "the checkout is not written to");
+    let (code, said) = update(&[]);
+    assert!(code == Some(0) && said.contains("1.9.0 is the latest release"), "{said}");
+
+    // The number decides what is newest, and a chat that is open is not stopped with nobody there to ask.
+    publish("1.10.0", "echo 1.10.0");
+    let client = awui_client::Client::new(&server.base).unwrap();
+    let workspace = client.open_workspace(&root.join("project").display().to_string()).unwrap();
+    client.create_chat("fake", &workspace.id).unwrap();
+    let (code, said) = update(&[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("systemctl --user restart awui") && said.contains("awui update 1.9.0"), "{said}");
+    assert_eq!((version("awui"), version("awui-rune"), restarts()), ("1.10.0".into(), "1.10.0".into(), 1));
+
+    // One that cannot start here changes nothing, whichever file it is.
+    publish("2.0.0", "echo 'no such library' >&2; exit 127");
+    let (code, said) = update(&[]);
+    assert!(code == Some(1) && said.contains("no such library"), "{said}");
+    publish("2.0.0", "echo 2.0.0");
+    std::fs::remove_file(root.join(format!("releases/v2.0.0/awui-rune-2.0.0-{arch}-unknown-linux-gnu.zst.sha256"))).unwrap();
+    let (code, said) = update(&[]);
+    assert!(code == Some(1) && said.contains("no desktop client"), "{said}");
+    assert_eq!((version("awui"), version("awui-rune"), names().len()), ("1.10.0".into(), "1.10.0".into(), 4));
+
+    // Back to a named version; someone's own launcher stays, and neither a path nor an old release is a version.
+    std::fs::remove_file(bin.join("awui-rune")).unwrap();
+    std::fs::write(bin.join("awui-rune"), "#!/bin/sh\necho mine\n").unwrap();
+    std::fs::set_permissions(bin.join("awui-rune"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, said) = update(&["v1.9.0"]);
+    assert!(code == Some(0) && said.contains("left alone"), "{said}");
+    assert_eq!((version("awui"), version("awui-rune")), ("1.9.0".into(), "mine".into()));
+    assert_eq!(update(&["../1.9.0"]).0, Some(64));
+    assert!(update(&["0.0.3"]).1.contains("0.1.0 is the first"));
+}
+
 #[test]
 fn doctor_and_service_use_only_their_temporary_machine() {
     let binary = env!("CARGO_BIN_EXE_awui-serve");

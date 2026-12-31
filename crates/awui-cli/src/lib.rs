@@ -14,6 +14,7 @@ pub mod mcp_inventory;
 mod mcp_setup;
 mod service;
 mod system;
+mod update;
 
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};

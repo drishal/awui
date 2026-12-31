@@ -722,6 +722,7 @@ Retired in this Node compatibility server (use the native package):
   awui desktop           the packaged native awui's \`awui desktop\` (Rune; no Electron)
   awui jobwatch          the packaged native awui's; this server shows the jobs it starts
   awui install <what>    \`awui-serve install tui|service|desktop\`
+  awui update            the packaged native awui's; a checkout is updated with \`./setup.sh --update\`
 `;
 
 /** Parse the small flag set into env overrides; unknown flags fail loudly instead of silently serving. */
@@ -810,6 +811,9 @@ if (client) {
   process.exit(2);
 } else if (args[0] === "jobwatch") {
   console.error("awui jobwatch: the packaged native awui runs it; this compatibility server only shows the jobs it starts.");
+  process.exit(2);
+} else if (args[0] === "update") {
+  console.error("awui update: the packaged native awui replaces itself with a release; update this checkout with `./setup.sh --update`.");
   process.exit(2);
 } else if (args[0] === "install") {
   const what = args[1];

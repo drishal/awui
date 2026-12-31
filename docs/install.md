@@ -180,7 +180,7 @@ Differences from a POSIX host:
 - Settings default to `%APPDATA%\awui` and state to `%LOCALAPPDATA%\awui` (an explicit `XDG_CONFIG_HOME`/`XDG_STATE_HOME` still wins).
 - Windows has no SIGTERM, so a stopping harness is ended with its whole process tree at once.
 - The terminal opens the shell `%ComSpec%` names, which is `cmd.exe` unless you change it.
-- `awui-serve install service`, `install tui` and `install desktop` are not available yet. Start `awui-serve` from a shell or a Scheduled Task, and run the terminal client as `awui-serve tui`.
+- `awui-serve install service`, `install tui`, `install desktop` and `update` are not available yet. Start `awui-serve` from a shell or a Scheduled Task, and run the terminal client as `awui-serve tui`.
 - herdr and Codex's shared socket are POSIX only, and the desktop client (`awui-rune`) has not been built on Windows yet.
 
 Open http://127.0.0.1:4783/ on this machine. No token and no sign-in: local use is open.
@@ -213,6 +213,20 @@ then restart. Other devices get a sign-in form; this machine still opens directl
 | `scripts/check-linux.sh` | Builds from source on plain Arch or Debian, or starts a package on six distributions, in containers |
 | `npm run tern` | The Tern client from a checkout, under Bun with `--conditions=browser` |
 
+## Updating
+
+```bash
+awui update            # the latest release (Linux)
+awui update 0.1.0      # one release by its number, also to go back; 0.1.0 is the first it can install
+./setup.sh --update    # in a checkout: the latest commits, built here
+```
+
+Each takes over from the other. `awui update` replaces the `awui` in `~/.local/bin`, whether `install service` copied it there or `setup.sh` linked it, with `awui-tui` and, when it is there, `awui-rune`, so all of them come from the same release. `./setup.sh --update` links them to the checkout's build again. Settings and chats are the same files either way. An older awui may not know a setting that a newer one saved.
+
+It downloads the release's own files, checks them against the SHA-256 published beside them, and starts each once with `--version` before it replaces anything, so a download that is damaged or cannot run here changes nothing. When the user service is running, it asks before the download whether to restart it, and says how many chats are live. Without a terminal to ask on, it restarts the service only if no chat is live. Test releases (`0.2.0-rc.1`) are installed only when you name them. A launcher script of your own at `~/.local/bin/awui-rune` is left alone.
+
+It needs `curl` and `tar`. A `.deb`, an AppImage or a package you unpacked somewhere else is updated by taking the new one.
+
 ## Desktop client (optional)
 
 The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune` (its own cargo workspace). It is a client of the same server as the browser, drawn natively. The native `awui-serve`'s `awui desktop` launches it when `awui-rune` sits beside the server, is on `PATH` or in `~/.local/bin`, or is named by `AWUI_RUNE_BIN`.
@@ -223,7 +237,7 @@ awui desktop            # launches it
 awui uninstall desktop  # removes it again; its settings stay
 ```
 
-It is a download of its own, about 50 MB, because a computer that only serves awui does not need it. Nothing fetches it unless you run that command. The installer takes the client from the GitHub release with awui's own version, checks it against the SHA-256 published beside it, starts it once with `--version`, and only then puts it in place, so a client that cannot run here (one without ALSA's `libasound.so.2`, say) never replaces one that can. After updating awui, run it again to get the matching client. It needs `curl`. `AWUI_RELEASES_URL` names a mirror laid out like GitHub's `releases/download`, or a local folder as `file:///path`. A client you set up yourself, a link into a checkout (`./setup.sh --rune`) or a launcher script, is left alone by both commands.
+It is a download of its own, about 50 MB, because a computer that only serves awui does not need it. Nothing fetches it unless you run that command. The installer takes the client from the GitHub release with awui's own version, checks it against the SHA-256 published beside it, starts it once with `--version`, and only then puts it in place, so a client that cannot run here (one without ALSA's `libasound.so.2`, say) never replaces one that can. `awui update` brings it along with awui. It needs `curl`. `AWUI_RELEASES_URL` names a mirror laid out like GitHub's `releases/download`, or a local folder as `file:///path`; `awui update` reads which releases there are from its `releases.json`, GitHub's own list saved as a file. A client you set up yourself, a link into a checkout (`./setup.sh --rune`) or a launcher script, is left alone by `install desktop` and `uninstall desktop`.
 
 The web UI needs no such step: it is inside `awui-serve`, and neither it nor the server uses Node.
 

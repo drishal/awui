@@ -35,3 +35,4 @@ base64 = { workspace = true }
 rand = "0.9"
 ureq = { version = "3", default-features = false }
 tokio-stream = "0.1"
+zstd = "0.13"

@@ -42,6 +42,10 @@ It names anything that is missing before it builds. To build by hand, run `npm c
 
 The agent CLIs you use are installed and logged in separately; a missing one shows as unavailable instead of breaking the app.
 
+### Updating
+
+`awui update` installs the latest release, and `./setup.sh --update` in a checkout builds the latest commits. On Linux you can go from either to the other: see [the install guide](docs/install.md#updating).
+
 ### Desktop client (optional)
 
 The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune`; it is a client of the same server. `awui install desktop` downloads it on Linux, and `./setup.sh --rune` builds it from a checkout. The packaged `awui-serve`'s `awui desktop` launches it. Electron and `apps/desktop` have retired.

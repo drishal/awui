@@ -15,7 +15,7 @@ use awui_core::config::Env;
 
 use crate::system::{ProcessSystemctl, SystemctlRunner};
 
-const UNIT_NAME: &str = "awui.service";
+pub(crate) const UNIT_NAME: &str = "awui.service";
 /// The pre-rename node-run unit: installing the native binary retires it, as the TS installer does.
 const LEGACY_UNIT_NAME: &str = "agent-web-ui.service";
 const MANAGED: &str = "# Managed by awui-serve install service; edit the source install, not this file.\n";
@@ -204,7 +204,7 @@ fn link_atui(bin_dir: &Path, target: &Path) -> Result<PathBuf, String> {
 }
 
 /// The one systemd invocation family used by both operations, never a shell command.
-fn run_manager(systemctl: &impl SystemctlRunner, arguments: &[&str]) -> Result<(), String> {
+pub(crate) fn run_manager(systemctl: &impl SystemctlRunner, arguments: &[&str]) -> Result<(), String> {
     let output = systemctl.run(arguments)?;
     if output.status.success() {
         return Ok(());

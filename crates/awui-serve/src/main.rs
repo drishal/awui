@@ -19,6 +19,7 @@ Usage:
   awui-serve install service|tui [--print] [--force] [--link]
   awui-serve uninstall service [--print] [--force]
   awui-serve install|uninstall desktop
+  awui-serve update [version]
 
 Maintenance commands drive no new server. `--help` after a headless command shows its grammar.
 

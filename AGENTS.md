@@ -62,6 +62,7 @@ Match the task to a guide before opening code:
 | `awui jobwatch [--tmux NAME] COMMAND…` | Native binary only: a long command in its own tmux session, its log and exit code under the state folder's `jobs/`; a chat whose agent ran it follows the log as a background job. |
 | `awui desktop` | The native Rune client is launched by the packaged `awui-serve`; this Node reference server refuses the command instead of starting Electron. |
 | `awui install desktop` | Native binary only: downloads this version's `awui-rune` from its GitHub release (checksum, a trial start, one rename into `~/.local/bin`); `awui uninstall desktop` removes it (`crates/awui-cli/src/desktop.rs`). |
+| `awui update [version]` | Native binary only, Linux: replaces `~/.local/bin/awui` (a copy or `setup.sh`'s link), `awui-tui` and an installed `awui-rune` with a release's files, after a checksum and a trial start; asks before restarting the service (`crates/awui-cli/src/update.rs`). `./setup.sh --update` is the way back to a checkout's build. |
 | `npm run tern` | The Tern client from a checkout (`scripts/use-tern.mjs` runs `vendor/tern/main.ts` under Bun with `--conditions=browser`; the native binary carries the one file `scripts/build-tern.mjs` writes to `dist/tern`, and `awui tern` runs it with Bun or Node). Needs a running server. |
 | `npm run smoke` | Opt-in tests against the real installed harnesses. No model is called unless `SMOKE_MODEL` (and `SMOKE_CLAUDE_MODEL`, `SMOKE_GROK_MODEL`, `SMOKE_DSH_MODEL`) name one. |
 | `node scripts/ui-shot.mjs <url> <selector> <out.png>` | Screenshot one element of a running UI and print every control's size, radius, padding, and font (`--phone`, `--narrow`, `--light`). See docs/ui.md. |
@@ -110,7 +111,7 @@ src/shared/time-words.ts, relative-path.ts   A duration or an age ("2m 5s", "3m 
 src/server/
   index.ts                    Startup: config, state-folder migration, registry, routes, listen, shutdown. A running server
                               writes server.json (port, pid) into the state folder for clients that have no port. Subcommands: the headless CLI,
-                              `doctor`, `setup mcp`, `mcp`; `desktop`, `tui`, `tern`, and `install` refuse with the native command to use.
+                              `doctor`, `setup mcp`, `mcp`; `desktop`, `tui`, `tern`, `install`, and `update` refuse with the native command to use.
 
   app.ts                      Every route (Express 5), SSE, error mapping. All /api routes but health/login/logout need auth. POST /api/render additionally requires AWUI_RENDER_TOKEN; trusted /terminal-shell.html is a web entry that reuses those origin/message checks for the PTY iframe.
   embedded.ts                 The legacy runtime's embedded-asset fallback (empty from source); the native awui-serve bakes the web bundle, extensions, and version into its own build.

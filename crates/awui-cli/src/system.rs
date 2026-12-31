@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The user manager only: this module has no service start/stop/restart operation.
+/// The user manager only; what it is asked to do is the caller's (service.rs installs, update.rs restarts).
 pub trait SystemctlRunner {
     fn run(&self, arguments: &[&str]) -> Result<Output, String>;
 }
