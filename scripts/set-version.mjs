@@ -17,7 +17,7 @@ if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/.test(version) || (first 
   process.exit(1);
 }
 
-/** Replace what `pattern` finds; a file it finds nothing in has changed shape, and must not be skipped quietly. */
+/** Replace what `pattern` finds (Windows checks files out with \r\n); one it finds nothing in must not be skipped quietly. */
 const edit = (file, pattern) => {
   const from = readFileSync(path.join(root, file), "utf8");
   if (!from.match(pattern)) throw new Error(`no version found in ${file}`);
@@ -26,7 +26,7 @@ const edit = (file, pattern) => {
 for (const file of ["package.json", "vendor/tern/package.json"]) edit(file, /^( {2}"version": )"[^"]+"/m);
 // The package's own two entries, which come before any dependency's.
 edit("package-lock.json", /^( {2}"version": )"[^"]+"/m);
-edit("package-lock.json", /("packages": \{\n {4}"": \{\n {6}"name": "[^"]+",\n {6}"version": )"[^"]+"/);
+edit("package-lock.json", /("packages": \{\r?\n {4}"": \{\r?\n {6}"name": "[^"]+",\r?\n {6}"version": )"[^"]+"/);
 for (const file of ["Cargo.toml", "crates/awui-rune/Cargo.toml"]) edit(file, /^(version = )"[^"]+"/m);
-for (const file of ["Cargo.lock", "crates/awui-rune/Cargo.lock"]) edit(file, /^(name = "awui-[^"]+"\nversion = )"[^"]+"/gm);
+for (const file of ["Cargo.lock", "crates/awui-rune/Cargo.lock"]) edit(file, /^(name = "awui-[^"]+"\r?\nversion = )"[^"]+"/gm);
 console.log(version);
