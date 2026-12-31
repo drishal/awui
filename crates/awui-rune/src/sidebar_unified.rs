@@ -205,7 +205,7 @@ pub(crate) fn projected_items_with(s: &State, actual: InboxSections) -> Vec<Unif
         let mut out = grouped_projects(s, &top, &row_of);
         if !snoozed.is_empty() {
             out.push(UnifiedItem::Head("Snoozed".into(), snoozed.len()));
-            if !crate::sidebar_ui::section_open(s, "inboxSnoozedOpen") { return out; }
+            if !shows(s, "inboxSnoozedOpen", crate::sidebar_ui::section_open(s, "inboxSnoozedOpen")) { return out; }
             out.extend(snoozed.iter().filter_map(|session| row_index(session)).map(UnifiedItem::Session));
         }
         return out;
@@ -215,7 +215,7 @@ pub(crate) fn projected_items_with(s: &State, actual: InboxSections) -> Vec<Unif
     for ((pref, name), rows) in crate::sidebar_ui::UNIFIED_FOLD_KEYS.into_iter().zip([pinned, needs, working, done, idle, snoozed]) {
         if rows.is_empty() || (name == "Idle" && !separated) { continue; }
         out.push(UnifiedItem::Head(name.into(), if name == "Done" { rows.len().min(s.done_limit) } else { rows.len() }));
-        if !crate::sidebar_ui::section_open(s, pref) { continue; }
+        if !shows(s, pref, crate::sidebar_ui::section_open(s, pref)) { continue; }
         if name == "Done" {
             out.extend(rows.iter().take(s.done_limit).filter_map(|session| row_index(session)).map(UnifiedItem::Session));
             let remaining = rows.len().saturating_sub(s.done_limit).min(DONE_STEP);
@@ -233,9 +233,49 @@ fn grouped_projects(s: &State, sessions: &[ProjectSession], row_of: &std::collec
         let rows = project.sessions.iter().filter_map(|session| row_of.get(session.id.as_str()).copied()).collect::<Vec<_>>();
         if rows.is_empty() { continue; }
         out.push(UnifiedItem::Project(project.workspace_id.clone(), rows.len()));
-        if !s.nav.project_folds.contains(&project.workspace_id) { out.extend(rows.into_iter().map(UnifiedItem::Session)); }
+        if shows(s, &project.workspace_id, !s.nav.project_folds.contains(&project.workspace_id)) { out.extend(rows.into_iter().map(UnifiedItem::Session)); }
     }
     out
+}
+
+/// The driven fold (`fold_give`) of a section (its preference key) or a project (its id).
+pub(crate) fn fold_key(id: &str) -> String { format!("inbox-fold-{id}") }
+
+/// Whether a head's rows are listed: it is open, or its press is still rolling them up.
+fn shows(s: &State, id: &str, open: bool) -> bool { open || crate::fold_give::shutting(s, &fold_key(id)) }
+
+/// The fold a head item opens and shuts (a section's preference key, a project's id), if it is a head.
+pub(crate) fn head_id(item: &UnifiedItem) -> Option<&str> {
+    match item {
+        UnifiedItem::Head(name, _) => crate::sidebar_ui::UNIFIED_FOLD_KEYS.iter().find(|(_, label)| label == name).map(|(pref, _)| *pref),
+        UnifiedItem::Project(id, _) => Some(id),
+        _ => None,
+    }
+}
+
+/// How tall one item stands in the list.
+pub(crate) fn item_height(s: &State, item: &UnifiedItem) -> f32 {
+    if matches!(item, UnifiedItem::Session(_)) { crate::sidebar_ui::row_height(s) } else { crate::sidebar_ui::HEAD_H }
+}
+
+/// A head pressed: `toggle` folds it, and its rows unfurl or roll up on the web's clock (`Collapse.tsx`'s `within`). The
+/// edge only crosses what the list shows below the head (`head`, its key), read where it stands now: over a long
+/// section's whole height the spring would pass the window in a frame or two and land out of sight.
+pub(crate) fn press(s: &mut State, id: &str, head: String, opening: bool, toggle: impl FnOnce(&mut State), tx: &mut rune::Tx) {
+    let body = |s: &State| -> f32 {
+        projected_items(s).iter().skip_while(|item| head_id(item) != Some(id)).skip(1).take_while(|item| head_id(item).is_none()).map(|item| item_height(s, item)).sum()
+    };
+    let before = if opening { 0.0 } else { body(s) };
+    toggle(s);
+    if s.reduced { return; }
+    let (full, fold) = (if opening { body(s) } else { before }, fold_key(id));
+    let floor = std::rc::Rc::new(std::cell::Cell::new(f32::INFINITY));
+    let list_floor = floor.clone();
+    tx.read_layout("sessions-list", move |_: &mut State, rect: Option<[f32; 4]>, _: &mut rune::Tx| if let Some(r) = rect { list_floor.set(r[1] + r[3]); });
+    tx.read_layout(head, move |s: &mut State, rect: Option<[f32; 4]>, tx: &mut rune::Tx| {
+        let seen = rect.map_or(full, |r| (floor.get() - r[1] - r[3]).clamp(0.0, full));
+        crate::fold_give::start_at(s, &fold, opening, seen, tx);
+    });
 }
 
 pub(crate) fn fold(s: &mut State, pref: &str) {
@@ -264,7 +304,8 @@ fn project_folds(s: &mut State) {
 
 /// The native equivalent of `morph:inbox-row`: one identity and Rune's 0.38 s spring.
 pub(crate) fn travelling(s: &State, row: El, index: usize) -> El {
-    if s.reduced { return row; }
+    // Under a driven fold a row is where the edge puts it: a flight of its own would trail behind.
+    if s.reduced || s.gives.active() { return row; }
     let id = s.rows.get(index).map(|row| format!("inbox-row:{}", row.id)).unwrap_or_else(|| format!("inbox-row:missing-{index}"));
     row.matched(id).matched_motion(theme::SPRING_CURVE).matched_crop()
 }

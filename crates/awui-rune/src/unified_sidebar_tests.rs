@@ -402,3 +402,64 @@ fn one_sidebar_rebuild_computes_the_sections_once() {
     assert!(rows >= 2, "{rows} sessions drawn: {:?}", els.iter().filter_map(|e| e.key.clone()).filter(|k| k.contains("session")).collect::<Vec<_>>());
     assert!(els.iter().any(|e| e.key.as_deref() == Some("unified-inbox-head")));
 }
+
+/// A pressed section's rows unfurl on the spring and roll up on the web's shut, inside what the list shows, and the head
+/// below rides the edge.
+#[test]
+fn a_pressed_section_unfurls_and_rolls_up_under_its_head() {
+    let mut s = state();
+    for i in 0..40 { s.sessions.sessions.push(session(&format!("bulk-{i}"), "idle")); }
+    for i in 0..3 { s.sessions.sessions.push(session(&format!("fin-{i}"), "done")); }
+    prepare(&mut s);
+    let mut rt = crate::fold_give::stepped(rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0)));
+    const FRAME: f64 = 1.0 / 60.0;
+    for _ in 0..60 { rt.frame(FRAME); }
+    let rect = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).map(|(r, _)| r);
+    let list = rect(&rt, "sessions-list").unwrap();
+    let floor = list[1] + list[3];
+    let run = |rt: &mut rune::Runtime<State>, head: &str, below: &str, frames: usize| -> Vec<f32> {
+        rt.click(head);
+        (0..frames).map(|_| {
+            rt.frame(FRAME);
+            let top = rect(rt, head).map(|r| r[1] + r[3]).unwrap();
+            rect(rt, below).map_or(floor - top, |r| r[1] - top)
+        }).collect()
+    };
+    // Done (four rows, so its whole height is in view): the Idle head below it follows the edge, past the rows and back.
+    let whole = 4.0 * sidebar_ui::row_height(&rt.state);
+    let open = run(&mut rt, "uhead-Done", "uhead-Idle", 40);
+    assert!(open.iter().filter(|h| **h > 1.0 && **h < whole - 1.0).count() >= 3, "it grows over frames: {open:?}");
+    assert!(open.iter().any(|h| *h > whole + 2.0), "it bounces past its rows: {open:?}");
+    assert!((open.last().unwrap() - whole).abs() < 0.5, "it lands on them: {open:?}");
+    let shut = run(&mut rt, "uhead-Done", "uhead-Idle", 40);
+    assert!(shut.iter().all(|h| *h < whole), "no space of the leaving rows is held under it: {shut:?}");
+    assert!(shut.iter().filter(|h| **h > 1.0 && **h < whole - 1.0).count() >= 5, "it rolls up over frames: {shut:?}");
+    assert!(shut.last().unwrap().abs() < 0.5, "it lands under its head: {shut:?}");
+    assert!(shown(&rt.state).iter().all(|title| !title.contains("fin-")), "its rows are gone");
+    // Idle is far taller than the list: its edge starts and ends at the list's floor, not out of sight below it.
+    let edge = |rt: &rune::Runtime<State>| rect(rt, "inbox-fold-inboxIdleOpen").map(|r| r[1] + r[3]);
+    rt.click("uhead-Idle");
+    rt.frame(FRAME);
+    let first = edge(&rt).expect("the shutting body");
+    assert!(first <= floor + 1.0, "it shuts from the edge in view: {first} past {floor}");
+    for _ in 0..40 { rt.frame(FRAME); }
+    assert!(edge(&rt).is_none());
+    rt.click("uhead-Idle");
+    let grown = (0..12).filter_map(|_| { rt.frame(FRAME); edge(&rt) }).filter(|y| *y < floor - 1.0).count();
+    assert!(grown >= 4, "it opens over frames inside the view: {grown}");
+    for _ in 0..40 { rt.frame(FRAME); }
+    assert!(edge(&rt).is_none(), "the ordinary list stands again");
+    assert!(rect(&rt, "session-bulk-0").is_some());
+}
+
+#[test]
+fn a_pressed_section_lands_at_once_under_reduced_motion() {
+    let mut s = state();
+    s.reduced = true;
+    let mut rt = crate::fold_give::stepped(runtime(s));
+    rt.frame(0.0);
+    rt.click("uhead-Done");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.gives.active(), "nothing drives it");
+    assert!(shown(&rt.state).iter().any(|title| title.contains("demo-3")));
+}

@@ -561,7 +561,7 @@ pub(crate) fn fold_chevron(s: &State, fold: &str, open: bool, quiet: bool) -> El
 }
 
 /// A fold chevron `chev` turned to its pressed fold's frame (between its `shut` and `open` angles), if one drives it.
-pub(super) fn turned(s: &State, fold: &str, chev: El, shut: f32, open: f32) -> El {
+pub(crate) fn turned(s: &State, fold: &str, chev: El, shut: f32, open: f32) -> El {
     match crate::fold_give::turn(s, fold) {
         Some(share) => chev.rotate(crate::fold_give::angle(shut, open, share)).rotate_motion(rune::Spring::NONE),
         None => chev,

@@ -15,7 +15,7 @@ use crate::unified_sidebar;
 use crate::theme;
 #[path = "sidebar_view_ui.rs"]
 mod views;
-pub(crate) use views::{SESSION_ROW_INSET, session_row, session_row_after};
+pub(crate) use views::{SESSION_ROW_INSET, row_height, session_row, session_row_after};
 use views::{date_head, day_head, project_head, show_more, tail};
 pub(crate) use views::harness_hue;
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
@@ -366,49 +366,95 @@ fn unified_head(s: &State, name: &str, count: usize) -> El {
         .hover(t.active())
         .child(icon("unified-section-glyph", crate::inbox::SECTIONS.iter().find(|section| section.label() == name).map_or(icons::DOT, |section| section.glyph()), 14.0, if name == "Needs you" { t.warn } else { t.muted }))
         .child(text(name.to_string()).font(theme::heading()).color(t.text_2))
-        .child(el()
+        .child(crate::chat_ui::turned(s, &unified_sidebar::fold_key(&pref), el()
             .size(12.0, 12.0)
             .rotate(if open { 90f32.to_radians() } else { 0.0 })
             .rotate_motion(theme::FOLD_TURN)
-            .child(icon("unified-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)),
-        )
+            .child(icon("unified-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)), 0.0, 90f32.to_radians()))
         .child(el().grow(1.0))
         .child(text(format!("{count}")).font(theme::label()).color(t.muted))
-        .on_press(move |s: &mut State| unified_sidebar::fold(s, &pref))
+        .on_press({ let head = format!("uhead-{name}"); move |s: &mut State, tx: &mut rune::Tx| unified_sidebar::press(s, &pref, head.clone(), !open, |s| unified_sidebar::fold(s, &pref), tx) })
         .press_on_return()
         .focus_fill(t.active())
         .no_focus_ring()
+}
+
+/// One row of the drawn list: an item, or the rows a pressed head is unfurling or rolling up, as one moving body.
+enum Drawn { Item(usize), Fold(String, std::ops::Range<usize>) }
+
+fn drawn(s: &State, items: &[UnifiedItem]) -> Vec<Drawn> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut i = 0;
+    while i < items.len() {
+        out.push(Drawn::Item(i));
+        i += 1;
+        let Some(fold) = unified_sidebar::head_id(&items[i - 1]).map(unified_sidebar::fold_key).filter(|fold| crate::fold_give::moving(s, fold)) else { continue };
+        let end = items[i..].iter().position(|item| unified_sidebar::head_id(item).is_some()).map_or(items.len(), |n| i + n);
+        out.push(Drawn::Fold(fold, i..end));
+        i = end;
+    }
+    out
+}
+
+fn unified_item(s: &State, i: usize, item: &UnifiedItem) -> El {
+    match item {
+        UnifiedItem::Head(name, count) => unified_head(s, name, *count),
+        UnifiedItem::Project(id, count) => unified_project(s, id, *count),
+        UnifiedItem::DoneMore(count) => done_more(s, *count),
+        UnifiedItem::Session(row) => session_row(s, i, *row),
+    }
+}
+
+/// The rows under a pressed head at this frame's height, as the web's `Collapse` draws them: laid out whole, dropping from
+/// under the head behind a soft moving edge. Only the rows the edge can reach (its spring's overshoot too) are built.
+fn unified_fold(s: &State, fold: &str, items: &[UnifiedItem], range: std::ops::Range<usize>) -> El {
+    let height = crate::fold_give::height(s, fold).unwrap_or(0.0);
+    let reach = crate::fold_give::full_height(s, fold) * 1.1;
+    let mut rows = col().key(format!("{fold}-rows")).w_full();
+    if let Some(y) = crate::fold_give::ride(s, fold) { rows = rows.offset(0.0, y).offset_motion(rune::Spring::NONE); }
+    let mut top = 0.0;
+    for i in range {
+        if top > reach { break; }
+        top += unified_sidebar::item_height(s, &items[i]);
+        rows = rows.child(unified_item(s, i, &items[i]));
+    }
+    let mut body = col().key(fold.to_string()).w_full().h(height).clip_rounded(0.0);
+    if let Some(edge) = crate::fold_give::fill(s, fold, height) { body = body.mask_fade_y(0.0, edge); }
+    if crate::fold_give::shutting(s, fold) { body = body.inert(); }
+    body.child(rows)
 }
 
 /// The unified list in the classic list's own frame: one roving-focus virtual list of heads and rows.
 fn unified_list(s: &State, sections: awui_view::unified_navigation::InboxSections) -> El {
     // Computed once per view and shared by the row callbacks, as the classic list does: `projected_items` walks every session.
     let items = std::rc::Rc::new(unified_sidebar::projected_items_with(s, sections));
-    let count = items.len();
-    let (key_items, build_items) = (items.clone(), items);
+    let rows = std::rc::Rc::new(drawn(s, &items));
+    let count = rows.len();
+    let (key_items, build_items, key_rows) = (items.clone(), items, rows.clone());
     col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
         col()
             .key("unified-rows")
             .w_full()
-            .growth(GrowthSpec::default())
+            .growth(crate::fold_give::growth(s))
             .role("list")
             .label("Sessions")
             .focus_group()
             .virtual_rows(
                 count,
                 ROW_H,
-                move |s: &State, i| match key_items.get(i) {
-                    Some(UnifiedItem::Head(name, ..)) => format!("uhead-{name}").into(),
-                    Some(UnifiedItem::Project(id, _)) => format!("uproject-{id}").into(),
-                    Some(UnifiedItem::DoneMore(_)) => "unified-done-more".into(),
-                    Some(UnifiedItem::Session(row)) => s.rows.get(*row).map_or_else(|| format!("session-missing-{row}"), |session| format!("session-{}", session.id)).into(),
+                move |s: &State, i| match key_rows.get(i) {
+                    Some(Drawn::Fold(fold, _)) => fold.clone().into(),
+                    Some(Drawn::Item(at)) => match &key_items[*at] {
+                        UnifiedItem::Head(name, ..) => format!("uhead-{name}").into(),
+                        UnifiedItem::Project(id, _) => format!("uproject-{id}").into(),
+                        UnifiedItem::DoneMore(_) => "unified-done-more".into(),
+                        UnifiedItem::Session(row) => s.rows.get(*row).map_or_else(|| format!("session-missing-{row}"), |session| format!("session-{}", session.id)).into(),
+                    },
                     None => format!("none-{i}").into(),
                 },
-                move |s: &State, i| match build_items.get(i).cloned() {
-                    Some(UnifiedItem::Head(name, count)) => unified_head(s, &name, count),
-                    Some(UnifiedItem::Project(id, count)) => unified_project(s, &id, count),
-                    Some(UnifiedItem::DoneMore(count)) => done_more(s, count),
-                    Some(UnifiedItem::Session(row)) => session_row(s, i, row),
+                move |s: &State, i| match rows.get(i) {
+                    Some(Drawn::Fold(fold, range)) => crate::fold_give::riding(s, unified_fold(s, fold, &build_items, range.clone())),
+                    Some(Drawn::Item(at)) => crate::fold_give::riding(s, unified_item(s, *at, &build_items[*at])),
                     None => el(),
                 },
             ),
@@ -422,10 +468,10 @@ fn unified_project(s: &State, id: &str, count: usize) -> El {
     let name = s.sessions.workspaces.iter().find(|w| w.id == id).map_or_else(|| id.to_string(), |w| w.name.clone());
     let fold_id = id.to_string();
     row().key(format!("uproject-{id}")).role("button").label(format!("{name}, {count} sessions")).w_full().h(HEAD_H).px(10.0).gap(7.0).center_y().expanded(open).focusable(true).hover(t.active())
-        .on_press(move |s: &mut State| unified_sidebar::toggle_project(s, &fold_id))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| unified_sidebar::press(s, &fold_id, format!("uproject-{fold_id}"), !open, |s| unified_sidebar::toggle_project(s, &fold_id), tx))
         .child(views::project_badge(s, &id, &name, 14.0, 3.5, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
         .child(text(name).font(theme::heading()).color(t.text_2))
-        .child(el().w(12.0).rotate(if open { 90f32.to_radians() } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("unified-project-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)))
+        .child(crate::chat_ui::turned(s, &unified_sidebar::fold_key(&id), el().w(12.0).rotate(if open { 90f32.to_radians() } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("unified-project-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)), 0.0, 90f32.to_radians()))
         .child(el().grow(1.0))
         .child(text(count.to_string()).font(theme::label()).color(t.muted))
 }

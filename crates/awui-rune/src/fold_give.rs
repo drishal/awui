@@ -180,6 +180,26 @@ pub(crate) fn start(s: &mut State, key: &str, opening: bool, tx: &mut Tx) {
     tx.wake_at(start);
 }
 
+/// [`start`] for a body no layout measures: a run of list rows, whose `height` the press works out itself.
+pub(crate) fn start_at(s: &mut State, key: &str, opening: bool, height: f32, tx: &mut Tx) {
+    s.gives.heights.insert(key.to_string(), height);
+    start(s, key, opening, tx);
+    // The rows change hands with the driven body in this commit. A growth stack would keep the space of the rows it loses
+    // for 0.15 s, under the body; a cut keeps none.
+    tx.instant();
+}
+
+/// Whether a driven fold's body still moves: past it, an open one stands at its own height and a shut one has gone
+/// (its chevron may still finish its turn).
+pub(crate) fn moving(s: &State, key: &str) -> bool {
+    s.gives.driving.get(key).is_some_and(|d| d.at < if d.opening { OPEN } else { MOUNTED })
+}
+
+/// The height a driven fold opens to, or shut from.
+pub(crate) fn full_height(s: &State, key: &str) -> f32 {
+    s.gives.heights.get(key).copied().unwrap_or(0.0)
+}
+
 /// The poll hook's step: each driven fold takes the frame's time, and one that has landed lets go.
 /// The change animates, since nothing in this window's input caused it.
 pub(crate) fn tick(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
