@@ -120,7 +120,7 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     result
 }
 
-fn create_private_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn create_private_dir(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     let created = !path.exists();
     std::fs::create_dir_all(path).map_err(|error| format!("cannot create {}: {error}", path.display()))?;
@@ -308,7 +308,7 @@ pub(crate) fn run(
     err: &mut dyn Write,
 ) -> u8 {
     let Some(action) = arguments.first().map(String::as_str) else {
-        return usage(err, "expected `service` or `tui` after `install`");
+        return usage(err, "expected `service`, `tui` or `desktop` after `install`");
     };
     if action == "install" && arguments.get(1).map(String::as_str) == Some("tui") {
         let mut at = 2;
@@ -332,8 +332,17 @@ pub(crate) fn run(
         }
         return finish(install_tui(env, current_exe, out), err);
     }
+    if matches!(action, "install" | "uninstall") && arguments.get(1).map(String::as_str) == Some("desktop") {
+        if let Some(other) = arguments.get(2) {
+            return usage(err, &format!("unknown {action} desktop option {other}"));
+        }
+        if let Some(code) = platform_refusal(err) {
+            return code;
+        }
+        return finish(if action == "install" { crate::desktop::install(env, out) } else { crate::desktop::uninstall(env, out) }, err);
+    }
     if !matches!(action, "install" | "uninstall") || arguments.get(1).map(String::as_str) != Some("service") {
-        return usage(err, "expected `install service [--print] [--force] [--link]`, `uninstall service [--print] [--force]`, or `install tui`");
+        return usage(err, "expected `install service [--print] [--force] [--link]`, `uninstall service [--print] [--force]`, `install tui`, or `install|uninstall desktop`");
     }
     let mut print = false;
     let mut force = false;
@@ -380,7 +389,7 @@ fn platform_refusal(err: &mut dyn Write) -> Option<u8> {
     if std::env::consts::OS == "linux" {
         return None;
     }
-    Some(usage(err, &format!("service and atui installation are supported on Linux only, not {}", std::env::consts::OS)))
+    Some(usage(err, &format!("the service, atui and desktop installations are supported on Linux only, not {}", std::env::consts::OS)))
 }
 
 /// A used result becomes an exit code, a failure is reported as 1.
@@ -395,7 +404,7 @@ fn finish(result: Result<(), String>, err: &mut dyn Write) -> u8 {
 }
 
 fn usage(err: &mut dyn Write, message: &str) -> u8 {
-    crate::write_error(err, format!("awui install: {message}\n\nUsage:\n  awui-serve install service [--print] [--force] [--link]\n  awui-serve uninstall service [--print] [--force]\n  awui-serve install tui"));
+    crate::write_error(err, format!("awui install: {message}\n\nUsage:\n  awui-serve install service [--print] [--force] [--link]\n  awui-serve uninstall service [--print] [--force]\n  awui-serve install tui\n  awui-serve install desktop\n  awui-serve uninstall desktop"));
     64
 }
 

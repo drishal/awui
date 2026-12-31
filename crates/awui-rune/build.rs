@@ -9,11 +9,15 @@
 //!
 //! The paths are the build environment's store paths, the same ones a Nix wrapper
 //! would export; they are only emitted on Linux and only when the variable is set.
+//!
+//! A released client (scripts/package-rune.mjs) runs on other computers, so it records none. It says so with
+//! `AWUI_RUNE_PORTABLE`: clearing LD_LIBRARY_PATH is not enough, because cargo sets it again for a build script.
 use std::path::Path;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=LD_LIBRARY_PATH");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+    println!("cargo:rerun-if-env-changed=AWUI_RUNE_PORTABLE");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") || std::env::var_os("AWUI_RUNE_PORTABLE").is_some() {
         return;
     }
     let Some(paths) = std::env::var_os("LD_LIBRARY_PATH") else { return };

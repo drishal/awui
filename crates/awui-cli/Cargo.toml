@@ -23,6 +23,9 @@ rand = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
+# `awui install desktop` unpacks and checks a downloaded client; both are already in the server.
+sha2.workspace = true
+zstd = "0.13"
 ureq = { version="3", default-features=false, features=["rustls"] }
 tokio = { workspace = true, features = ["io-std"] }
 

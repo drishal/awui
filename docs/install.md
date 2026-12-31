@@ -180,7 +180,7 @@ Differences from a POSIX host:
 - Settings default to `%APPDATA%\awui` and state to `%LOCALAPPDATA%\awui` (an explicit `XDG_CONFIG_HOME`/`XDG_STATE_HOME` still wins).
 - Windows has no SIGTERM, so a stopping harness is ended with its whole process tree at once.
 - The terminal opens the shell `%ComSpec%` names, which is `cmd.exe` unless you change it.
-- `awui-serve install service` and `install tui` are not available yet. Start `awui-serve` from a shell or a Scheduled Task, and run the terminal client as `awui-serve tui`.
+- `awui-serve install service`, `install tui` and `install desktop` are not available yet. Start `awui-serve` from a shell or a Scheduled Task, and run the terminal client as `awui-serve tui`.
 - herdr and Codex's shared socket are POSIX only, and the desktop client (`awui-rune`) has not been built on Windows yet.
 
 Open http://127.0.0.1:4783/ on this machine. No token and no sign-in: local use is open.
@@ -209,19 +209,25 @@ then restart. Other devices get a sign-in form; this machine still opens directl
 | `npm run build` / `npm start` | Build and run the reference Node web UI + API from source |
 | `npm run build:binary` | Build and package the native `awui-serve` and `awui-tui` under `dist/packages`, with the tools listed under [From source](#from-source) |
 | `npm run build:release` | The same for a release: a Linux package that runs on glibc 2.28 and later (needs cargo-zigbuild) |
+| `npm run build:release:desktop` | The desktop client as `awui install desktop` downloads it: `awui-rune-<version>-<triple>.zst` and its `.sha256`, for glibc 2.28 and later. Upload both to the release tagged `v<version>` |
 | `scripts/check-linux.sh` | Builds from source on plain Arch or Debian, or starts a package on six distributions, in containers |
 | `npm run tern` | The Tern client from a checkout, under Bun with `--conditions=browser` |
 
 ## Desktop client (optional)
 
-The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune` (its own cargo workspace). It is a client of the same server as the browser, drawn natively. The native `awui-serve`'s `awui desktop` launches it when `awui-rune` sits beside the server, is on `PATH`, or is named by `AWUI_RUNE_BIN`.
+The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune` (its own cargo workspace). It is a client of the same server as the browser, drawn natively. The native `awui-serve`'s `awui desktop` launches it when `awui-rune` sits beside the server, is on `PATH` or in `~/.local/bin`, or is named by `AWUI_RUNE_BIN`.
 
 ```bash
-awui desktop          # from the native package: launches awui-rune
-awui desktop --help   # what it will launch, without launching
+awui install desktop    # Linux x64: downloads awui-rune for this awui's version into ~/.local/bin
+awui desktop            # launches it
+awui uninstall desktop  # removes it again; its settings stay
 ```
 
-There is no Electron shell, no `apps/desktop`, and no `awui install desktop`; those retired with the native client. A running server writes its port into `$XDG_STATE_HOME/awui/server.json` (with its pid), so a client with the state folder but not the port can find it.
+It is a download of its own, about 50 MB, because a computer that only serves awui does not need it. Nothing fetches it unless you run that command. The installer takes the client from the GitHub release with awui's own version, checks it against the SHA-256 published beside it, starts it once with `--version`, and only then puts it in place, so a client that cannot run here (one without ALSA's `libasound.so.2`, say) never replaces one that can. After updating awui, run it again to get the matching client. It needs `curl`. `AWUI_RELEASES_URL` names a mirror laid out like GitHub's `releases/download`, or a local folder as `file:///path`. A client you set up yourself, a link into a checkout (`./setup.sh --rune`) or a launcher script, is left alone by both commands.
+
+The web UI needs no such step: it is inside `awui-serve`, and neither it nor the server uses Node.
+
+There is no Electron shell and no `apps/desktop`; those retired with the native client. A running server writes its port into `$XDG_STATE_HOME/awui/server.json` (with its pid), so a client with the state folder but not the port can find it.
 
 ## Developer environment
 

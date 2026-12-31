@@ -6576,6 +6576,11 @@ fn scene_tabs_drag(s: &mut State) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `awui install desktop` asks this of a fresh download: an answer means every library it links is here.
+    if args.first().is_some_and(|arg| arg == "--version") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let no_stream = args.iter().any(|a| a == "--no-stream");
     // `--live <url>` reads the sidebar from a running server instead of the invented inbox.
     let live_base = args

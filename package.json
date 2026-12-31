@@ -33,6 +33,7 @@
     "build": "vite build && node scripts/build-tern.mjs && tsc -p tsconfig.server.json",
     "build:binary": "vite build && node scripts/build-tern.mjs && node scripts/package-serve.mjs",
     "build:release": "npm run build:binary -- --portable",
+    "build:release:desktop": "node scripts/package-rune.mjs",
     "start": "node dist/server/server/index.js",
     "set-password": "node scripts/set-password.mjs",
     "service": "node scripts/service.mjs",

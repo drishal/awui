@@ -44,7 +44,7 @@ The agent CLIs you use are installed and logged in separately; a missing one sho
 
 ### Desktop client (optional)
 
-The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune`; it is a client of the same server. `./setup.sh --rune` builds and installs it. The packaged `awui-serve`'s `awui desktop` launches it when `awui-rune` is beside the server or on `PATH`. Electron and `apps/desktop` have retired.
+The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune`; it is a client of the same server. `awui install desktop` downloads it on Linux, and `./setup.sh --rune` builds it from a checkout. The packaged `awui-serve`'s `awui desktop` launches it. Electron and `apps/desktop` have retired.
 
 ## First chat
 

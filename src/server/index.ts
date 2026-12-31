@@ -721,7 +721,7 @@ Retired in this Node compatibility server (use the native package):
   awui tui, awui tern    native awui-tui, or \`npm run tern\` from a checkout
   awui desktop           the packaged native awui's \`awui desktop\` (Rune; no Electron)
   awui jobwatch          the packaged native awui's; this server shows the jobs it starts
-  awui install <what>    \`awui-serve install tui|service\`; the Rune client ships separately
+  awui install <what>    \`awui-serve install tui|service|desktop\`
 `;
 
 /** Parse the small flag set into env overrides; unknown flags fail loudly instead of silently serving. */
@@ -814,13 +814,10 @@ if (client) {
 } else if (args[0] === "install") {
   const what = args[1];
   if (what !== "tui" && what !== "service" && what !== "desktop") {
-    console.error(`awui install: expected \`tui\`, \`service\` or \`desktop\`${what ? `, not \`${what}\`` : ""}\n\nThis Node compatibility server installs nothing. Use the native \`awui-serve install tui|service\`; the Rune desktop client ships as its own package.`);
+    console.error(`awui install: expected \`tui\`, \`service\` or \`desktop\`${what ? `, not \`${what}\`` : ""}\n\nThis Node compatibility server installs nothing. Use the native \`awui-serve install tui|service|desktop\`.`);
     process.exit(64);
   }
-  const native = what === "desktop"
-    ? "the Rune client's own package installs the desktop app (there is no Electron installer)"
-    : `use the native \`awui-serve install ${what}\``;
-  console.error(`awui install ${what}: retired with the Node clients; ${native}.`);
+  console.error(`awui install ${what}: retired with the Node clients; use the native \`awui-serve install ${what}\`.`);
   process.exit(2);
 } else {
   const flags = parseFlags(args);
