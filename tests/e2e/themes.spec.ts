@@ -68,6 +68,15 @@ async function start(page: Page): Promise<void> {
   await showSidebar(page);
 }
 
+test("a theme's swatch in the palette sits beside its name, on the other rows' edge", async ({ page }) => {
+  await start(page);
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox").fill("gruvbox");
+  const row = page.getByRole("option", { name: /Gruvbox Dark/ });
+  const [swatch, name] = await Promise.all([row.locator(".theme-swatch").boundingBox(), row.getByText("Gruvbox Dark").boundingBox()]);
+  expect(swatch!.x + swatch!.width).toBeLessThanOrEqual(name!.x);
+});
+
 test("the theme menu previews a scheme while pointed at, and saves the one chosen to config.yml", async ({ page }) => {
   await start(page);
   const plain = await background(page);

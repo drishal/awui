@@ -650,6 +650,11 @@
   color: var(--muted-text);
 }
 
+/* A theme's 30px swatch drawn in the same slot, so its label keeps the other rows' edge instead of lying under it. */
+.palette-icon > .theme-swatch {
+  zoom: calc(16 / 30);
+}
+
 .palette-option.is-active .palette-icon {
   color: var(--text-2);
 }
