@@ -104,9 +104,11 @@
   background: var(--meniscus-color, currentColor);
   translate: -50% -50%;
   transform-origin: center;
-  animation: ring-swell 5.5s ease-in-out infinite alternate;
+  /* Paused at its fullest until the chat works: one breathing dot keeps a resting page drawing every frame. */
+  animation: ring-swell 5.5s ease-in-out -2.86s infinite alternate paused;
   pointer-events: none;
 }
+.context-ring.is-live .context-meniscus { animation-play-state: running; }
 @keyframes ring-swell {
   0% { transform: scale(0.7); opacity: 0.4; }
   52% { transform: scale(1.26); opacity: 0.95; }

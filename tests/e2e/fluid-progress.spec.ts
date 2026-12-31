@@ -107,6 +107,13 @@ test("the ring and the capacity bar read one palette, and the liquid edges obey 
   await expect(meniscus).toHaveCount(1);
   expect(await bar.evaluate(el => getComputedStyle(el, "::after").display)).not.toBe("none");
   expect(await meniscus.evaluate(el => getComputedStyle(el).display)).not.toBe("none");
+  // The bead breathes only while the chat works, so a resting page draws nothing.
+  const beadMoves = () => meniscus.evaluate(el => el.getAnimations().some(a => a.playState === "running"));
+  expect(await beadMoves()).toBe(false);
+  await page.keyboard.press("Escape");
+  await send(page, "slow");
+  await expect.poll(beadMoves).toBe(true);
+  await expect.poll(beadMoves, { timeout: 15_000 }).toBe(false);
   // Simple bars: the decoration is gone, while the slices, the arc, and the numbers stay.
   const motionRow = page.locator('[data-settings-row="motion"]');
   const pickMotion = async (name: string) => {

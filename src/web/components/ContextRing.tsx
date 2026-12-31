@@ -792,7 +792,7 @@ export function ContextRing({
       <button
         ref={ring}
         type="button"
-        className={`icon-btn context-ring tone-${tone}${compacting ? " is-compacting" : ""}${header ? " head-usage" : ""}`}
+        className={`icon-btn context-ring tone-${tone}${compacting ? " is-compacting" : ""}${timing?.status === "running" || compacting ? " is-live" : ""}${header ? " head-usage" : ""}`}
         aria-label={detail}
         aria-expanded={open}
         aria-haspopup="dialog"
