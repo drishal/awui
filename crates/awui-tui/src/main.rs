@@ -44,6 +44,7 @@ fn run() -> Result<(), String> {
     let mut app = found.ok_or_else(|| format!("no awui server answered:\n{}\nstart it first, or set AWUI_URL", errors.join("\n")))?;
     app.vim = vim::Vim::new(style.or_else(|| vim::saved(&|name| std::env::var(name).ok(), &home)).unwrap_or_else(|| vim::environment(std::env::var("ATUI_KEYBINDS").ok().as_deref(), std::env::var("ATUI_VIM").ok().as_deref())));
     app.reduced_motion |= vim::saved_motion(&|name| std::env::var(name).ok(), &home);
+    if let Some(view) = vim::saved_sidebar(&|name| std::env::var(name).ok(), &home) { app.show_sidebar(view); }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() { return Err("awui-tui needs an interactive terminal".into()); }
     terminal(&mut app, &home)
 }
@@ -124,7 +125,7 @@ fn loop_over(window: &RefCell<Window>, app: &mut App, home: &Path) -> Result<(),
             wait = Duration::ZERO;
             // Every input can change what is on screen; the next loop draws it.
             app.dirty = true;
-            let kept = (app.vim.style, app.reduced_motion);
+            let kept = (app.vim.style, app.reduced_motion, app.sidebar_view);
             let columns = window.borrow().terminal.size().map_err(|error| error.to_string())?.width;
             step(window, app, |app| match event {
                 Event::Key(event) => events::key(app, &event),
@@ -132,7 +133,7 @@ fn loop_over(window: &RefCell<Window>, app: &mut App, home: &Path) -> Result<(),
                 Event::Paste(text) => events::paste(app, &text),
                 _ => {}
             });
-            if (app.vim.style, app.reduced_motion) != kept { vim::save(app, &|name| std::env::var(name).ok(), home); }
+            if (app.vim.style, app.reduced_motion, app.sidebar_view) != kept { vim::save(app, &|name| std::env::var(name).ok(), home); }
             app.recompute(false);
             if app.quit { break; }
         }

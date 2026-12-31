@@ -42,6 +42,8 @@ pub enum Action {
     OpenSession(String),
     LeaderStart, Leader(char), OpenPalette, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
     SidebarOpenTab,
+    /// One of the sidebar's lists, or the next one round.
+    SidebarView(Option<crate::sidebar_nav::View>),
     ShowHistory, ShowFailedCall, ToggleThoughts, RenameDraft, ToggleIcons, CyclePermission,
     FindOpen, FindNext, FindPrevious, StepMatch(i32), FindChar(char), FindBackspace, FindPaste(String), FindLand,
     PaletteInsert(char), PaletteBackspace, PalettePaste(String), ToggleWork,
@@ -291,6 +293,7 @@ pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Stat
     if focus != Focus::Composer {
         return match ch {
             Some('t') if focus == Focus::Sessions => Action::SidebarOpenTab,
+            Some('v') if focus == Focus::Sessions => Action::SidebarView(None),
             Some('/') if focus == Focus::Sessions => Action::ShowHistory,
             Some('n') => Action::New,
             Some('k') => action_for("k").unwrap_or(Action::None),

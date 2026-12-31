@@ -1,6 +1,8 @@
-//! The session list beside the chat: what needs you, what works, then projects, one line per session.
+//! The session list beside the chat in its three views. A session is its title, its age and, where the list mixes
+//! projects and harnesses, a second line that says which.
 //! The shared `SidebarRow` identities own every action; `lines` is the one description of what is drawn.
 use crate::app::App;
+use crate::icons::{Mark, Set};
 use crate::input::Action;
 use crate::sheet::split;
 use crate::text::{Cell, bold, clip, span, style, width};
@@ -15,7 +17,7 @@ use ratatui::widgets::Paragraph;
 use std::collections::HashSet;
 use ratatui::layout::Rect;
 
-pub fn rows(app: &App) -> Vec<SidebarRow> { crate::sidebar_nav::rows(&app.overview, &crate::sidebar_nav::options(app), &app.sidebar_folds) }
+pub fn rows(app: &App) -> Vec<SidebarRow> { crate::sidebar_nav::view_rows(app.sidebar_view, &app.overview, &crate::sidebar_nav::options(app), &app.sidebar_folds, app.sidebar_limit) }
 
 pub fn rows_with(overview: &SessionsOverview, options: &awui_view::session_groups::GroupOptions, folded: &HashSet<String>) -> Vec<SidebarRow> { crate::sidebar_nav::rows(overview, options, folded) }
 
@@ -57,6 +59,7 @@ mod navigation_tests {
                 "sessions":[{"id":"a","harnessId":"fake","title":"A","workspaceId":"p","asking":true}]
             })).unwrap()
         }, crate::theme::Theme::default(), String::new());
+        app.show_sidebar(crate::sidebar_nav::View::Projects);
         app.focus = crate::input::Focus::Sessions;
         app.selected = 0;
         app.remember_selection();
@@ -73,16 +76,17 @@ mod navigation_tests {
     }
 }
 
-/// Title, search and the blank under them; the two lines at the bottom.
-const HEADER: u16 = 3;
+/// Title, search, the three views and the blank under them; the two lines at the bottom.
+const HEADER: u16 = 4;
 const FOOTER: u16 = 2;
 
 /// One screen line of the list. Only `Row` can be selected; the rest is chrome that scrolls with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Line { Blank, Row(usize), /** Sessions of this project the list leaves to the history. */ More(usize) }
+pub enum Line { Blank, Row(usize), /** Where that row's session runs. */ Under(usize), /** Sessions of this project the list leaves to the history. */ More(usize) }
 
 /// Builds the list exactly as drawn: a blank before each open group, and what a capped group leaves out.
-pub fn line_model(rows: &[SidebarRow]) -> Vec<Line> {
+/// `under` gives each session its second line.
+pub fn line_model(rows: &[SidebarRow], under: bool) -> Vec<Line> {
     let mut children = vec![0usize; rows.len()];
     let mut run = 0;
     for index in (0..rows.len()).rev() {
@@ -97,10 +101,12 @@ pub fn line_model(rows: &[SidebarRow]) -> Vec<Line> {
             if hidden > 0 { lines.push(Line::More(hidden)); }
             // Folded projects sit together; anything open around them gets air.
             let folded = children == 0 && index > 0 && rows[index - 1].session().is_none();
-            if index > 0 && !folded { lines.push(Line::Blank); }
+            // A page's end belongs to the rows it cuts short.
+            if index > 0 && !folded && !matches!(row, SidebarRow::More { .. }) { lines.push(Line::Blank); }
             hidden = match row { SidebarRow::Section { count, .. } | SidebarRow::Project { count, .. } => left(*count), _ => 0 };
         }
         lines.push(Line::Row(index));
+        if under && row.session().is_some() { lines.push(Line::Under(index)); }
     }
     if hidden > 0 { lines.push(Line::More(hidden)); }
     lines
@@ -122,8 +128,9 @@ pub fn scroll_for(app: &App, selected: usize, scroll: u16, height: u16) -> u16 {
     let room = height.saturating_sub(HEADER + FOOTER).max(1);
     let Some(at) = lines(app).iter().position(|line| *line == Line::Row(selected)).map(|at| at as u16) else { return 0 };
     // A window with no room for the rows beside it shows the selected one.
+    let tall = u16::from(lines(app).get(at as usize + 1) == Some(&Line::Under(selected)));
     let last = at.saturating_sub(1);
-    if selected == 0 { 0 } else { scroll.clamp((at + 2).saturating_sub(room).min(last), last) }
+    if selected == 0 { 0 } else { scroll.clamp((at + 2 + tall).saturating_sub(room).min(last), last) }
 }
 
 pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
@@ -143,36 +150,68 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
     click(Rect::new(inner.right().saturating_sub(8), area.y, 8, 1), Action::New);
     if area.height > 2 { put(frame, area.y + 1, &split(vec![span("Search sessions", Role::Muted)], "C-r", Role::Muted, total)); click(row(area.y + 1), Action::ShowHistory); }
 
+    if area.height > 3 {
+        let mut x = 0;
+        let mut cells = Vec::new();
+        for view in crate::sidebar_nav::View::ALL {
+            let (label, on) = (view.label(), view == app.sidebar_view);
+            cells.extend([if on { bold(label, Role::Accent) } else { span(label, Role::Muted) }, span("  ", Role::Muted)]);
+            click(Rect::new(inner.x + 1 + x, area.y + 2, label.len() as u16 + 1, 1).intersection(inner), Action::SidebarView(Some(view)));
+            x += label.len() as u16 + 2;
+        }
+        put(frame, area.y + 2, &cells);
+    }
+
     let list = Rect::new(inner.x, area.y + HEADER.min(area.height), inner.width, area.height.saturating_sub(HEADER + FOOTER));
     let all = lines(app);
     let scroll = (app.sidebar_scroll as usize).min(all.len().saturating_sub(list.height as usize));
     let focused = app.focus == crate::input::Focus::Sessions;
     let still = app.reduced_motion;
+    let closed_mark = format!("{} ", app.icons.mark(Mark::Closed));
     for (at, line) in all.iter().skip(scroll).take(list.height as usize).enumerate() {
         let y = list.y + at as u16;
         match *line {
             Line::Blank => {}
             Line::More(count) => { put(frame, y, &split(vec![span(&format!("  {count} more"), Role::Muted)], "C-r", Role::Muted, total)); click(row(y), Action::ShowHistory); }
+            Line::Under(index) => if let SidebarRow::Session { s, project, .. } = &app.rows[index] {
+                let project = project.clone().unwrap_or_else(|| crate::sidebar_nav::project_of(s, &app.overview));
+                let words = [project, app.harness_name(&s.harness_id)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+                put(frame, y, &[span(&format!("  {}", clip(&words, total.saturating_sub(2))), Role::Muted)]);
+                if focused && index == app.selected { crate::frame::focus(frame, theme, row(y), Rect::default()); }
+                click(row(y), Action::Open(index));
+            }
             Line::Row(index) => {
                 let selected = focused && index == app.selected;
                 let label = match &app.rows[index] {
                     SidebarRow::Section { id, label, count } => {
                         let closed = group_closed(app, &app.rows[index], index);
                         let role = if *id == SectionId::Needs { Role::Warn } else { Role::Muted };
-                        let words = format!("{}{label}", if closed { "› " } else { "" });
+                        let words = format!("{}{label}", if closed { closed_mark.as_str() } else { "" });
                         put(frame, y, &split(vec![span(&words, role)], &count.to_string(), Role::Muted, total));
                         Rect::new(inner.x + 1, y, width(&words) as u16, 1)
                     }
+                    SidebarRow::Group { id, label, count, closed } => {
+                        let open = awui_view::sidebar_nav::heading_open(&app.sidebar_folds, id, *closed);
+                        let role = if id == "inbox:needs" { Role::Warn } else { Role::Muted };
+                        let words = format!("{}{label}", if open { "" } else { closed_mark.as_str() });
+                        put(frame, y, &split(vec![span(&words, role)], &count.to_string(), Role::Muted, total));
+                        Rect::new(inner.x + 1, y, width(&words) as u16, 1)
+                    }
+                    SidebarRow::More { count } => {
+                        let words = format!("Show {} more", (*count).min(crate::sidebar_nav::PAGE));
+                        put(frame, y, &[span(&format!("  {words}"), Role::Accent)]);
+                        Rect::new(inner.x + 3, y, words.len() as u16, 1)
+                    }
                     SidebarRow::Project { workspace, count, current, .. } => {
                         let open = crate::sidebar_nav::project_open(&app.sidebar_folds, &workspace.id, *current);
-                        let words = format!("{}{}", if open { "" } else { "› " }, workspace.name);
+                        let words = format!("{}{}", if !open { closed_mark.clone() } else if app.icons == Set::Nerd { format!("{} ", app.icons.mark(Mark::Project)) } else { String::new() }, workspace.name);
                         put(frame, y, &split(vec![if *current { bold(&words, Role::Text) } else { span(&words, Role::Muted) }], &count.to_string(), Role::Muted, total));
                         Rect::new(inner.x + 1, y, (width(&words) as u16).min(total as u16), 1)
                     }
                     SidebarRow::Session { s, child, .. } => {
-                        let (mark, role) = status(s, is_open(app, s), now, still);
+                        let (mark, role) = status(s, is_open(app, s), now, still, app.icons);
                         let title = if *child == Some(true) { format!("+ {}", s.title) } else { s.title.clone() };
-                        let ink = if is_open(app, s) { bold(&title, Role::Text) } else { span(&title, Role::Text) };
+                        let ink = if is_open(app, s) || s.unread == Some(true) { bold(&title, Role::Text) } else { span(&title, Role::Text) };
                         let age = if s.updated_at.is_some() { app.sidebar_time(index).map_or_else(|| crate::sidebar_nav::age(s.updated_at.as_deref(), now), |at| crate::sidebar_nav::age_at(at, now)) } else { String::new() };
                         put(frame, y, &split(vec![span(&format!("{mark} "), role), ink], &age, Role::Muted, total));
                         Rect::new(inner.x + 3, y, (width(&title) as u16).min(total.saturating_sub(6) as u16), 1)
@@ -192,7 +231,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
             _ => String::new(),
         };
         put(frame, foot, &[span(&clip(&detail, total), Role::Muted)]);
-        put(frame, foot + 1, &crate::sheet::hints(match app.rows.get(app.selected) { Some(SidebarRow::Session { .. }) => "Enter open   t tab   Esc back", _ => "Enter new   Space fold   Esc back" }));
+        put(frame, foot + 1, &crate::sheet::hints(match app.rows.get(app.selected) { Some(SidebarRow::Session { .. }) => "Enter open  t tab  v list", Some(SidebarRow::Project { .. }) => "Enter new  Space fold  v list", Some(SidebarRow::More { .. }) => "Enter more  v list", _ => "Enter fold  v list" }));
     } else {
         put(frame, foot, &split(vec![span("Team", Role::Muted)], "C-x T", Role::Muted, total));
         put(frame, foot + 1, &split(vec![span("All sessions", Role::Muted)], &app.overview.sessions.len().to_string(), Role::Muted, total));
@@ -210,12 +249,13 @@ fn is_open(app: &App, session: &ProjectSession) -> bool {
     app.session.as_ref().and_then(|current| current.value.get("sessionId")).and_then(serde_json::Value::as_str) == Some(&session.id)
 }
 
-/// A session's one mark: it asks, it works, or it is the chat on screen. An idle one has none.
+/// A session's one mark: it asks, it works, it is the chat on screen, or it finished unseen. An idle one has none.
 /// Frame time is explicit so tests and snapshots never depend on the blink.
-pub fn status(session: &ProjectSession, open: bool, now: i64, reduced_motion: bool) -> (&'static str, Role) {
-    if session.asking == Some(true) { ("?", Role::Warn) }
+pub fn status(session: &ProjectSession, open: bool, now: i64, reduced_motion: bool, icons: Set) -> (&'static str, Role) {
+    if session.asking == Some(true) { (icons.mark(Mark::Waiting), Role::Warn) }
     else if awui_view::session_groups::is_busy(session.status.as_ref()) { (crate::app::activity(reduced_motion, now), Role::Accent) }
-    else if open { ("●", Role::Accent) } else { (" ", Role::Muted) }
+    else if open { (icons.mark(Mark::OpenChat), Role::Accent) }
+    else if session.unread == Some(true) { (icons.mark(Mark::Unread), Role::Accent) } else { (" ", Role::Muted) }
 }
 
 /// Where the selected session runs, for the line under the list.
@@ -252,8 +292,8 @@ mod tests {
         open.value["workspace"] = serde_json::json!({"id":"p","path":"/p","name":"Project"});
         app.set_session_in_tab(open, false);
         app.reduced_motion = true;
-        let rows = rows(&app);
-        app.set_rows(rows);
+        app.icons = crate::icons::Set::Unicode;
+        app.show_sidebar(crate::sidebar_nav::View::Projects);
         let mut terminal = Terminal::new(TestBackend::new(32, 30)).expect("terminal");
         terminal.draw(|frame| draw(frame, &app, frame.area(), 1_784_918_400_000)).expect("sidebar");
         let screen = text(&terminal);
@@ -287,9 +327,10 @@ mod tests {
                 .chain([serde_json::json!({"id":"q0","harnessId":"fake","title":"Q0","workspaceId":"q"})]).collect::<Vec<_>>()
         })).unwrap();
         let mut app = App::new("http://127.0.0.1:9".into(), awui_client::Client::new("http://127.0.0.1:9").unwrap(), overview, crate::shot::theme(false), String::new());
+        app.show_sidebar(crate::sidebar_nav::View::Projects);
         app.focus = crate::input::Focus::Sessions;
         app.viewport = (60, 20, 12);
-        assert_eq!(lines(&app), line_model(&app.rows).as_slice());
+        assert_eq!(lines(&app), line_model(&app.rows, false).as_slice());
         assert!(lines(&app).iter().any(|line| matches!(line, Line::More(2))), "{:?}", lines(&app));
         let before = lines(&app).len();
         while !matches!(app.rows.get(app.selected), Some(SidebarRow::Project { current: true, .. })) {
@@ -297,7 +338,7 @@ mod tests {
         }
         app.action(Action::Space, 20);
         assert!(lines(&app).len() < before);
-        assert_eq!(lines(&app), line_model(&app.rows).as_slice());
+        assert_eq!(lines(&app), line_model(&app.rows, false).as_slice());
         app.action(Action::Bottom, 20);
         assert_eq!(app.selected, app.rows.len() - 1);
         let scroll = scroll_for(&app, app.selected, 0, 8);

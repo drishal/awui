@@ -2,25 +2,106 @@
 //! The selected key is an occurrence, not a session id: repeated pinned/running rows stay distinct.
 use awui_client::{ChatStatus, ComputerInfo, SessionSummary, SessionUsage, SessionsOverview};
 use awui_view::session_groups::{AgentStatusLine, ChatLineage, GroupOptions, HerdrStatus, ProjectSession, SessionsOverview as ViewOverview};
-use awui_view::sidebar_nav::SidebarRow;
+use awui_view::sidebar_nav::{SidebarRow, heading_open};
 use std::collections::HashSet;
 
+/// Which list the sidebar draws, kept per person in `atui.json`: the inbox of chats worked in here, every session by
+/// day, or every session by project. Recent is the web's own default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View { Sessions, #[default] Recent, Projects }
+impl View {
+    pub const ALL: [Self; 3] = [Self::Sessions, Self::Recent, Self::Projects];
+    pub fn label(self) -> &'static str { match self { Self::Sessions => "Sessions", Self::Recent => "Recent", Self::Projects => "Projects" } }
+    pub fn next(self) -> Self { match self { Self::Sessions => Self::Recent, Self::Recent => Self::Projects, Self::Projects => Self::Sessions } }
+    /// The name it is saved under.
+    pub fn id(self) -> &'static str { match self { Self::Sessions => "sessions", Self::Recent => "recent", Self::Projects => "projects" } }
+    pub fn parse(id: &str) -> Option<Self> { Self::ALL.into_iter().find(|view| view.id() == id) }
+}
 
+/// The first page of a long list, and what each "more" adds: a terminal shows about this many rows at once.
+pub const PAGE: usize = awui_view::recent_view::SHOW_MORE;
+
+/// Every harness's sessions: this client has no harness scope to pick, so a list of one would hide the others.
 pub fn options(app: &crate::app::App) -> GroupOptions {
     let active = app.session.as_ref().and_then(|session| session.value.get("sessionId").and_then(serde_json::Value::as_str)).map(str::to_string);
-    let harness = app.boot.as_ref().and_then(|boot| boot.start_harness.clone()).or_else(|| app.overview.sessions.first().map(|session| session.harness_id.clone()));
-    GroupOptions { current_id: app.workspace_id.clone(), query: String::new(), harness_id: harness, now: Some(crate::app::now_ms() as f64), active_ids: active.map(|id| vec![id]), ..Default::default() }
+    GroupOptions { current_id: app.workspace_id.clone(), query: String::new(), harness_id: Some("all".into()), now: Some(crate::app::now_ms() as f64), utc_offset_ms: Some(utc_offset_ms()), active_ids: active.map(|id| vec![id]), ..Default::default() }
+}
+
+/// This computer's offset from UTC, for the days Recent is headed by: `date +%z` once (`+0530`), since std has no time
+/// zone. Zero where there is no `date`.
+fn utc_offset_ms() -> f64 {
+    static OFFSET: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+        let text = std::process::Command::new("date").arg("+%z").output().map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned()).unwrap_or_default();
+        parse_offset(&text).unwrap_or(0) as f64 * 60_000.0
+    });
+    *OFFSET
+}
+/// `+0530` in minutes.
+fn parse_offset(text: &str) -> Option<i64> {
+    let sign = match text.get(..1)? { "+" => 1, "-" => -1, _ => return None };
+    Some(sign * (text.get(1..3)?.parse::<i64>().ok()? * 60 + text.get(3..5)?.parse::<i64>().ok()?))
 }
 pub fn project_open(folded: &HashSet<String>, workspace_id: &str, current: bool) -> bool { awui_view::sidebar_nav::project_open(folded, workspace_id, current) }
 
-pub fn rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<String>) -> Vec<SidebarRow> {
+fn view_overview(overview: &SessionsOverview) -> ViewOverview {
     let sessions = overview.sessions.iter().map(project_session).collect::<Vec<_>>();
     let checkouts = overview.checkouts.iter().filter_map(|(id, value)| serde_json::from_value(value.clone()).ok().map(|checkout| (id.clone(), checkout))).collect();
-    let view = ViewOverview { workspaces: overview.workspaces.clone(), sessions, errors: overview.errors.clone(), checkouts, ..Default::default() };
-    capped(awui_view::sidebar_nav::sidebar_rows(&view, opts, folded), opts.active_ids.as_deref().unwrap_or(&[]))
+    ViewOverview { workspaces: overview.workspaces.clone(), sessions, errors: overview.errors.clone(), checkouts, ..Default::default() }
 }
 
-/// Projects by their newest session, each group cut to what a glance reads; the history has every one.
+/// One view's rows; `limit` is how far its long list is paged out.
+pub fn view_rows(view: View, overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<String>, limit: usize) -> Vec<SidebarRow> {
+    match view {
+        View::Projects => rows(overview, opts, folded),
+        View::Recent => recent(&view_overview(overview), opts, folded, limit),
+        View::Sessions => inbox(&view_overview(overview), opts, folded, limit),
+    }
+}
+
+/// Projects by their newest session, under what needs a person and what runs.
+pub fn rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<String>) -> Vec<SidebarRow> {
+    capped(awui_view::sidebar_nav::sidebar_rows(&view_overview(overview), opts, folded), opts.active_ids.as_deref().unwrap_or(&[]))
+}
+
+/// Every project's sessions, newest first, under their days.
+fn recent(overview: &ViewOverview, opts: &GroupOptions, folded: &HashSet<String>, limit: usize) -> Vec<SidebarRow> {
+    use awui_view::recent_view::{RecentRow, recent_rows};
+    let mut out = capped(awui_view::sidebar_nav::section_rows(overview, opts, folded), opts.active_ids.as_deref().unwrap_or(&[]));
+    let shut = folded.iter().filter_map(|key| key.strip_prefix("shut:day:")).map(str::to_owned).collect::<Vec<_>>();
+    let page = recent_rows(overview, opts, limit, &shut);
+    out.extend(page.rows.into_iter().map(|row| match row {
+        RecentRow::Divider { key, label, count, .. } => SidebarRow::Group { id: format!("day:{key}"), label, count, closed: false },
+        RecentRow::Session { s, tag } => SidebarRow::Session { s, project: tag.map(|tag| tag.name), child: None },
+    }));
+    if page.hidden > 0 { out.push(SidebarRow::More { count: page.hidden }); }
+    out
+}
+
+/// The unified inbox: the chats worked in here, whichever harness runs them. Done and Snoozed start folded.
+fn inbox(overview: &ViewOverview, opts: &GroupOptions, folded: &HashSet<String>, limit: usize) -> Vec<SidebarRow> {
+    let sections = awui_view::unified_navigation::inbox_sections(&overview.sessions, opts.now.unwrap_or(0.0));
+    // Alone in the list, what is idle needs no heading to tell it from anything.
+    let alone = [&sections.pinned, &sections.needs, &sections.working, &sections.done].iter().all(|rows| rows.is_empty());
+    let mut out = Vec::new();
+    for (id, label, sessions, closed) in [("pinned", "Pinned", sections.pinned, false), ("needs", "Needs you", sections.needs, false), ("working", "Working", sections.working, false), ("done", "Done", sections.done, true), ("idle", "Idle", sections.idle, false), ("snoozed", "Snoozed", sections.snoozed, true)] {
+        if sessions.is_empty() { continue; }
+        let count = sessions.len();
+        if id != "idle" || !alone {
+            let key = format!("inbox:{id}");
+            let open = heading_open(folded, &key, closed);
+            out.push(SidebarRow::Group { id: key, label: label.into(), count, closed });
+            if !open { continue; }
+        }
+        let shown = if matches!(id, "done" | "idle") { limit } else { count };
+        out.extend(awui_view::sidebar_nav::nest_delegated(&sessions).into_iter().take(shown).map(|nested| SidebarRow::Session {
+            project: overview.workspaces.iter().find(|workspace| workspace.id == nested.s.workspace_id).map(|workspace| workspace.name.clone()), s: nested.s, child: nested.child.then_some(true),
+        }));
+        if count > shown { out.push(SidebarRow::More { count: count - shown }); }
+    }
+    out
+}
+
+/// Projects by their newest session, each cut to what a glance reads; the history has every one, and what needs a person or runs is never cut.
 /// The chat on screen is never the row that is cut.
 fn capped(rows: Vec<SidebarRow>, open: &[String]) -> Vec<SidebarRow> {
     let mut groups: Vec<Vec<SidebarRow>> = Vec::new();
@@ -34,7 +115,7 @@ fn capped(rows: Vec<SidebarRow>, open: &[String]) -> Vec<SidebarRow> {
         _ => (0, std::cmp::Reverse(0)),
     });
     groups.into_iter().flat_map(|group| {
-        let most = if matches!(group[0], SidebarRow::Project { .. }) { 5 } else { 3 };
+        let most = if matches!(group[0], SidebarRow::Project { .. }) { 5 } else { usize::MAX };
         let mut shown = 0;
         group.into_iter().filter(move |row| match row.session() {
             Some(session) => { shown += 1; shown <= most || open.contains(&session.id) }
@@ -176,6 +257,47 @@ pub fn parse_iso(date: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listed(rows: &[SidebarRow]) -> Vec<String> {
+        rows.iter().map(|row| match row {
+            SidebarRow::Section { label, count, .. } | SidebarRow::Group { label, count, .. } => format!("[{label} {count}]"),
+            SidebarRow::Project { workspace, count, .. } => format!("[{} {count}]", workspace.name),
+            SidebarRow::More { count } => format!("+{count}"),
+            SidebarRow::Session { s, project, .. } => format!("{}@{}", s.id, project.as_deref().unwrap_or("-")),
+        }).collect()
+    }
+
+    #[test]
+    fn the_views_list_the_same_sessions_their_own_way() {
+        let overview: SessionsOverview = serde_json::from_value(serde_json::json!({
+            "workspaces":[{"id":"a","path":"/a","name":"A"},{"id":"b","path":"/b","name":"B"}],
+            "sessions":[
+                {"id":"ask","harnessId":"pi","title":"Asks","workspaceId":"a","asking":true,"updatedAt":"2026-12-05T10:00:00Z"},
+                {"id":"new","harnessId":"pi","title":"New","workspaceId":"a","inbox":true,"updatedAt":"2026-12-05T09:00:00Z"},
+                {"id":"other","harnessId":"claude","title":"Other","workspaceId":"b","updatedAt":"2026-12-05T08:00:00Z"},
+                {"id":"old","harnessId":"claude","title":"Old","workspaceId":"b","inbox":true,"updatedAt":"2026-12-04T08:00:00Z"},
+                {"id":"done","harnessId":"omp","title":"Done","workspaceId":"b","inbox":true,"settled":true,"updatedAt":"2026-12-04T07:00:00Z"}
+            ]
+        })).unwrap();
+        let options = GroupOptions { current_id: Some("a".into()), harness_id: Some("all".into()), now: Some(parse_iso("2026-12-05T12:00:00Z") as f64), ..Default::default() };
+        let rows = |view, folded: &HashSet<String>, limit| view_rows(view, &overview, &options, folded, limit);
+        let open = HashSet::new();
+        assert_eq!(listed(&rows(View::Recent, &open, PAGE)), ["[Needs you 1]", "ask@-", "[Today 2]", "new@A", "other@B", "[Yesterday 1]", "old@B"]);
+        assert_eq!(listed(&rows(View::Recent, &open, 2)).last().unwrap(), "+1", "a page says what it leaves out");
+        assert_eq!(listed(&rows(View::Sessions, &open, PAGE)), ["[Needs you 1]", "ask@A", "[Done 1]", "[Idle 2]", "new@A", "old@B"], "only what was worked in here, Done folded");
+        // Both kinds of heading fold and open again, and a row's way up is the heading over it.
+        for (view, heading, key) in [(View::Recent, 2, "day:today"), (View::Sessions, 2, "inbox:done")] {
+            let before = rows(view, &open, PAGE);
+            assert_eq!(awui_view::sidebar_nav::sidebar_key(before.get(heading), heading, &before).as_deref(), Some(key));
+            let turned = fold(&before, heading, &open, Some("a"));
+            let after = rows(view, &turned, PAGE);
+            assert_ne!(after.len(), before.len());
+            assert_eq!(rows(view, &fold(&after, heading, &turned, Some("a")), PAGE).len(), before.len());
+        }
+        let list = rows(View::Recent, &open, PAGE);
+        assert_eq!(awui_view::sidebar_nav::sidebar_parent_key(&list, list.get(3)).as_deref(), Some("day:today"));
+        assert_eq!((parse_offset("+0530"), parse_offset("-0800"), parse_offset("")), (Some(330), Some(-480), None));
+    }
 
     #[test]
     fn an_empty_project_is_a_new_chat_target_and_a_child_does_not_leak_into_the_next_section() {

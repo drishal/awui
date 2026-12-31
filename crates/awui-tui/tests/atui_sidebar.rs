@@ -32,6 +32,7 @@ fn a_live_list_remembers_identity_after_folds_and_a_header_tab_opens() {
         "sessions":[{"id":"a","harnessId":"fake","title":"A","workspaceId":"p","asking":true},{"id":"b","harnessId":"fake","title":"B","workspaceId":"p","status":"running"}]
     })).unwrap();
     let mut app = App::new("http://127.0.0.1:9".into(), awui_client::Client::new("http://127.0.0.1:9").unwrap(), overview, awui_tui::shot::theme(false), String::new());
+    app.show_sidebar(sidebar_nav::View::Projects);
     app.focus = Focus::Sessions;
     app.action(Action::Space, 30);
     assert!(app.sidebar_folds.contains("shut:needs"));
@@ -53,6 +54,7 @@ fn long_navigation_has_no_second_toolbar_and_keeps_rows_visible() {
         "workspaces":[{"id":"p","name":"alpha","path":"/tmp/alpha"}],
         "sessions": (0..65).map(|index|json!({"id":format!("s{index}"),"harnessId":"fake","title":format!("chat {index}"),"workspaceId":"p"})).collect::<Vec<_>>()
     })).unwrap(), awui_tui::shot::theme(false), String::new());
+    app.show_sidebar(sidebar_nav::View::Projects);
     app.viewport=(60,30,5);
     app.action(Action::Bottom,30);
     assert!(lines(&app).iter().any(|line| matches!(line, Line::More(count) if *count > 50)), "the rest is one row away");
@@ -95,6 +97,7 @@ fn another_projects_row_opens_its_newest_session() {
         "sessions":[{"id":"a","harnessId":"fake","title":"A","workspaceId":"alpha"},{"id":"b","harnessId":"fake","title":"B","workspaceId":"beta"}]
     })).unwrap();
     let mut app = App::new("http://127.0.0.1:9".into(),awui_client::Client::new("http://127.0.0.1:9").unwrap(),overview,awui_tui::shot::theme(false),String::new());
+    app.show_sidebar(sidebar_nav::View::Projects);
     app.focus = Focus::Sessions;
     app.selected = app.rows.iter().position(|row| matches!(row, SidebarRow::Project { workspace, .. } if workspace.id == "beta")).expect("beta's row");
     // Nothing answers here, so the open is refused; it once called itself until the stack ran out.

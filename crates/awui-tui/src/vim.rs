@@ -123,12 +123,19 @@ pub fn saved_motion(get: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
     std::fs::read_to_string(prefs_file(get, home)).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).and_then(|value| value.get("reducedMotion").and_then(serde_json::Value::as_bool)).unwrap_or(false)
 }
 
+/// The sidebar's last chosen list.
+pub fn saved_sidebar(get: &dyn Fn(&str) -> Option<String>, home: &Path) -> Option<crate::sidebar_nav::View> {
+    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(prefs_file(get, home)).ok()?).ok()?;
+    crate::sidebar_nav::View::parse(value.get("sidebarView")?.as_str()?)
+}
+
 /// Remember a style switch without replacing the rest of atui's preference document.
 pub fn save(app: &App, get: &dyn Fn(&str) -> Option<String>, home: &Path) {
     let file = prefs_file(get, home);
     let mut value = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).unwrap_or_else(|| serde_json::json!({}));
     if !value.is_object() { value = serde_json::json!({}); }
     value["keybinds"] = serde_json::Value::String(if app.vim.style == KeybindStyle::Vim { "vim" } else { "emacs" }.into());
+    value["sidebarView"] = serde_json::Value::String(app.sidebar_view.id().into());
     // NO_MOTION is this shell's wish, not a preference to write down.
     if get("NO_MOTION").is_none() { value["reducedMotion"] = serde_json::Value::Bool(app.reduced_motion); }
     let Some(parent) = file.parent() else { return };

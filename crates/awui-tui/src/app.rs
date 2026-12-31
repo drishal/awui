@@ -116,6 +116,9 @@ pub struct App {
     /// The active leader surface. Vim's `C-x v` / `SPC v` and the shared C-x table share this flag.
     pub leader: bool,
     pub sidebar_folds: HashSet<String>,
+    pub sidebar_view: crate::sidebar_nav::View,
+    /// How many rows of a long list are paged out.
+    pub(crate) sidebar_limit: usize,
     pub base: String,
     pub client: Client,
     pub theme: Theme,
@@ -247,12 +250,10 @@ impl App {
     }
 
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
-        let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
-        let sidebar_lines = crate::sidebar::line_model(&rows);
-        let sidebar_times = crate::sidebar::parsed_times(&rows);
-        let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, background: false, later: Vec::new(), outage: String::new(), declined: Default::default() }
+        let mut app = App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), sidebar_view: Default::default(), sidebar_limit: crate::sidebar_nav::PAGE, base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows: Vec::new(), sidebar_lines: Vec::new(), sidebar_times: Vec::new(), sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session: None, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, background: false, later: Vec::new(), outage: String::new(), declined: Default::default() };
+        app.rebuild_rows();
+        app
     }
 
     /// The project new chats start in and the sidebar opens, listed even while it has no sessions.
@@ -275,7 +276,7 @@ impl App {
 
     /// Replace the sidebar rows and keep the line model, parsed age times and deadline in step.
     pub fn set_rows(&mut self, rows: Vec<SidebarRow>) {
-        self.sidebar_lines = crate::sidebar::line_model(&rows);
+        self.sidebar_lines = crate::sidebar::line_model(&rows, self.sidebar_view != crate::sidebar_nav::View::Projects);
         self.sidebar_times = crate::sidebar::parsed_times(&rows);
         self.sidebar_age_refresh = RefCell::new(SidebarAgeDeadline::default());
         self.rows = rows;
@@ -817,6 +818,7 @@ impl App {
             Action::Enter => self.enter(_viewport_height),
             Action::Space => { if self.focus == Focus::Sessions { self.sidebar_fold_selection(); } else { self.toggle_process(); } },
             Action::SidebarOpenTab => self.open_sidebar_tab(),
+            Action::SidebarView(view) => { self.palette = None; self.show_sidebar(view.unwrap_or(self.sidebar_view.next())); }
             Action::Character(character) => self.composer.insert(character),
             Action::Backspace => self.composer.backspace(),
             Action::Delete => self.composer.delete(),
@@ -1096,9 +1098,26 @@ impl App {
     pub(crate) fn remember_selection(&mut self) { self.selected_session = awui_view::sidebar_nav::sidebar_key(self.rows.get(self.selected), self.selected, &self.rows); }
 
     pub fn open_selected(&mut self) {
-        if matches!(self.rows.get(self.selected), Some(SidebarRow::Section { .. })) { self.toggle_sidebar_fold(); return; }
+        if matches!(self.rows.get(self.selected), Some(SidebarRow::More { .. })) { self.sidebar_limit += crate::sidebar_nav::PAGE; self.page_out(); return; }
+        if matches!(self.rows.get(self.selected), Some(SidebarRow::Section { .. } | SidebarRow::Group { .. })) { self.toggle_sidebar_fold(); return; }
         if matches!(self.rows.get(self.selected), Some(SidebarRow::Project { .. })) { self.sidebar_project(); return; }
         if let Some(row) = self.rows.get(self.selected).and_then(|row| row.session().cloned()) { self.open_row(row, false); }
+    }
+    /// The next page takes the "more" row's place, so the selection stays where it was pressed.
+    fn page_out(&mut self) {
+        let at = self.selected;
+        self.rebuild_rows();
+        self.selected = at.min(self.rows.len().saturating_sub(1));
+        self.remember_selection();
+        self.process_scroll();
+    }
+    /// Draw another of the sidebar's lists, from its top.
+    pub fn show_sidebar(&mut self, view: crate::sidebar_nav::View) {
+        self.sidebar_view = view;
+        self.sidebar_limit = crate::sidebar_nav::PAGE;
+        self.selected_session = None;
+        self.sidebar_scroll = 0;
+        self.rebuild_rows();
     }
     pub fn toggle_sidebar_fold(&mut self) {
         let Some(row) = self.rows.get(self.selected).cloned() else { return };
@@ -1143,7 +1162,7 @@ impl App {
 
 
     fn new_chat(&mut self) {
-        let workspace = self.rows.get(self.selected).and_then(|row| match row { SidebarRow::Session { s, .. } => Some(s.workspace_id.clone()), SidebarRow::Project { workspace, .. } => Some(workspace.id.clone()), SidebarRow::Section { .. } => None }).or_else(|| self.workspace_id.clone());
+        let workspace = self.rows.get(self.selected).and_then(|row| match row { SidebarRow::Session { s, .. } => Some(s.workspace_id.clone()), SidebarRow::Project { workspace, .. } => Some(workspace.id.clone()), _ => None }).or_else(|| self.workspace_id.clone());
         let Some(workspace) = workspace else { self.notice = "The server lists no project for a new chat.".into(); return };
         match Session::create(&self.base, &workspace) {
             Ok(session) => { self.selected_session = None; self.set_session_in_tab(session, false); },
@@ -1619,6 +1638,7 @@ mod tests {
     #[test]
     fn a_reread_list_keeps_this_windows_project_and_takes_back_an_outage() {
         let mut app = idle_app();
+        app.show_sidebar(crate::sidebar_nav::View::Projects);
         app.out_of_reach("cannot reach the awui server".into());
         app.enter_workspace(serde_json::from_value(serde_json::json!({"id":"empty","name":"empty","path":"/tmp/empty"})).unwrap());
         let (sender, receiver) = std::sync::mpsc::channel();

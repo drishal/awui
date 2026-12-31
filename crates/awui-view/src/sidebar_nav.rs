@@ -10,22 +10,39 @@ use std::collections::HashSet;
 #[serde(rename_all = "lowercase")]
 pub enum SectionId { Needs, Working, Pinned }
 
+impl SectionId {
+    fn key(self) -> &'static str { match self { Self::Needs => "needs", Self::Working => "working", Self::Pinned => "pinned" } }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase")]
 pub enum SidebarRow {
     Section { id: SectionId, label: String, count: usize },
     Project { workspace: Workspace, count: usize, current: bool, #[serde(skip_serializing_if = "Option::is_none")] newest: Option<ProjectSession> },
+    /// A heading of a list that is not made of projects: a calendar day, or one of the inbox's places. `id` is its fold
+    /// key; `closed` says it starts folded.
+    Group { id: String, label: String, count: usize, closed: bool },
+    /// What a paged list leaves out; choosing it draws the next page.
+    More { count: usize },
     Session { s: ProjectSession, #[serde(skip_serializing_if = "Option::is_none")] project: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] child: Option<bool> },
 }
 
 impl SidebarRow {
     pub fn session(&self) -> Option<&ProjectSession> { match self { Self::Session { s, .. } => Some(s), _ => None } }
+    /// A heading's fold key, and whether it is folded until somebody opens it. A session or a page has none.
+    fn heading(&self, current_id: Option<&str>) -> Option<(String, bool)> {
+        match self {
+            Self::Section { id, .. } => Some((id.key().into(), false)),
+            Self::Project { workspace, .. } => Some((format!("project:{}", workspace.id), current_id != Some(workspace.id.as_str()))),
+            Self::Group { id, closed, .. } => Some((id.clone(), *closed)),
+            Self::Session { .. } | Self::More { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NestedSession { pub s: ProjectSession, pub child: bool }
 
-/// A running delegated child follows its parent when both are in the same list.
 /// A running delegated child follows its parent when both are in the same list.
 pub fn nest_delegated(sessions: &[ProjectSession]) -> Vec<NestedSession> {
     let parents = sessions.iter().filter_map(|session| session.live_chat_id.as_ref().map(|chat| (chat, session))).collect::<std::collections::HashMap<_, _>>();
@@ -51,23 +68,31 @@ pub fn sidebar_projects(overview: &SessionsOverview, opts: &GroupOptions) -> Vec
     groups
 }
 
-pub fn project_open(folded: &HashSet<String>, workspace_id: &str, current: bool) -> bool {
-    if folded.contains(&format!("open:project:{workspace_id}")) { true } else if folded.contains(&format!("shut:project:{workspace_id}")) { false } else { current }
+pub fn project_open(folded: &HashSet<String>, workspace_id: &str, current: bool) -> bool { heading_open(folded, &format!("project:{workspace_id}"), !current) }
+
+/// Whether a heading's rows are listed, by its fold key.
+pub fn heading_open(folded: &HashSet<String>, key: &str, closed: bool) -> bool {
+    if folded.contains(&format!("open:{key}")) { true } else if folded.contains(&format!("shut:{key}")) { false } else { !closed }
 }
 
-pub fn sidebar_rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<String>) -> Vec<SidebarRow> {
+/// What needs a person, what runs, and what is pinned: the rows above every classic list.
+pub fn section_rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<String>) -> Vec<SidebarRow> {
     let sections = sidebar_sections(overview, opts);
     let mut rows = Vec::new();
     for (id, label, sessions) in [(SectionId::Needs, "Needs you", sections.needs), (SectionId::Working, "Working", sections.working), (SectionId::Pinned, "Pinned", sections.pinned)] {
         if sessions.is_empty() { continue; }
-        let name = match id { SectionId::Needs => "needs", SectionId::Working => "working", SectionId::Pinned => "pinned" };
         rows.push(SidebarRow::Section { id, label: label.into(), count: sessions.len() });
-        if folded.contains(&format!("shut:{name}")) && !folded.contains(&format!("open:{name}")) { continue; }
+        if !heading_open(folded, id.key(), false) { continue; }
         for NestedSession { s, child } in nest_delegated(&sessions) {
             let project = overview.workspaces.iter().find(|workspace| workspace.id == s.workspace_id && opts.current_id.as_deref() != Some(workspace.id.as_str())).map(|workspace| workspace.name.clone());
             rows.push(SidebarRow::Session { s, project, child: child.then_some(true) });
         }
     }
+    rows
+}
+
+pub fn sidebar_rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<String>) -> Vec<SidebarRow> {
+    let mut rows = section_rows(overview, opts, folded);
     for option in sidebar_projects(overview, opts) {
         let (workspace, sessions) = (option.workspace, option.sessions);
         let current = opts.current_id.as_deref() == Some(workspace.id.as_str());
@@ -81,12 +106,12 @@ pub fn sidebar_rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &H
 /// Duplicate session occurrences are identified by their ordinal, not an unstable row index.
 pub fn sidebar_key(row: Option<&SidebarRow>, index: usize, rows: &[SidebarRow]) -> Option<String> {
     match row? {
-        SidebarRow::Section { id, .. } => Some(match id { SectionId::Needs => "needs", SectionId::Working => "working", SectionId::Pinned => "pinned" }.into()),
-        SidebarRow::Project { workspace, .. } => Some(format!("project:{}", workspace.id)),
+        SidebarRow::More { .. } => Some("more".into()),
         SidebarRow::Session { s, .. } => {
             let ordinal = rows.iter().take(index).filter(|row| row.session().is_some_and(|other| other.id == s.id)).count();
             Some(format!("s:{}:{ordinal}", s.id))
         }
+        heading => heading.heading(None).map(|(key, _)| key),
     }
 }
 
@@ -96,22 +121,21 @@ pub fn sidebar_selected_index(rows: &[SidebarRow], selected: Option<&str>) -> us
 }
 
 pub fn sidebar_folded(folded: &HashSet<String>, row: &SidebarRow, current_id: Option<&str>) -> HashSet<String> {
-    if matches!(row, SidebarRow::Session { .. }) { return folded.clone(); }
-    let (key, fallback) = match row {
-        SidebarRow::Section { id, .. } => (match id { SectionId::Needs => "needs", SectionId::Working => "working", SectionId::Pinned => "pinned" }.to_string(), false),
-        SidebarRow::Project { workspace, .. } => (format!("project:{}", workspace.id), current_id != Some(workspace.id.as_str())),
-        SidebarRow::Session { .. } => unreachable!(),
-    };
-    let closed = if folded.contains(&format!("open:{key}")) { false } else if folded.contains(&format!("shut:{key}")) { true } else { fallback };
+    let Some((key, closed)) = row.heading(current_id) else { return folded.clone() };
     let mut next = folded.clone();
-    if closed { next.remove(&format!("shut:{key}")); next.insert(format!("open:{key}")); }
-    else { next.insert(format!("shut:{key}")); next.remove(&format!("open:{key}")); }
+    let (from, to) = if heading_open(folded, &key, closed) { ("open", "shut") } else { ("shut", "open") };
+    next.remove(&format!("{from}:{key}"));
+    next.insert(format!("{to}:{key}"));
     next
 }
 
+/// A session's own project when the list has it, else the heading it stands under.
 pub fn sidebar_parent_key(rows: &[SidebarRow], row: Option<&SidebarRow>) -> Option<String> {
-    let workspace_id = match row? { SidebarRow::Section { id, .. } => return Some(match id { SectionId::Needs => "needs", SectionId::Working => "working", SectionId::Pinned => "pinned" }.into()), SidebarRow::Project { workspace, .. } => &workspace.id, SidebarRow::Session { s, .. } => &s.workspace_id };
-    rows.iter().enumerate().filter_map(|(index, row)| Some((row, sidebar_key(Some(row), index, rows)))).filter(|(row, _)| matches!(row, SidebarRow::Project { workspace, .. } if &workspace.id == workspace_id)).map(|(_, key)| key).last().flatten()
+    let row = row?;
+    let SidebarRow::Session { s, .. } = row else { return row.heading(None).map(|(key, _)| key) };
+    let project = rows.iter().rev().find(|row| matches!(row, SidebarRow::Project { workspace, .. } if workspace.id == s.workspace_id));
+    let above = || { let at = rows.iter().position(|other| std::ptr::eq(other, row))?; rows[..at].iter().rev().find(|row| row.session().is_none()) };
+    project.or_else(above)?.heading(None).map(|(key, _)| key)
 }
 
 /// A session opens itself; a header opens its first child, never the next section's child.

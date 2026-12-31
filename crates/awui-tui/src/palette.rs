@@ -305,6 +305,9 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     }
     command(&mut items, "turns", "Read and act on turns", "C-x R select copy retry fork", PaletteAction::Press(Action::FocusTurns), (!has_chat).then(|| "Open a chat first".into()));
     command(&mut items, "requests", "Go to the waiting request", "C-x D approval question answer", PaletteAction::Press(Action::FocusRequest), None);
+    for view in crate::sidebar_nav::View::ALL {
+        command(&mut items, &format!("sidebar:{}", view.id()), &format!("Sidebar: {}", view.label()), "list view unified inbox recent projects", PaletteAction::Press(Action::SidebarView(Some(view))), None);
+    }
     command(&mut items, "motion", if app.reduced_motion { "Motion: let the activity mark move" } else { "Motion: keep the activity mark still" }, "reduced animation blink", PaletteAction::Press(Action::ToggleMotion), None);
     command(&mut items, "help", "Every key", "C-x ? help keyboard shortcuts", PaletteAction::Press(Action::Help), None);
     command(&mut items, "quit", "Quit atui", "C-x q", PaletteAction::Quit, None);
