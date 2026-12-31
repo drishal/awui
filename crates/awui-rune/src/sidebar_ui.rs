@@ -249,6 +249,15 @@ pub(crate) fn sidebar_resizer_at(s: &State, width: f32) -> El {
     sidebar_resizer(s, width, crate::ui::window_width())
 }
 
+/// A harness's own logo in its ink, as the web's switcher and its menu draw it.
+fn harness_mark(s: &State, id: &str, key: &str) -> El {
+    let ink = theme::srgb_mix(harness_hue(s, id), s.theme.text, 0.20);
+    match s.harnesses.iter().find(|harness| harness.id == id) {
+        Some(harness) => crate::start_extras_ui::harness_mark_el(harness, 16.0, ink, key),
+        None => crate::start_extras_ui::fallback_mark_el(16.0, ink, key),
+    }
+}
+
 /// The agent this window talks to, with the switcher's chevron: a mark and a name.
 fn agent_chip(s: &State) -> El {
     let t = &s.theme;
@@ -263,7 +272,7 @@ fn agent_chip(s: &State) -> El {
         .gap(7.0)
         .radius(8.0)
         .center_y()
-        .child(icon("agent-mark", icons::SPARK, 16.0, harness_hue(s, &s.nav.harness)))
+        .child(harness_mark(s, &s.nav.harness, "agent-mark"))
         .child(text(name.clone()).font(theme::title()).color(t.text).truncate())
         .child(icon("agent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
     if harnesses(s).len() == 1 {
@@ -295,6 +304,7 @@ pub(crate) fn harness_menu(s: &State) -> El {
             .w_full().h(36.0).px(10.0).gap(8.0).radius(8.0).center_y().focusable(harness.available).disabled(!harness.available)
             .fill(if id == s.nav.harness { t.accent.alpha(0.14) } else { rune::Color::TRANSPARENT }).hover(if harness.available { t.hover() } else { rune::Color::TRANSPARENT })
             .focus_selected(id == s.nav.harness).on_press(move |s: &mut State| { if harness.available { crate::session_nav::choose_harness(s, &pick); } })
+            .child(harness_mark(s, &id, &format!("harness-option-mark-{id}")))
             .child(text(harness.display_name).font(theme::body_medium_13()).color(if id == s.nav.harness { t.accent } else { t.text }).truncate())
             .child(el().grow(1.0)).child(text(note).font(theme::label()).color(t.muted).truncate().max_w(108.0))
             .child(if id == s.nav.harness { icon("harness-check", icons::CHECK, 13.0, t.accent) } else { el() }));

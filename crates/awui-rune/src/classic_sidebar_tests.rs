@@ -32,6 +32,10 @@ fn the_real_harness_menu_names_checks_and_refuses_unavailable_agents() {
     rt.click_by_role("button", "Harness: Fake");
     assert!(!rt.state.settings.open);
     let elements = rt.elements();
+    // Each agent wears its own logo, in the switcher and in the menu (a custom one the web's fallback glyph).
+    for key in ["agent-mark", "harness-option-mark-fake", "harness-option-mark-fake-b"] {
+        assert!(elements.iter().any(|e| e.key.as_deref().is_some_and(|k| k == key || k == format!("{key}-fallback"))), "{key} is drawn");
+    }
     let blocked = elements.iter().find(|e| e.key.as_deref() == Some("harness-option-fake-b")).expect("Fake B option");
     assert!(blocked.disabled, "unavailable harnesses cannot be picked");
     assert_eq!(blocked.description.as_deref(), Some("not running"));
