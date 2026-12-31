@@ -1,4 +1,4 @@
-// Typed bindings over libghostty-vt's C API, compiled to WebAssembly (the official 1.0.2 build vendored beside this
+// Typed bindings over libghostty-vt's C API, compiled to WebAssembly (the official 1.1.0 build vendored beside this
 // file; scripts/fetch-ghostty-vt.mjs re-downloads and verifies it). The engine is Ghostty's terminal emulator without
 // a renderer: it parses the VT stream, keeps the screen and scrollback, answers the shell's queries (DA1, DSR, ...),
 // encodes keys and pastes, and formats text. The drawing is ours (a later commit); this file only talks to the engine.

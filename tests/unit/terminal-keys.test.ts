@@ -98,7 +98,7 @@ describe("decisions, with a stand-in encoder", () => {
 
 describe("against the real engine", () => {
   let vt: Vt;
-  beforeAll(async () => { vt = await loadVt(readFileSync(path.join(import.meta.dirname, "..", "..", "src", "web", "terminal", "ghostty-vt-1.0.2-small.wasm"))); });
+  beforeAll(async () => { vt = await loadVt(readFileSync(path.join(import.meta.dirname, "..", "..", "src", "web", "terminal", "ghostty-vt-1.1.0-small.wasm"))); });
   const run = (e: KeyEventLike, write = "") => {
     const term = vt.createTerminal({ cols: 20, rows: 5 });
     if (write) term.write(write);

@@ -7,7 +7,7 @@ import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadVt, Mods, type RowCells, type Terminal, type Vt } from "../../src/web/terminal/vt.js";
 
-const WASM = path.join(import.meta.dirname, "..", "..", "src", "web", "terminal", "ghostty-vt-1.0.2-small.wasm");
+const WASM = path.join(import.meta.dirname, "..", "..", "src", "web", "terminal", "ghostty-vt-1.1.0-small.wasm");
 const bytes = readFileSync(WASM);
 let vt: Vt;
 beforeAll(async () => { vt = await loadVt(bytes); });
@@ -24,9 +24,9 @@ const str = (b: Uint8Array) => new TextDecoder().decode(b);
 
 describe("the vendored module", () => {
   it("is the build scripts/fetch-ghostty-vt.mjs verifies, and loads with no imports", () => {
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe("db63f0ed3525b5b562bdc80158bdca2bbdc1e978f8db5baf28d0db56b3fbdc2a");
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe("88a0576be140e0e2202b8308973f72dc4a218a0802f3223593fadcb816a2101b");
     expect(WebAssembly.Module.imports(new WebAssembly.Module(bytes))).toEqual([]);
-    expect(vt.version).toBe("1.0.2");
+    expect(vt.version).toBe("1.1.0");
   });
 });
 

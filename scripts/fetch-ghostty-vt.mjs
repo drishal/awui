@@ -8,8 +8,8 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-const VERSION = "1.0.2";
-const SHA256 = "db63f0ed3525b5b562bdc80158bdca2bbdc1e978f8db5baf28d0db56b3fbdc2a";
+const VERSION = "1.1.0";
+const SHA256 = "88a0576be140e0e2202b8308973f72dc4a218a0802f3223593fadcb816a2101b";
 const URL_ = `https://release.files.ghostty.org/libghostty-vt/${VERSION}/ghostty-vt-${VERSION}-small.wasm`;
 const target = path.join(import.meta.dirname, "..", "src", "web", "terminal", `ghostty-vt-${VERSION}-small.wasm`);
 

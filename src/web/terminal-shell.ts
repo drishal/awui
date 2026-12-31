@@ -2,7 +2,7 @@
 // official WebAssembly build, served from this origin) drawn on a canvas by src/web/terminal/; this file is the thin
 // part that talks to the app (postMessage) and the server (the terminal routes). The page's CSP lets scripts run
 // WebAssembly ('wasm-unsafe-eval') and nothing else more than the app's own does; it never renders agent HTML.
-import wasmUrl from "./terminal/ghostty-vt-1.0.2-small.wasm?url";
+import wasmUrl from "./terminal/ghostty-vt-1.1.0-small.wasm?url";
 import { TerminalSurface, type SurfaceTheme } from "./terminal/surface.js";
 import { writePieces } from "./terminal/paste.js";
 import { ReplayGuard } from "./terminal/replay-guard.js";
