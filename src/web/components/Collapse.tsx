@@ -35,6 +35,13 @@ const FILL_FADE = 26;
 /** How far above its place a filling body starts (px): under the head it comes out of. */
 const DROP = 24;
 
+/** A body's height, or only as much of it as its scroller shows below its top. */
+function heightInView(el: Element, within: string | undefined): number {
+  const box = el.getBoundingClientRect();
+  const edge = within ? el.closest(within)?.getBoundingClientRect().bottom : undefined;
+  return edge === undefined ? box.height : Math.max(0, Math.min(box.height, edge - box.top));
+}
+
 /** The box of the first visible character under `root` (a text's first glyph), or null when it has no text. */
 export function firstGlyph(root: Element | null): DOMRect | null {
   if (!root) return null;
@@ -78,7 +85,8 @@ export function Collapse({
   from?: { current: DOMRect | null } | undefined;
   /** The folded preview, drawn again as the row shuts: the body's first line furls back up into its words. */
   anchor?: { current: Element | null } | undefined;
-  /** The scroller this stands in: a body taller than what it shows shuts from the edge in view, not from one out of sight. */
+  /** The scroller this stands in: a body taller than what it shows opens to, and shuts from, the edge in view, not one out of
+      sight (the spring would cross the whole view in a frame or two, and land where nobody sees it). */
   within?: string;
   children: ReactNode;
 }) {
@@ -133,8 +141,8 @@ export function Collapse({
     }
     if (!unfurl || !opening || !el || typeof el.animate !== "function") return;
     if (motionOff()) return;
-    // The rows are already 1fr (motion.css), so this is the body's whole height, read before the frame paints.
-    const height = el.getBoundingClientRect().height;
+    // The rows are already 1fr (motion.css), so this is the body's whole height (or what the scroller shows of it), read before the frame paints.
+    const height = heightInView(el, within);
     if (height < 1) return;
     // The open spring a popover lands on: --dur-open's clock on --spring (motion.css).
     const tokens = getComputedStyle(document.documentElement);
@@ -221,9 +229,7 @@ export function Collapse({
         });
       }
     } else if (is_unfurl) {
-      const box = el.getBoundingClientRect();
-      const view = within ? el.closest(within)?.getBoundingClientRect().bottom : undefined;
-      const height = view === undefined ? box.height : Math.max(0, Math.min(box.height, view - box.top));
+      const height = heightInView(el, within);
       if (height >= 1) {
         setShutting(true);
         const give = Math.min(8, Math.round(height * 0.05));

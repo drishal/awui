@@ -279,11 +279,13 @@ test("every category folds and comes back with its rows drawn, and no wash outli
     await expect(head).toHaveAttribute("aria-expanded", "true");
     await page.waitForTimeout(150);
     // Drawn, not merely laid out: a body that stayed shut clips its rows away, and their own boxes still measure.
+    // While it opens the body ends at the list's own floor (`within`), so what a row hangs below that is nobody's to see.
     const drawn = await section.locator(".session-item").evaluateAll((rows) =>
       rows.map((row) => {
         const box = row.getBoundingClientRect();
         const clip = row.closest(".collapse-inner")?.getBoundingClientRect();
-        return { height: box.height, clipped: !clip || box.height < 1 || box.top < clip.top - 1 || box.bottom > clip.bottom + 1 };
+        const floor = row.closest(".session-list")!.getBoundingClientRect().bottom;
+        return { height: box.height, clipped: !clip || box.height < 1 || box.top < clip.top - 1 || Math.min(box.bottom, floor) > clip.bottom + 1 };
       }),
     );
     expect(drawn.length, `${name} still holds its rows`).toBeGreaterThan(0);
@@ -452,4 +454,43 @@ test("a row that changes section in a long inbox moves only the rows on screen",
   const glides = await page.evaluate(() => (window as unknown as { __glides: number }).__glides);
   expect(glides).toBeGreaterThan(0);
   expect(glides).toBeLessThan(60);
+});
+
+test("a section taller than the list opens and shuts inside what the list shows", async ({ page }) => {
+  // Over its whole height the spring crossed the window in two frames and bounced out of sight.
+  await page.route(/\/api\/sessions(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const overview = (await response.json()) as { sessions: Array<Record<string, unknown>> };
+    const real = overview.sessions.find((s) => s.title === "the tall section");
+    const copies = real ? Array.from({ length: 41 }, (_, i) => ({ ...real, id: `tall-${i}`, title: `tall ${i}`, liveChatId: undefined, inbox: true, settled: i === 40 })) : [];
+    await route.fulfill({ response, json: { ...overview, sessions: [...overview.sessions, ...copies] } });
+  });
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "the tall section");
+  await unified(page);
+  await expect(inbox(page).locator(".session", { hasText: "tall 39" })).toHaveCount(1);
+  await quiet(page);
+  const head = page.getByTestId("inbox-idle").getByRole("button", { name: /^Idle, / });
+  // The press, then its own animation held at a share of its clock: how far down the edge stands, and what the list shows.
+  const edgeAt = (share: number) => head.evaluate(async (button, at) => {
+    (button as HTMLElement).click();
+    await new Promise((done) => requestAnimationFrame(done));
+    const body = button.closest("[data-testid='inbox-idle']")!.querySelector(".collapse")!;
+    const height = body.getAnimations().find((a) => (a.effect as KeyframeEffect).getKeyframes().some((frame) => "height" in frame))!;
+    height.pause();
+    height.currentTime = Number(height.effect!.getTiming().duration) * at;
+    const box = body.getBoundingClientRect();
+    const seen = { edge: box.height, view: body.closest(".session-list")!.getBoundingClientRect().bottom - box.top };
+    height.play();
+    return seen;
+  }, share);
+  const shut = await edgeAt(0.1);
+  expect(shut.edge).toBeGreaterThan(0);
+  expect(shut.edge).toBeLessThan(shut.view);
+  await expect(inbox(page).locator(".session", { hasText: "tall 39" })).toHaveCount(0);
+  const open = await edgeAt(0.15);
+  expect(open.edge).toBeGreaterThan(0);
+  expect(open.edge).toBeLessThan(open.view);
+  await expect(inbox(page).locator(".session", { hasText: "tall 39" })).toHaveCount(1);
 });

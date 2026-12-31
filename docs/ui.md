@@ -70,7 +70,7 @@ src/web/styles/` finds a class's rules.
 | An on/off setting | `Switch.tsx` | `controls.css` |
 | A dialog or a phone sheet | `Dialog.tsx` (its exit is `useSheetClose`) | `banners-dialogs.css`, `phones.css` |
 | A form of settings | Settings' card of rows (`FormRow.tsx`) | `settings.css` |
-| Something that opens and folds | `Collapse.tsx` (`unfurl` for a container, with `fill` for a transcript fold: the body drops out from under its head behind a soft moving edge; Rune's `fold_body` is the same), the `fold-chevron` class on its chevron | `motion.css` |
+| Something that opens and folds | `Collapse.tsx` (`unfurl` for a container, with `fill` for a transcript fold: the body drops out from under its head behind a soft moving edge; Rune's `fold_body` is the same; `within` names its scroller, so a body taller than the view opens to and shuts from the edge in view and the spring is seen), the `fold-chevron` class on its chevron | `motion.css` |
 | Text that streams in (an answer, a thought) | `usePacedText` in `Markdown.tsx` over `stream-pace.ts` (`revealStep`/`revealCut`, the same pair atui and Rune use): a steady typing pace, faster when far behind, a whole word at a time. While a stream is live, `stream-fade.ts` marks only the last block's newest twelve words for `.stream-word`: an opacity-only 0.18 s fade-in (`--dur-enter`/`--ease-out`), with ordinal wrappers preserved so leaving the window does not restart their fade; code and old blocks stay plain. A settled answer, reduced motion or a reopened running chat draws everything at once with no marker spans. | `tests/unit/stream-pace.test.ts`, `tests/unit/stream-fade.test.ts`, `tests/e2e/stream-fade.spec.ts` |
 | A pane beside the chat | `usePane`, `PaneResizer.tsx` | `side-pane.css` |
 | A harness's mark or colour | `HarnessMark.tsx`, `--harness` via `harnessColor()` | `tokens.css` |
@@ -398,7 +398,9 @@ a literal colour.
   (`.session-done-dot`), a run its ring and its elapsed time, and only what waits on a person is a word: `Needs you`,
   `Review`, `Blocked`.
   Recent's date headings fold in this style (`DayGroup`): the heading is a button (`.day-toggle`, 22px, 44px on touch)
-  with the shared `fold-chevron` and a `Collapse unfurl` body, the choice kept per browser (`sidebarFoldedDays`). A
+  with the shared `fold-chevron` and a `Collapse unfurl fill` body (every section, day and project of the list folds so,
+  `within` `.session-list`; Rune's unified list drives its sections and projects on the same clock, `unified_fold`,
+  while its classic list still folds at once), the choice kept per browser (`sidebarFoldedDays`). A
   folded day spends none of the page, so later days move up, and a search opens every day. The first page is as many
   rows as fit under the sections (`pageThatFits`), never fewer than twelve; it grows with the panel and never shrinks
   under the pointer, and starts over with a new view, harness or search.
