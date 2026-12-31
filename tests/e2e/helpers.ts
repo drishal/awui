@@ -142,6 +142,8 @@ export async function newChat(page: Page, harness?: string): Promise<void> {
 }
 
 export async function send(page: Page, text: string): Promise<void> {
+  // A closing dialog keeps the page inert until it is gone (Dialog.tsx, 120 ms), and fill() into an inert box types nothing.
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
   await page.getByRole("textbox", { name: "Message" }).fill(text);
   await page.getByRole("button", { name: "Send", exact: true }).click();
 }
