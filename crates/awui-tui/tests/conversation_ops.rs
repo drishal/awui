@@ -381,7 +381,7 @@ fn the_palette_offers_every_implemented_command_and_still_names_the_missing_surf
         assert!(!matches!(entry.action, awui_tui::palette::PaletteAction::Unavailable(_)), "{id} still claims to be unsupported");
         assert!(entry.disabled.is_none(), "{id} is disabled: {:?}", entry.disabled);
     }
-    // Active work and the info panel are real work panes since 36a2cc56; the rest name their missing surface.
+    // Active work and the info panel are real work panes; the rest name their missing surface.
     for id in ["active-work", "panel"] {
         let entry = entries.iter().find(|entry| entry.item.id == id).unwrap_or_else(|| panic!("no {id} row"));
         assert!(!matches!(entry.action, awui_tui::palette::PaletteAction::Unavailable(_)), "{id} still claims to be unsupported");
@@ -498,7 +498,7 @@ fn the_palette_runs_usage_timing_and_the_edit_sheet() {
         app.palette.as_mut().expect("command palette").insert(character);
     }
     awui_tui::palette::accept(&mut app);
-    // Usage opens as its work pane since 36a2cc56; the palette closes and the rows move there.
+    // Usage opens as its work pane; the palette closes and the rows move there.
     assert!(app.palette.is_none(), "usage closed the palette");
     let awui_tui::app::WorkPane::Request(pane) = app.work_pane.as_ref().expect("usage work pane") else { panic!("usage is not a request pane") };
     assert_eq!(pane.title, "Usage · last 7 days");
