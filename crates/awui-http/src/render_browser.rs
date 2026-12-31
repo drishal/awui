@@ -961,8 +961,8 @@ const FIT_HEIGHTS: std::ops::RangeInclusive<f64> = 80.0..=2000.0;
 /// The window a fitted page first lays out in, before its own height is read.
 const FIT_START_HEIGHT: u32 = 150;
 
-/// Render one stored page to a PNG, in a private browser closed when the run ends. Without a `fit` it is the fixed
-/// desktop window "Check appearance" shows.
+/// Render one stored page to a PNG, in a private browser closed when the run ends. Without a `fit` it is a fixed
+/// desktop window.
 pub async fn preview(_state_dir: &Path, html: &str, theme: &Value, appearance: &str, fit: Option<Fit>) -> Result<Preview, DriverError> {
     if html.trim().is_empty() {
         return Err(DriverError::failed("HTML preview needs a document"));

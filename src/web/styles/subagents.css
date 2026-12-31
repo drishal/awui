@@ -357,6 +357,15 @@
   gap: 8px;
   margin: 8px 0;
 }
+/* Pin page sits at the frame's right edge, where its menu has room to open. */
+.html-render-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.html-render-block > .page-pin-anchor {
+  justify-self: end;
+}
 .html-render {
   /* The height set on it is the page's own: with the border inside it the page was two pixels short, so it scrolled, and each
      height it reported back took the frame two pixels further down. */

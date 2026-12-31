@@ -350,7 +350,7 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   components/TerminalPanel.tsx  Bounded child iframe header/status only; server always uses TerminalManager, and makeTestApp's terminal creation needs explicit withTerminal:true.
   components/GitHubPanel.tsx  Existing/current PR display, explicit push and bounded PR create/checks.
   components/PrTour.tsx       File-by-file PR reader: current diff, source/tests/generated/mechanical navigation, stale-head warning and explicit rebuild.
-  components/HtmlRenderFrame.tsx  Agent-page theme, explicit bounded caller-owned preview screenshot, and capped console text served by server/render-preview.ts.
+  components/HtmlRenderFrame.tsx  An agent's page in its sandboxed frame: the theme it is given, the height it reports, and Pin page.
 vendor/tern/ (src/tern/)      The Tern client (`awui tern`): the client state and pure helpers under vendor/tern/src/atui, drawn as one inline Tern surface
                               through the Tern Surface Protocol (@stencil-hq/tern). app.ts: the controller (effect → view,
                               keys, menus); view.ts the conversation (web/turns.ts as Tern nodes); dock.ts the composer card,
