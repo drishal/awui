@@ -418,29 +418,32 @@ test("the composer travels once between tabs: it takes off where it stood and ne
   await travel(() => page.getByRole("tablist", { name: "Open tabs" }).getByRole("button", { name: /^Close / }).last().click());
 });
 
+/** The composer's card stands still at its size: two frames for a resize to reach it, then no spring running on it. */
+async function quietCard(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(page.locator(".chat-body .composer-card.is-morphing")).toHaveCount(0);
+}
+
 test("the settled composer and its controls spring after a window resize", async ({ page }) => {
   await signInAndOpen(page);
   await sendAndWait(page, "a settled chat to resize");
   await page.setViewportSize({ width: 1360, height: 860 });
+  // A resize during a spring still running starts none of its own, so the first one ends before the second.
+  await quietCard(page);
+  // Held as it starts: on a busy machine the whole spring can run before the page is asked about it.
   await page.evaluate(() => {
-    const observer = new ResizeObserver(() => {});
-    observer.observe(document.body);
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      const run = animate.call(this, frames, options);
+      if (run.id === "use-morph:resize") {
+        run.pause();
+        run.currentTime = 180;
+      }
+      return run;
+    };
   });
   await page.setViewportSize({ width: 900, height: 820 });
-  const frames = await page.evaluate(async () => {
-    const card = document.querySelector(".chat-body .composer-card") as HTMLElement;
-    const controls = card.querySelector(".composer-bar") as HTMLElement;
-    const resize = () => card.getAnimations().filter((run) => run.id === "use-morph:resize");
-    // The page may not have drawn at its new size yet: the spring starts on that frame.
-    for (let i = 0; i < 60 && resize().length === 0; i++) await new Promise(requestAnimationFrame);
-    const observed = resize();
-    if (observed.length === 0) return { rects: card.getBoundingClientRect().toJSON(), ids: [] as string[] };
-    observed.forEach((run) => run.pause());
-    const first = observed[0]!;
-    first.currentTime = 180;
-    return { rects: card.getBoundingClientRect().toJSON(), ids: card.getAnimations().map((run) => run.id), controls: controls.getBoundingClientRect().toJSON() };
-  });
-  expect(frames.ids).toContain("use-morph:resize");
+  await expect.poll(() => page.locator(".chat-body .composer-card").evaluate((card) => card.getAnimations().map((run) => run.id))).toContain("use-morph:resize");
   await endFlight(page);
   await page.evaluate(() => {
     for (const run of document.getAnimations()) if (run.id.startsWith("use-morph:")) run.play();
