@@ -115,8 +115,11 @@ pub fn file_target(target: &str) -> Option<String> {
     Some(encoded)
 }
 
+/// The opener for a path a call names, or nothing when it is not one a terminal can open.
+pub fn path_target(target: &str) -> Option<String> { file_target(target).filter(|target| safe_target(target)) }
+
 pub fn mark_path(cells: &mut [Cell], target: &str) {
-    let Some(path) = file_target(target).filter(|target| safe_target(target)) else { return };
+    let Some(path) = path_target(target) else { return };
     for cell in cells { if cell.text.contains(target) { cell.link = Some(path.clone()); } }
 }
 pub fn mark_markdown(cells: &mut [Cell], destination: &str) {

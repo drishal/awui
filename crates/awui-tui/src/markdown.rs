@@ -7,6 +7,10 @@ use crate::text::{Cell, bold, span, width as cell_width, wrap, wrap_indented};
 use crate::theme::Role;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+pub(crate) fn code_role(kind: TokenKind) -> Role {
+    match kind { TokenKind::Comment => Role::CodeComment, TokenKind::String => Role::CodeString, TokenKind::Number | TokenKind::Literal => Role::CodeNumber, TokenKind::Keyword => Role::CodeKeyword, TokenKind::Type | TokenKind::Key | TokenKind::Heading => Role::CodeType, TokenKind::Plain => Role::CodePlain }
+}
+
 /// Render answers and opened thoughts with the same block rules. A quiet role
 /// keeps reasoning subdued; code and headings retain their useful distinction.
 pub fn rows(text: &str, width: usize, role: Role) -> Vec<Vec<Cell>> { linked_rows(text, width, role, false) }
@@ -243,7 +247,7 @@ impl Renderer {
 
     fn code_span(&mut self, text: &str) {
         if self.line.is_empty() { self.prefix(); }
-        self.line.push(span(&format!(" {text} "), Role::InlineCode));
+        self.line.push(span(text, Role::InlineCode));
     }
 
     fn raw(&mut self, html: &str) {
@@ -286,8 +290,7 @@ impl Renderer {
             for _ in 0..self.quotes { cells.push(span("│ ", Role::Muted)); }
             for _ in 0..=self.lists.len() { cells.push(crate::text::code("  ", Role::CodePlain)); }
             cells.extend(line.into_iter().map(|token| {
-                let role = match token.kind { TokenKind::Comment => Role::CodeComment, TokenKind::String => Role::CodeString, TokenKind::Number | TokenKind::Literal => Role::CodeNumber, TokenKind::Keyword => Role::CodeKeyword, TokenKind::Type | TokenKind::Key | TokenKind::Heading => Role::CodeType, TokenKind::Plain => Role::CodePlain };
-                crate::text::code(&token.text, role)
+                crate::text::code(&token.text, code_role(token.kind))
             }));
             self.rows.extend(wrap(&cells, self.width));
         }
@@ -385,7 +388,7 @@ mod tests {
         let rows = rows("# Result\n\nUse **strong** and `inline()` with [docs](https://example.test).\n\n- [ ] Write\n- [x] Test\n  - nested item\n\n```rust\n// Explain\nlet answer: Answer = \"yes\";\n```\n", 80, Role::Text);
         let text = text(&rows);
         assert!(text.starts_with("Result\nUse"), "a heading needs no rule: {text}");
-        assert!(text.contains("Use strong and  inline()  with docs (https://example.test)."), "{text}");
+        assert!(text.contains("Use strong and inline() with docs (https://example.test)."), "{text}");
         assert!(text.contains("• [ ] Write\n• [x] Test\n  • nested item"), "{text}");
         assert!(text.contains("// Explain\n  let answer: Answer = \"yes\";"), "{text}");
         assert!(!text.contains("# Result"), "{text}");
@@ -425,7 +428,7 @@ mod tests {
         assert!(lines.contains("\n   "), "{lines}");
         assert!(lines.contains("rust "), "{lines}");
         assert!(lines.contains(" let x = 1;"), "{lines}");
-        assert!(rendered.iter().flatten().any(|cell| cell.text == " x " && cell.role == Role::InlineCode));
+        assert!(rendered.iter().flatten().any(|cell| cell.text == "x" && cell.role == Role::InlineCode));
         let theme = crate::shot::theme(false);
         let line = crate::view::line(&theme, &rendered.iter().flatten().cloned().collect::<Vec<_>>());
         assert!(line.spans.iter().any(|span| span.style.bg == theme.code_bg));
@@ -434,7 +437,7 @@ mod tests {
     #[test]
     fn wrapped_rows_keep_every_word_and_stand_under_their_text() {
         let wrapped = text(&rows("A plain answer that runs past the edge.\n\n- `code` first and then more words\n\n> a quote that also wraps here", 20, Role::Text));
-        assert_eq!(wrapped, "A plain answer that\nruns past the edge.\n•  code  first and\n  then more words\n│ a quote that also\n│ wraps here");
+        assert_eq!(wrapped, "A plain answer that\nruns past the edge.\n• code first and\n  then more words\n│ a quote that also\n│ wraps here");
     }
 
     #[test]

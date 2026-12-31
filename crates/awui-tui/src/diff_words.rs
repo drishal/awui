@@ -1,6 +1,7 @@
 //! Word-level marks for an edit's changed lines, matching src/atui/words.ts.
 //! Removed and added lines are paired in runs, then compared as whitespace,
 //! words and individual punctuation. The line itself is preserved byte for byte.
+use awui_view::highlight::highlight_lines;
 use awui_view::model::{DiffKind, DiffRow};
 use crate::text::{Cell, bold, span};
 use crate::theme::Role;
@@ -85,23 +86,45 @@ fn whitespace(unit: u16) -> bool {
     matches!(unit, 0x0009..=0x000d | 0x0020 | 0x00a0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff)
 }
 
-/// Old and new line numbers, a sign, then the text with only its changed words bold. A narrow row keeps
-/// one number: the new line's, or the old one's for a line that is gone.
-pub fn rows(lines: &[DiffRow], width: usize) -> Vec<Vec<Cell>> {
-    let field = lines.iter().map(|row| row.old.max(row.new)).max().unwrap_or(0).to_string().len().max(3);
-    let both = width >= 48;
-    let number = |at: u32| if at == 0 { " ".repeat(field) } else { format!("{at:>field$}") };
-    let mut out = Vec::new();
-    for (row, segments) in lines.iter().zip(paired(lines)) {
-        let (mark, role) = match row.kind { DiffKind::Add => ("+", Role::Ok), DiffKind::Remove => ("-", Role::Danger), DiffKind::Context => (" ", Role::Muted), DiffKind::Hunk => ("…", Role::Muted) };
-        let (old, new) = match row.kind { DiffKind::Add => (0, row.new), DiffKind::Remove => (row.old, 0), DiffKind::Hunk => (0, 0), DiffKind::Context => (row.old, row.new) };
-        let numbers = if both { format!("{} {} ", number(old), number(new)) } else { format!("{} ", number(old.max(new))) };
-        let mut cells = vec![span(&numbers, Role::Muted), span(mark, role), span(" ", Role::Muted)];
-        let changed = matches!(row.kind, DiffKind::Add | DiffKind::Remove);
-        cells.extend(segments.iter().map(|segment| if segment.changed && changed && segments.len() > 1 { bold(&segment.text, role) } else { span(&segment.text, role) }));
-        out.extend(crate::text::wrap_indented(&cells, width, crate::text::width(&numbers) + 2));
+/// One line number (the old one for a line that is gone), a sign, then the text in its language's colours with
+/// the words that changed marked.
+fn cells(row: &DiffRow, segments: &[Segment], field: usize, language: Option<&str>) -> Vec<Cell> {
+    let (mark, sign, word) = match row.kind { DiffKind::Add => ("+", Role::Ok, Role::AddedWord), DiffKind::Remove => ("-", Role::Danger, Role::RemovedWord), DiffKind::Context => (" ", Role::Muted, Role::Muted), DiffKind::Hunk => ("…", Role::Muted, Role::Muted) };
+    let at = match row.kind { DiffKind::Remove => row.old, DiffKind::Hunk => 0, _ => row.new };
+    let number = if at == 0 { " ".repeat(field) } else { format!("{at:>field$}") };
+    let mut cells = vec![span(&format!("{number} "), Role::Muted), bold(mark, sign), span(" ", Role::Muted)];
+    if row.kind == DiffKind::Hunk { cells.push(span(&row.text, Role::Muted)); return cells; }
+    // A line that changed whole has nothing to point at inside it.
+    let marked = segments.len() > 1;
+    let mut parts = segments.iter().map(|segment| (segment.text.as_str(), segment.changed && marked)).collect::<std::collections::VecDeque<_>>();
+    for token in highlight_lines(&row.text, language).into_iter().next().unwrap_or_default() {
+        let mut text = token.text.as_str();
+        while !text.is_empty() {
+            let Some((left, changed)) = parts.pop_front() else { break };
+            let take = if left.len() <= text.len() { left.len() } else { text.len() };
+            let piece = text.get(..take).unwrap_or(text);
+            if take > 0 { cells.push(if changed { bold(piece, word) } else { span(piece, crate::markdown::code_role(token.kind)) }); }
+            if let Some(rest) = left.get(take..).filter(|rest| !rest.is_empty()) { parts.push_front((rest, changed)); }
+            text = text.get(take..).unwrap_or("");
+        }
     }
-    out
+    cells
+}
+
+fn field(lines: &[DiffRow]) -> usize { lines.iter().map(|row| row.old.max(row.new)).max().unwrap_or(0).to_string().len().max(3) }
+
+/// The whole recorded diff, wrapped.
+pub fn rows(lines: &[DiffRow], width: usize, language: Option<&str>) -> Vec<(DiffKind, Vec<Cell>)> {
+    let field = field(lines);
+    lines.iter().zip(paired(lines)).flat_map(|(row, segments)| crate::text::wrap_indented(&cells(row, &segments, field, language), width, field + 3).into_iter().map(|line| (row.kind, line))).collect()
+}
+
+/// The first `cap` changed lines, a row each, and how many more there are.
+pub fn preview(lines: &[DiffRow], width: usize, cap: usize, language: Option<&str>) -> (Vec<(DiffKind, Vec<Cell>)>, usize) {
+    let field = field(lines);
+    let all = lines.iter().zip(paired(lines)).filter(|(row, _)| matches!(row.kind, DiffKind::Add | DiffKind::Remove)).collect::<Vec<_>>();
+    let shown = if all.len() <= cap + 1 { all.len() } else { cap };
+    (all[..shown].iter().map(|(row, segments)| (row.kind, crate::text::fit(&cells(row, segments, field, language), width))).collect(), all.len() - shown)
 }
 
 pub fn paired(lines: &[DiffRow]) -> Vec<Vec<Segment>> {
@@ -159,12 +182,16 @@ mod tests {
             DiffRow { kind: DiffKind::Add, old: 0, new: 2, text: "const total = quantity;".into() },
             DiffRow { kind: DiffKind::Hunk, old: 0, new: 0, text: "more lines".into() },
         ];
-        let rows = rows(&lines, 100);
+        let rows = rows(&lines, 100, Some("js")).into_iter().map(|(_, cells)| cells).collect::<Vec<_>>();
         assert!(rows.iter().flatten().any(|cell| cell.bold && cell.text == "qty"));
-        assert!(rows.iter().flatten().any(|cell| cell.bold && cell.text == "quantity"));
+        assert!(rows.iter().flatten().any(|cell| cell.bold && cell.text == "quantity" && cell.role == Role::AddedWord));
+        assert!(rows[1].iter().any(|cell| cell.text == "const" && cell.role == Role::CodeKeyword), "{:?}", rows[1]);
         let text = |rows: &[Vec<Cell>]| rows.iter().map(|row| row.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>();
-        assert_eq!(text(&rows), ["  1   1   const x = 1;", "  2     - const total = qty;", "      2 + const total = quantity;", "        … more lines"]);
-        assert_eq!(text(&super::rows(&lines, 40))[1], "  2 - const total = qty;");
-        assert!(rows.iter().all(|row| row.iter().map(|cell| width(&cell.text)).sum::<usize>() <= 100));
+        assert_eq!(text(&rows), ["  1   const x = 1;", "  2 - const total = qty;", "  2 + const total = quantity;", "    … more lines"]);
+        assert!(super::rows(&lines, 20, None).iter().all(|(_, row)| row.iter().map(|cell| width(&cell.text)).sum::<usize>() <= 20));
+        let many = (1..=12).map(|at| DiffRow { kind: DiffKind::Add, old: 0, new: at, text: "x".repeat(40) }).collect::<Vec<_>>();
+        let (shown, left) = preview(&many, 20, 8, None);
+        assert_eq!((shown.len(), left, preview(&lines, 40, 8, None).0.len()), (8, 4, 2), "context is left out of the preview");
+        assert_eq!(text(&[shown[0].1.clone()]), ["  1 + xxxxxxxxxxxxx…"]);
     }
 }

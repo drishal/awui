@@ -184,14 +184,14 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
         }
         VimAction::Folds { open } => {
             let steps = app.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())).flat_map(|process| &process.steps)
-                .filter(|step| !matches!(step, awui_view::model::Step::Tool(call) if !call.has_body())).filter_map(crate::app::step_id).map(str::to_string).collect::<Vec<_>>();
-            if open { app.show_all_runs(); app.open.extend(steps); } else {
-                for id in &steps { app.open.remove(id); }
+                .filter_map(crate::app::opens).map(str::to_string).collect::<Vec<_>>();
+            app.forget_thoughts();
+            if open { app.show_all_runs(); app.open.extend(steps); app.thoughts_open = true; } else {
+                app.open.retain(|id| !id.starts_with("explored:") && !steps.contains(id));
                 let heads = app.process_heads();
                 app.open.extend(heads.iter().map(|id| crate::app::shut(id)));
             }
             app.work_expanded = open;
-            app.thoughts_open = open;
         }
         VimAction::View { .. } => {
             let lines = app.transcript(app.viewport.0);

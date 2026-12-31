@@ -59,7 +59,6 @@ struct CachedTurn {
     links: bool,
     actions: Option<Vec<(char, &'static str)>>,
     open: Vec<(String, bool)>,
-    icons: Option<crate::icons::Set>,
     base: Option<String>,
     chat: Option<String>,
     images: Option<(u64, bool)>,
@@ -81,6 +80,7 @@ pub struct TranscriptCache {
     open: HashSet<String>,
     picked: Option<(usize, Vec<(char, &'static str)>)>,
     icons: crate::icons::Set,
+    thoughts: bool,
     links: bool,
     images: u64,
     workspace: String,
@@ -135,7 +135,7 @@ pub struct App {
     pub viewport: (usize, u16, u16),
     pub session: Option<Session>,
     pub git: Option<awui_view::git_words::GitStatus>,
-    /// Whether C-t last showed every thought. A thought starts as its one line.
+    /// Whether thoughts are shown. C-t flips it for the whole chat; one thought can differ (`turn_cards::thought_shown`).
     pub thoughts_open: bool,
     /// The saved reading-column choice. Unknown server words keep the comfortable rendering.
     pub chat_width: Option<awui_view::chat_width::ChatWidth>,
@@ -252,7 +252,7 @@ impl App {
         let sidebar_times = crate::sidebar::parsed_times(&rows);
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, background: false, later: Vec::new(), outage: String::new(), declined: Default::default() }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, background: false, later: Vec::new(), outage: String::new(), declined: Default::default() }
     }
 
     /// The project new chats start in and the sidebar opens, listed even while it has no sessions.
@@ -955,12 +955,12 @@ impl App {
     pub fn transcript(&self, width: usize) -> Rc<Vec<Visible>> {
         let picked = (self.focus == Focus::Turns).then(|| (self.selected_turn, crate::palette::turn_keys(self)));
         let links = self.links.enabled();
-        let workspace = if links { self.session.as_ref().and_then(|session| session.value.pointer("/workspace/path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string() } else { String::new() };
+        let workspace = self.session.as_ref().and_then(|session| session.value.pointer("/workspace/path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
         let revision = self.folded.as_ref().map_or(0, |folded| folded.revision);
         let images = self.images.revision();
         let chat = self.session.as_ref().map_or("", |session| session.chat_id.as_str());
         if let Some(cached) = self.transcript_cache.borrow().as_ref()
-            && cached.revision == revision && cached.width == width && cached.picked == picked && cached.icons == self.icons
+            && cached.revision == revision && cached.width == width && cached.picked == picked && cached.icons == self.icons && cached.thoughts == self.thoughts_open
             && cached.links == links && cached.images == images && cached.workspace == workspace && cached.open == self.open
             && cached.base == self.base && cached.chat == chat
         {
@@ -969,7 +969,7 @@ impl App {
         let previous = self.transcript_cache.borrow_mut().take();
         let (rows, turns) = self.build_transcript(previous, width, links, &workspace, picked.as_ref(), revision);
         let lines = Rc::new(rows);
-        *self.transcript_cache.borrow_mut() = Some(TranscriptCache { revision, width, open: self.open.clone(), picked, icons: self.icons, links, images, workspace, base: self.base.clone(), chat: chat.to_string(), lines: lines.clone(), turn_revision: revision, turns });
+        *self.transcript_cache.borrow_mut() = Some(TranscriptCache { revision, width, open: self.open.clone(), picked, icons: self.icons, thoughts: self.thoughts_open, links, images, workspace, base: self.base.clone(), chat: chat.to_string(), lines: lines.clone(), turn_revision: revision, turns });
         lines
     }
 
@@ -979,7 +979,7 @@ impl App {
         let mut trusted = 0usize;
         let mut old = match previous {
             Some(mut cache) => {
-                if cache.turn_revision == revision {
+                if cache.turn_revision == revision && cache.icons == self.icons && cache.thoughts == self.thoughts_open && cache.workspace == workspace {
                     trusted = cache.turns.len();
                 } else {
                     cache.turns.clear();
@@ -1003,17 +1003,16 @@ impl App {
                 Some(entry) if entry.width == width && entry.links == links && entry.actions == actions
                     && index < trusted
                     && entry.open.iter().all(|(key, was)| self.open.contains(key) == *was)
-                    && entry.icons.is_none_or(|icons| icons == self.icons)
                     && entry.base.as_deref().is_none_or(|base| base == self.base)
                     && entry.chat.as_deref().is_none_or(|chat| chat == self.current_chat())
                     && entry.images.is_none_or(|(rev, enabled)| rev == images && enabled == image_enabled) => entry,
                 _ => {
-                    let look = crate::transcript::Look { open: &self.open, width, picked: picked.cloned(), images: &self.images, links, icons: self.icons, base: &self.base, chat };
+                    let look = crate::transcript::Look { open: &self.open, width, picked: picked.cloned(), images: &self.images, links, icons: self.icons, thoughts: self.thoughts_open, workspace, base: &self.base, chat };
                     let rendered = crate::transcript::turn_rows(index, item, source, &look);
-                    let (keys, uses_icons, uses_images, uses_pages) = turn_dependencies(item, source);
+                    let (keys, uses_images, uses_pages) = turn_dependencies(item, source);
                     let open = keys.into_iter().map(|key| { let on = self.open.contains(&key); (key, on) }).collect();
                     let file_links = rendered.iter().any(|row| row.cells.iter().any(|cell| cell.link.as_deref().is_some_and(|link| link.starts_with("file://"))));
-                    CachedTurn { rows: rendered, width, links, actions, open, icons: uses_icons.then_some(self.icons), base: uses_pages.then(|| self.base.clone()), chat: uses_pages.then(|| chat.to_string()), images: uses_images.then_some((images, image_enabled)), file_links }
+                    CachedTurn { rows: rendered, width, links, actions, open, base: uses_pages.then(|| self.base.clone()), chat: uses_pages.then(|| chat.to_string()), images: uses_images.then_some((images, image_enabled)), file_links }
                 }
             };
             if project && entry.file_links {
@@ -1295,7 +1294,7 @@ impl App {
     pub fn toggle_icons(&mut self) {
         self.icons = if self.icons == crate::icons::Set::Unicode { crate::icons::Set::Nerd } else { crate::icons::Set::Unicode };
         self.palette = None;
-        self.notice = if self.icons == crate::icons::Set::Nerd { "Icons: Nerd Font" } else { "Icons: Unicode" }.into();
+        self.notice = if self.icons == crate::icons::Set::Nerd { "Icons: Nerd Font" } else { "Icons: plain characters" }.into();
     }
 
     pub fn rename_draft(&mut self) {
@@ -1307,10 +1306,17 @@ impl App {
 
     pub fn toggle_thoughts(&mut self) {
         self.thoughts_open = !self.thoughts_open;
-        let ids: Vec<String> = self.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())).flat_map(|process| process.steps.iter()).filter_map(|step| match step { Step::Thought { id, .. } => Some(id.clone()), _ => None }).collect();
-        if self.thoughts_open { self.open.extend(ids); self.show_all_runs(); } else { for id in ids { self.open.remove(&id); } }
+        self.forget_thoughts();
         self.palette = None;
         self.notice = if self.thoughts_open { "Reasoning shown".into() } else { "Reasoning folded".into() };
+    }
+    fn thoughts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.folded.iter().flat_map(|folded| &folded.turns).flat_map(|turn| turn.process.iter().chain(&turn.work_after)).flat_map(|process| &process.steps).filter_map(|step| match step { Step::Thought { id, text, .. } => Some((id.as_str(), text.as_str())), _ => None })
+    }
+    /// Every thought goes back to what the chat-wide choice says.
+    pub(crate) fn forget_thoughts(&mut self) {
+        let keys = self.thoughts().flat_map(|(id, _)| [id.to_owned(), shut(id)]).collect::<Vec<_>>();
+        for key in keys { self.open.remove(&key); }
     }
 
     /// The composer command owns its draft; sending only happens on the next Enter.
@@ -1331,7 +1337,7 @@ impl App {
         self.work_expanded = !self.work_expanded;
         if self.focus == Focus::Processes { self.focus = Focus::Composer; }
     }
-    pub(crate) fn show_all_runs(&mut self) { self.open.retain(|id| !id.starts_with(SHUT)); }
+    pub(crate) fn show_all_runs(&mut self) { for id in self.process_heads() { self.open.remove(&shut(&id)); } }
 
     fn turn_count(&self) -> usize { self.folded.as_ref().map_or(0, |folded| folded.turns.len()) }
     fn turn_of_process(&self) -> usize {
@@ -1425,7 +1431,16 @@ impl App {
         for process in folded.turns.iter().flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())) {
             ids.push(process.id.clone());
             if !run_open(&self.open, &process.id) { continue; }
-            ids.extend(process.steps.iter().filter(|step| !matches!(step, Step::Tool(call) if !call.has_body())).filter_map(step_id).map(str::to_string));
+            for entry in crate::turn_cards::arrange(process) {
+                match entry {
+                    crate::turn_cards::Entry::One(step) => ids.extend(opens(step).map(str::to_string)),
+                    crate::turn_cards::Entry::Explored { id, calls } => {
+                        let open = self.open.contains(&id);
+                        ids.push(id);
+                        if open { ids.extend(calls.iter().filter(|call| call.has_body()).map(|call| call.id.clone())); }
+                    }
+                }
+            }
         }
         ids
     }
@@ -1444,6 +1459,12 @@ impl App {
         self.selected_process = self.process_ids().iter().position(|each| *each == id).unwrap_or(0);
     }
     pub fn toggle_id(&mut self, id: &str) {
+        // A thought in view opens to its whole text when there is more of it, and folds to its label when there is not.
+        let long = self.thoughts().find(|(thought, _)| *thought == id).map(|(_, text)| crate::turn_cards::long_thought(text, self.viewport.0.max(1)));
+        if let Some(long) = long {
+            if !self.open.remove(&shut(id)) && !self.open.remove(id) { self.open.insert(if self.thoughts_open && !long { shut(id) } else { id.to_string() }); }
+            return;
+        }
         let key = if self.is_process_head(id) { shut(id) } else { id.to_string() };
         if !self.open.remove(&key) { self.open.insert(key); }
     }
@@ -1467,19 +1488,18 @@ fn item_may_hold_images(item: &Value) -> bool {
     matches!(item.get("kind").and_then(Value::as_str), Some("user" | "tool"))
 }
 
-/// The per-turn look inputs beyond width and links: open folds it reads, whether it draws icons or
-/// pictures, and whether it draws pages (which depend on base and chat).
-fn turn_dependencies(turn: &awui_view::model::Turn, raw: Option<&awui_view::turns::Turn>) -> (Vec<String>, bool, bool, bool) {
+/// The per-turn look inputs beyond width and links: open folds it reads, whether it draws pictures, and whether it draws pages (which depend on base and chat).
+fn turn_dependencies(turn: &awui_view::model::Turn, raw: Option<&awui_view::turns::Turn>) -> (Vec<String>, bool, bool) {
     let mut keys = vec![format!("files:{}", turn.id)];
-    let mut icons = false;
     for process in turn.process.iter().chain(&turn.work_after) {
         keys.push(format!("{SHUT}{}", process.id));
         keys.push(process.id.clone());
+        keys.extend(crate::turn_cards::arrange(process).into_iter().filter_map(|entry| match entry { crate::turn_cards::Entry::Explored { id, .. } => Some(id), _ => None }));
         for step in &process.steps {
             match step {
-                Step::Tool(call) => { keys.push(call.id.clone()); icons = true; }
-                Step::Agents { id, .. } => { keys.push(id.clone()); icons = true; }
-                Step::Thought { id, .. } => keys.push(id.clone()),
+                Step::Tool(call) => keys.push(call.id.clone()),
+                Step::Agents { id, .. } => keys.push(id.clone()),
+                Step::Thought { id, .. } => keys.extend([id.clone(), shut(id)]),
                 Step::Notice(notice) => keys.push(notice.id.clone()),
                 _ => {}
             }
@@ -1495,13 +1515,15 @@ fn turn_dependencies(turn: &awui_view::model::Turn, raw: Option<&awui_view::turn
             if let awui_view::turns::ChatItem::Tool(tool) = item && tool.extra.get("images").and_then(Value::as_array).is_some_and(|images| !images.is_empty()) { images = true; }
         }
     }
-    (keys, icons, images, pages)
+    (keys, images, pages)
 }
 
 /// A run is drawn open unless it was folded by hand, so the folded ones are what `open` remembers.
 const SHUT: &str = "shut:";
 pub fn shut(id: &str) -> String { format!("{SHUT}{id}") }
 pub fn run_open(open: &HashSet<String>, id: &str) -> bool { !open.contains(&shut(id)) }
+/// The step a press can open, when it has anything to open onto.
+pub fn opens(step: &Step) -> Option<&str> { step_id(step).filter(|_| !matches!(step, Step::Tool(call) if !call.has_body() && call.kind != awui_view::model::Kind::Script)) }
 pub fn step_id(step: &Step) -> Option<&str> { match step { Step::Tool(call) => Some(&call.id), Step::Thought { id, .. } => Some(id), Step::Agents { id, .. } => Some(id), _ => None } }
 
 /// How long the activity mark holds one of its two shapes.
@@ -1788,7 +1810,7 @@ mod tests {
     fn full_rows(app: &App, width: usize) -> Vec<Visible> {
         let folded = app.folded.as_ref().expect("folded");
         let picked = (app.focus == Focus::Turns).then(|| (app.selected_turn, crate::palette::turn_keys(app)));
-        let look = crate::transcript::Look { open: &app.open, width, picked, images: &app.images, links: false, icons: app.icons, base: &app.base, chat: app.session.as_ref().map_or("", |session| session.chat_id.as_str()) };
+        let look = crate::transcript::Look { open: &app.open, width, picked, images: &app.images, links: false, icons: app.icons, thoughts: app.thoughts_open, workspace: app.session.as_ref().and_then(|session| session.value.pointer("/workspace/path")).and_then(Value::as_str).unwrap_or(""), base: &app.base, chat: app.session.as_ref().map_or("", |session| session.chat_id.as_str()) };
         crate::transcript::rows(&folded.turns, &folded.source, &look)
     }
 

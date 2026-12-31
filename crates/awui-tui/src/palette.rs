@@ -277,7 +277,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     if has_chat { command(&mut items, "thoughts", if app.thoughts_open { "Fold all reasoning" } else { "Show all reasoning" }, "C-t / C-x o", PaletteAction::ToggleThoughts, None); }
     command(&mut items, "keybinds", if app.vim.style == crate::vim::KeybindStyle::Vim { "Vim keybinds: NORMAL keys, Space actions" } else { "Emacs keybinds: C-x actions" }, "C-x v emacs vim keys mode style", PaletteAction::ToggleStyle, None);
     unsupported(&mut items, "glass", "Glass on: see the terminal through", "C-x g", true);
-    command(&mut items, "icons", if app.icons == crate::icons::Set::Unicode { "Icons: Nerd Font glyphs (needs a Nerd Font)" } else { "Icons: plain Unicode (works in any font)" }, "toggle nerd glyph unicode pencil", PaletteAction::ToggleIcons, None);
+    command(&mut items, "icons", if app.icons == crate::icons::Set::Unicode { "Icons: Nerd Font (needs a patched font)" } else { "Icons: plain characters (any font)" }, "toggle nerd glyph unicode pencil", PaletteAction::ToggleIcons, None);
     unsupported(&mut items, "presets", "Presets: start a chat with a saved agent setup…", "preset role agent profile bundle model thinking harness save", true);
     for (id, label, width) in [("width:comfortable","Chat width: Comfortable",awui_view::chat_width::ChatWidth::Comfortable),("width:wide","Chat width: Wide",awui_view::chat_width::ChatWidth::Wide),("width:full","Chat width: Full",awui_view::chat_width::ChatWidth::Full)] {
         command(&mut items, id, label, "column layout measure", PaletteAction::SetWidth(width), None);

@@ -10,19 +10,18 @@ use crate::theme::Theme;
 
 /// The named recordings offered by `tui-shot --scene`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scene { Plain, Showcase, Toolfail, Planned, Ask, Imagecall, Imagefallback }
+pub enum Scene { Plain, Showcase, Toolfail, Planned, Ask, Imagecall, Codemode, Evalcells, Edit, Todo, Subagents, Longlog, Manycalls, Testrun, Interleaved, Unfinished, Imagefallback }
 
 impl Scene {
+    const ALL: [(Self, &'static str); 17] = [
+        (Self::Plain, "plain"), (Self::Showcase, "showcase"), (Self::Toolfail, "toolfail"), (Self::Planned, "planned"), (Self::Ask, "ask"), (Self::Imagecall, "imagecall"), (Self::Codemode, "codemode"), (Self::Evalcells, "evalcells"), (Self::Edit, "edit"), (Self::Todo, "todo"), (Self::Subagents, "subagents"), (Self::Longlog, "longlog"), (Self::Manycalls, "manycalls"), (Self::Testrun, "testrun"), (Self::Interleaved, "interleaved"), (Self::Unfinished, "unfinished"),
+        (Self::Imagefallback, "imagecall-fallback"),
+    ];
     pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "plain" => Ok(Self::Plain), "showcase" => Ok(Self::Showcase), "toolfail" => Ok(Self::Toolfail),
-            "planned" => Ok(Self::Planned), "ask" => Ok(Self::Ask), "imagecall" => Ok(Self::Imagecall), "imagecall-fallback" => Ok(Self::Imagefallback),
-            other => Err(format!("unknown scene {other:?}: choose plain, showcase, toolfail, planned, ask, imagecall or imagecall-fallback")),
-        }
+        Self::ALL.iter().find(|(_, name)| *name == value).map(|(scene, _)| *scene)
+            .ok_or_else(|| format!("unknown scene {value:?}: choose {}", Self::ALL.map(|(_, name)| name).join(", ")))
     }
-    pub fn name(self) -> &'static str {
-        match self { Self::Plain => "plain", Self::Showcase => "showcase", Self::Toolfail => "toolfail", Self::Planned => "planned", Self::Ask => "ask", Self::Imagecall => "imagecall", Self::Imagefallback => "imagecall-fallback" }
-    }
+    pub fn name(self) -> &'static str { Self::ALL.iter().find(|(scene, _)| *scene == self).map_or("", |(_, name)| name) }
     fn source(self) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/chats").join(if matches!(self, Self::Imagefallback) { "imagecall" } else { self.name() }).with_extension("json")
     }
@@ -36,9 +35,20 @@ impl Scene {
 /// The dimensions, appearance and initial local navigation of one frame.
 pub struct Options { pub scene: Scene, pub cols: u16, pub rows: u16, pub light: bool, pub keys: String,
     /// A running server to draw instead of a recorded scene.
-    pub live: Option<String>, }
+    pub live: Option<String>,
+    pub icons: crate::icons::Set,
+    /// Colours to draw a scene in, over `light`.
+    pub theme: Option<Theme>, }
 
 /// The built-in palettes, at the depth a picture needs.
+/// A base16 or base24 scheme file in the roles the server gives it, to look at a scene in any palette.
+fn scheme(file: &str) -> Result<Theme, String> {
+    let text = std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}"))?;
+    let scheme = awui_core::theme::parse_scheme(&text).map_err(|error| error.0)?;
+    let server = awui_client::ServerTheme { source: "file".into(), vars: awui_core::theme::build_theme_vars(&scheme).0.into_iter().collect(), ..Default::default() };
+    Ok(Theme::from_server_at(Some(&server), crate::theme::Depth::Truecolor))
+}
+
 pub fn theme(light: bool) -> Theme { Theme::from_server_at(Some(&crate::theme::built_in(light)), crate::theme::Depth::Truecolor) }
 
 /// Build an actual App whose recorded transport is deliberately unreachable.
@@ -154,7 +164,7 @@ pub fn run(options: Options) -> Result<String, String> {
     if options.cols == 0 || options.rows == 0 { return Err("cols and rows must both be greater than zero".into()); }
     let mut app = match &options.live {
         Some(url) => { let mut app = App::connect_project(std::env::current_dir().map_err(|error| error.to_string())?, url)?; app.images = crate::images::Store::blocks(); if options.light { app.theme.follow_terminal((255, 255, 255)); } settle(&mut app); draw(&mut app, options.cols, options.rows)?; app }
-        None => { let mut app = app(options.scene, options.light)?; prepare(&mut app, options.cols, options.rows)?; app }
+        None => { let mut app = app(options.scene, options.light)?; app.icons = options.icons; if let Some(theme) = options.theme { app.theme = theme; } prepare(&mut app, options.cols, options.rows)?; app }
     };
     for token in options.keys.split(|character: char| character == ',' || character.is_whitespace()).filter(|token| !token.is_empty()) {
         // `text:words_like_this` types a phrase; a comma or a space would end the token.
@@ -173,7 +183,7 @@ pub fn run(options: Options) -> Result<String, String> {
 
 /// The --scene branch bypasses server discovery and terminal-mode setup.
 pub fn run_from_args(arguments: impl Iterator<Item = String>) -> Result<(), String> {
-    let mut options = Options { scene: Scene::Plain, cols: 160, rows: 48, light: false, keys: String::new(), live: None };
+    let mut options = Options { scene: Scene::Plain, cols: 160, rows: 48, light: false, keys: String::new(), live: None, icons: Default::default(), theme: None };
     let mut arguments = arguments.peekable();
     if arguments.peek().is_some_and(|arg| arg == "--scene") { options.scene = Scene::parse(&arguments.next().and_then(|_| arguments.next()).ok_or("--scene needs a name")?)?; }
     while let Some(argument) = arguments.next() {
@@ -183,9 +193,11 @@ pub fn run_from_args(arguments: impl Iterator<Item = String>) -> Result<(), Stri
             "--rows" => options.rows = arguments.next().ok_or("--rows needs a number")?.parse().map_err(|_| "--rows needs a u16".to_string())?,
             "--live" => options.live = Some(arguments.next().ok_or("--live needs a server address")?),
             "--light" => options.light = true,
+            "--icons" => options.icons = crate::icons::Set::parse(Some(&arguments.next().ok_or("--icons needs nerd or unicode")?)),
+            "--theme" => options.theme = Some(scheme(&arguments.next().ok_or("--theme needs a base16 scheme file")?)?),
             "--keys" => options.keys = arguments.next().ok_or("--keys needs comma-separated presses")?,
             "--help" | "-h" => {
-                println!("usage: cargo run -p awui-tui --example tui-shot -- --scene plain|showcase|toolfail|planned|ask [--cols 160] [--rows 48] [--light] [--keys \"space,ctrl+x,e\"]\n\nSeparate key presses by commas or spaces. Named keys: enter, escape, tab,\nbacktab, arrows, pageup, pagedown, home, end, backspace, delete and space. text:some_words types\na phrase. --live http://127.0.0.1:PORT draws a running server from the current\nproject folder instead of a scene; wait gives it time to answer.\nThe complete styled terminal-cell dump is written to stdout as JSON.");
+                println!("usage: cargo run -p awui-tui --example tui-shot -- --scene plain|showcase|codemode|… [--cols 160] [--rows 48] [--light] [--icons nerd|unicode] [--theme SCHEME.yaml] [--keys \"space,ctrl+x,e\"]\n\nSeparate key presses by commas or spaces. Named keys: enter, escape, tab,\nbacktab, arrows, pageup, pagedown, home, end, backspace, delete and space. text:some_words types\na phrase. --live http://127.0.0.1:PORT draws a running server from the current\nproject folder instead of a scene; wait gives it time to answer.\nThe complete styled terminal-cell dump is written to stdout as JSON.");
                 return Ok(());
             }
             other => return Err(format!("unknown screenshot option {other:?}")),
@@ -247,7 +259,7 @@ mod tests {
         assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 160)));
         assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#171a20"));
         assert!(text(&document).contains("Echo: hello there"));
-        let answer = rows.iter().flat_map(|row| row.as_array().into_iter().flatten()).find(|cell| cell["symbol"] == "E").expect("echo cell");
+        let answer = rows.iter().filter(|row| text(&json!({"cells": [row]})).contains("● Echo: hello there")).flat_map(|row| row.as_array().into_iter().flatten().skip(40)).find(|cell| cell["symbol"] == "E").expect("echo cell");
         assert_eq!(answer["style"]["fg"], json!("#f5f6f7"));
         assert!(["bold", "italic", "underline", "dim", "reversed"].iter().all(|name| answer["style"].get(name).is_some()));
     }
@@ -307,14 +319,14 @@ mod tests {
 
     #[test]
     fn keys_and_light_change_a_recorded_frame() {
-        let mut dark = run(Options { scene: Scene::Showcase, cols: 160, rows: 48, light: false, keys: "tab,space".into(), live: None }).expect("dark frame");
+        let mut dark = run(Options { scene: Scene::Showcase, cols: 160, rows: 48, light: false, keys: "tab,space".into(), live: None, icons: crate::icons::Set::Unicode, theme: None }).expect("dark frame");
         let json: Value = serde_json::from_str(&dark).expect("dump JSON");
-        assert!(text(&json).contains("Edit    src/server.ts"), "{}", text(&json));
+        assert!(text(&json).contains("Edit src/server.ts"), "{}", text(&json));
         dark.push('\n');
-        let light = run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: true, keys: String::new(), live: None }).expect("light frame");
+        let light = run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: true, keys: String::new(), live: None, icons: crate::icons::Set::Unicode, theme: None }).expect("light frame");
         let light: Value = serde_json::from_str(&light).expect("light JSON");
         assert_eq!(light.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#f2f3f6"));
         assert_eq!(light["appearance"], json!("light"));
-        assert!(run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: false, keys: "nonsense".into(), live: None }).is_err());
+        assert!(run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: false, keys: "nonsense".into(), live: None, icons: crate::icons::Set::Unicode, theme: None }).is_err());
     }
 }

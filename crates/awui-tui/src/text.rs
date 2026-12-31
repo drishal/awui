@@ -100,6 +100,22 @@ pub fn clip(text: &str, limit: usize) -> String {
     format!("{}…", text.unicode_truncate(limit - 1).0)
 }
 
+/// Cells on one row: tabs and control characters made plain, and an ellipsis where the row ends early.
+pub fn fit(cells: &[Cell], limit: usize) -> Vec<Cell> {
+    let clean = cells.iter().map(|cell| Cell { text: cell.text.replace('\t', "    ").replace(char::is_control, " "), ..cell.clone() }).collect::<Vec<_>>();
+    if clean.iter().map(|cell| width(&cell.text)).sum::<usize>() <= limit { return clean; }
+    let mut left = limit;
+    let mut out = Vec::new();
+    for mut cell in clean {
+        let wide = width(&cell.text);
+        // The last cell that fits gives one column to the ellipsis, which says there was more.
+        if wide >= left { cell.text = if wide == left { clip(&format!("{}  ", cell.text), left) } else { clip(&cell.text, left) }; out.push(cell); break; }
+        left -= wide;
+        out.push(cell);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +135,8 @@ mod tests {
         assert!(!lines.iter().flatten().any(|cell| cell.text.contains('\0')));
         assert_eq!(clip("ééé", 3), "ééé");
         assert_eq!(clip("éééé", 3), "éé…");
+        let row = |limit| fit(&[span("ab\t", Role::Muted), span("cd\0e", Role::Text)], limit).iter().map(|cell| cell.text.clone()).collect::<String>();
+        assert_eq!((row(10).as_str(), row(8).as_str(), row(6).as_str()), ("ab    cd e", "ab    c…", "ab   …"));
     }
 
     #[test]

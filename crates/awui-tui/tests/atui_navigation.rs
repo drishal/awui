@@ -59,7 +59,7 @@ fn an_open_edit_in_find_keeps_its_contents_on_real_rows() {
     let mut ui = mount_scene(Scene::Showcase);
     ui.find("src/server.ts");
     ui.enter();
-    ui.show("Edit    src/server.ts");
+    ui.show("Edit src/server.ts");
     assert!(ui.app.find.as_ref().and_then(|find| find.selected()).is_some_and(|found| found.in_work));
 }
 

@@ -100,8 +100,11 @@ fn reveal(app: &mut App, turn_id: &str) {
     let opens = folds_to_open(&folded.source, &query, |tool| said.get(&tool.id).cloned().unwrap_or_else(|| sentence(tool, &ws)));
     if !opens.iter().any(|id| id == turn_id) { scroll_to_turn(app, turn_id); return; }
     let Some(process) = folded.turns.iter().find(|turn| turn.id == turn_id).and_then(|turn| turn.process.as_ref()) else { return };
+    // A folded stretch of looks hides its calls too.
+    let groups = crate::turn_cards::arrange(process).into_iter().filter_map(|entry| match entry { crate::turn_cards::Entry::Explored { id, .. } => Some(id), _ => None }).collect::<Vec<_>>();
     let key = crate::app::shut(&process.id);
     app.open.remove(&key);
+    app.open.extend(groups);
     scroll_to_turn(app, turn_id);
 }
 
@@ -167,13 +170,14 @@ mod tests {
         app.tabs = awui_view::tabs::TabState { tabs: vec![awui_view::tabs::Tab { key: "recorded".into(), chat_id: Some("recorded".into()), title: "Recorded".into(), ..Default::default() }], active: 0 };
         app.tab_id = "recorded".into();
         app.viewport = (60, 40, 20);
+        let shows = |app: &App| app.transcript(60).iter().any(|line| line.cells.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("src/server.ts"));
         app.action(crate::input::Action::ToggleWork, 40);
-        assert!(!app.transcript(60).iter().any(|line| line.cells.iter().any(|cell| cell.text.contains("src/server.ts"))), "the run is folded first");
+        assert!(!shows(&app), "the run is folded first");
         open(&mut app);
         for character in "src/server.ts".chars() { app.action(crate::input::Action::FindChar(character), 40); }
         assert_eq!(app.find.as_ref().map(|find| find.matches.len()), Some(1), "session={} query={:?} find={:?}", app.session.is_some(), app.find.as_ref().map(|find| &find.query), app.find.as_ref().map(|find| &find.matches));
         land(&mut app);
-        assert!(app.transcript(60).iter().any(|line| line.cells.iter().any(|cell| cell.text.contains("src/server.ts"))));
+        assert!(shows(&app));
         assert!(app.visible_scroll(40, 60) < 5);
     }
 

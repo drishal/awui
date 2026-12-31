@@ -127,8 +127,8 @@ fn reasoning_icons_rename_and_failed_call_commands_act() {
     let mut app = awui_tui::shot::app(Scene::Showcase, false).expect("showcase");
     app.session.as_mut().unwrap().value["capabilities"]["supportsRename"] = json!(true);
     let mut ui = mount(app, 150, 44);
-    ui.leader('o'); assert!(ui.app.thoughts_open);
-    ui.ctrl('t'); assert!(!ui.app.thoughts_open);
+    ui.leader('o'); assert!(!ui.app.thoughts_open);
+    ui.ctrl('t'); assert!(ui.app.thoughts_open);
     ui.palette("toggle nerd");
     for _ in 0..20 {
         if ui.app.palette.as_ref().and_then(|palette| palette.selected()).is_some_and(|entry| entry.item.id == "icons") { break; }

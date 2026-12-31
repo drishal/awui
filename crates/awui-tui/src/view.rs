@@ -136,6 +136,10 @@ fn transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         match visible.face {
             Some(crate::transcript::Face::Prompt) => crate::frame::fill(frame, Rect { y, height: 1, ..paper }, app.theme.prompt),
             Some(crate::transcript::Face::Code(from)) => crate::frame::fill(frame, Rect::new(area.x + from, y, face.right().saturating_sub(area.x + from), 1), app.theme.code_bg),
+            Some(face_at @ (crate::transcript::Face::Added(from) | crate::transcript::Face::Removed(from))) => {
+                let wash = app.theme.changed(matches!(face_at, crate::transcript::Face::Added(_)));
+                crate::frame::fill(frame, Rect::new(area.x + from, y, face.right().saturating_sub(area.x + from), 1), wash);
+            }
             _ => {}
         }
         frame.render_widget(Paragraph::new(line(&app.theme, &visible.cells)), row);
@@ -149,7 +153,9 @@ fn transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         if let Some(target) = &visible.process {
             app.hits.borrow_mut().push((row, Action::Toggle(target.clone())));
-            if focused.as_deref() == Some(target.as_str()) { crate::frame::focus(frame, &app.theme, row, Rect::new(area.x + 3, y, 7, 1)); }
+            // One mark for the whole call, on its head or on the first of its rows still in view.
+            let first = at == 0 || lines.get(scroll + at - 1).is_none_or(|above| above.process.as_ref() != Some(target));
+            if first && focused.as_deref() == Some(target.as_str()) { crate::frame::focus(frame, &app.theme, row, Rect::new(area.x + 5, y, 7, 1)); }
         }
         if let Some(run) = &visible.run {
             app.hits.borrow_mut().push((Rect { width: 3, ..row }, Action::Toggle(run.clone())));
@@ -157,11 +163,10 @@ fn transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         if let Some(started) = visible.live {
             let now = crate::app::now_ms();
-            let clock = if started > 0 { format!(" · {}", awui_view::words::format_duration((now - started).max(0) as f64)) } else { String::new() };
-            let words = clip(&format!("{} running{clock}", app.activity()), crate::turn_cards::FACT);
+            let words = if now - started < 1000 { String::new() } else { clip(&awui_view::words::format_duration((now - started) as f64), crate::turn_cards::CLOCK) };
             let wide = text_width(&words) as u16;
             let end = area.x + 3 + width as u16;
-            frame.render_widget(Paragraph::new(line(&app.theme, &[span(&words, Role::Accent)])), Rect::new(end.saturating_sub(wide).max(area.x), y, wide.min(area.width), 1));
+            frame.render_widget(Paragraph::new(line(&app.theme, &[span(&words, Role::Muted)])), Rect::new(end.saturating_sub(wide).max(area.x), y, wide.min(area.width), 1));
         }
         for (x, wide, key) in &visible.actions { app.hits.borrow_mut().push((Rect::new(area.x + x, y, *wide, 1), Action::TurnKey(*key))); }
         if app.focus == Focus::Turns && visible.turn_index == Some(app.selected_turn) && !visible.cells.is_empty() {
@@ -476,10 +481,15 @@ mod tests {
         let row = |words: &str| (0..45u16).find(|&y| (0..160u16).map(|x| buffer.cell((x, y)).expect("cell").symbol()).collect::<String>().contains(words)).unwrap_or_else(|| panic!("{words}"));
         let left = |words: &str| { let y = row(words); (34..160u16).find(|&x| buffer.cell((x, y)).expect("cell").symbol() != " ").expect("ink") };
         // The band is 104 wide from column 44: marks at 45, text at 47, and the last text cell at 145.
-        assert_eq!((left("┃ showcase"), left("├ Edit"), left("● Echo: showcase"), left("8 calls"), left("fake · Echo")), (45, 45, 45, 47, 45));
-        let y = row("├ Edit");
-        assert_eq!((buffer.cell((145, y)).unwrap().symbol(), buffer.cell((146, y)).unwrap().symbol()), ("2", " "), "the fact is flush with the text's right edge");
-        assert_eq!(buffer.cell((145, y)).unwrap().style().fg, app.theme.danger);
+        assert_eq!((left("┃ showcase"), left("● Edit"), left("● Echo: showcase"), left("Σ 8 calls"), left("fake · Echo")), (45, 45, 45, 45, 45));
+        // A call is a branch, a mark and its words; what an edit changed is washed from the number column to the edge.
+        let y = row("● Edit");
+        assert_eq!([45, 47, 49].map(|x| buffer.cell((x, y)).unwrap().symbol()), ["┌", "●", "E"]);
+        assert_eq!(buffer.cell((47, y)).unwrap().style().fg, app.theme.orange);
+        for (y, added) in [(y + 1, false), (y + 2, true)] {
+            let wash = app.theme.changed(added);
+            assert!(wash.is_some() && [51, 146].iter().all(|x| buffer.cell((*x, y)).unwrap().style().bg == wash) && buffer.cell((50, y)).unwrap().style().bg != wash);
+        }
         // A sent prompt is a card like the input: air above the words, half a row under them, and no notch beside the stroke.
         let y = row("┃ showcase");
         for y in [y - 1, y] { assert!((46..147).all(|x| buffer.cell((x, y)).unwrap().style().bg == app.theme.prompt) && buffer.cell((45, y)).unwrap().symbol() == "┃", "the face runs from the stroke to the edge"); }
@@ -532,11 +542,11 @@ mod tests {
         assert!(text.contains("showcase"));
         assert!(text.contains("Echo: showcase"));
         assert!(text.contains("8 calls · ") && text.contains("2 files +"), "{text}");
-        assert!(text.contains("Edit    src/server.ts") && text.contains("Read    src/net.ts"), "every call keeps its row: {text}");
+        assert!(text.contains("Edit src/server.ts · +3 −2") && text.contains("Read src/net.ts"), "every call keeps its row: {text}");
         app.action(crate::input::Action::ToggleWork, 40);
         terminal.draw(|frame| draw(frame, &mut app)).expect("draw folded runs");
         let text = screen(&terminal);
-        assert!(!text.contains("src/net.ts") && text.contains("Enter open"), "{text}");
+        assert!(!text.contains("src/net.ts") && text.contains("› Worked 1s · 8 calls"), "{text}");
     }
     #[test]
     fn palette_and_find_draw_their_records_and_actions() {
@@ -562,7 +572,7 @@ mod tests {
         app.action(crate::input::Action::FindLand, 36);
         terminal.draw(|frame| draw(frame, &mut app)).expect("draw landed match");
         let text = screen(&terminal);
-        assert!(text.contains("Edit    src/server.ts"), "{text}");
+        assert!(text.contains("Edit src/server.ts"), "{text}");
     }
 
     #[test]

@@ -46,14 +46,16 @@ fn all_cursor_boundary_prefixes_hold_their_height_when_identical() {
 fn reasoning_fold_and_global_style_toggles_reveal_recorded_thoughts() {
     let app = awui_tui::shot::app(Scene::Showcase,false).expect("recorded thoughts");
     let mut ui = mount(app,170,56);
-    let before = ui.app.open.clone();
+    let drawn = |ui: &Ui| ui.app.transcript(110).iter().flat_map(|row| &row.cells).find(|cell| cell.text.contains("Considering")).map(|cell| cell.role);
+    assert!(ui.app.thoughts_open, "thoughts are shown unless they were hidden");
+    assert_eq!(drawn(&ui), Some(Role::Thought), "and in one grey");
     ui.leader('o');
-    assert!(ui.app.thoughts_open);
-    ui.ctrl('t');
     assert!(!ui.app.thoughts_open);
+    assert_eq!(drawn(&ui), None);
+    ui.show("Thought · hidden");
     ui.ctrl('t');
-    assert!(before.iter().all(|thought| ui.app.open.contains(thought)));
-    assert!(ui.app.transcript(110).iter().any(|row| row.cells.iter().any(|cell| cell.text.contains("Considering"))));
+    assert!(ui.app.thoughts_open);
+    assert_eq!(drawn(&ui), Some(Role::Thought));
     let quiet = ui.app.theme.colour(Role::SurfaceMuted).map(luminance).unwrap_or(0);
     let loud = ui.app.theme.colour(Role::Text).map(luminance).unwrap_or(0);
     assert!(quiet < loud * 3 / 4, "{quiet} versus {loud}");
@@ -65,7 +67,7 @@ fn frame_draws_work_answer_changed_files_and_open_process() {
     let mut ui = mount_scene(Scene::Showcase);
     let frame = ui.show("Echo: showcase");
     assert!(frame.contains("8 calls · ") && frame.contains("2 files +"));
-    assert!(frame.contains("Edit    src/server.ts") && frame.contains("Read    src/net.ts"));
+    assert!(frame.contains("Edit src/server.ts · +3 −2") && frame.contains("Read src/net.ts"));
     ui.app.action(Action::Home,30);
     assert!(!ui.app.follow);
     ui.app.action(Action::Bottom,30);
@@ -93,7 +95,7 @@ fn failed_call_reason_uses_danger_role_in_actual_open_process() {
     let failed = ToolCall { status: Status::Failed, ..ToolCall::new("run",Kind::Test,"Ran","npm run e2e").error("one failing test") };
     let process = awui_view::model::Process { id:"failed".into(),label:"Worked for 1s".into(),live:false,steps:vec![awui_view::model::Step::Tool(failed)] };
     let open = HashSet::from(["failed".into()]);
-    let rows = awui_tui::turn_cards::process(&process,&open,100,&Default::default(),false,Default::default());
+    let rows = awui_tui::turn_cards::process(&process,&awui_tui::turn_cards::Ctx { open:&open, width:100, items:&Default::default(), links:false, icons:Default::default(), thoughts:true, workspace:"" });
     assert!(rows.iter().any(|row| row.cells.iter().any(|cell| cell.role == Role::Danger && cell.text.contains("one failing test"))));
     let terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110,35)).unwrap();
     let danger = awui_tui::text::style(&awui_tui::shot::theme(false),Role::Danger,false).add_modifier(ratatui::style::Modifier::UNDERLINED);

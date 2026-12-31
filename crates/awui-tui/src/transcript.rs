@@ -4,11 +4,12 @@ use std::collections::HashSet;
 use awui_view::model::{Notice, Turn};
 use crate::text::{Cell, bold, span, wrap};
 use crate::theme::Role;
-use crate::turn_cards::{heading, process, prose, records};
+use crate::icons::Mark;
+use crate::turn_cards::{Ctx, heading, process, prose, records, tally};
 
 /// The face a whole row is painted with, apart from its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Face { Prompt, /** The half row a prompt ends on. */ PromptFoot, /** From this column of the band. */ Code(u16) }
+pub enum Face { Prompt, /** The half row a prompt ends on. */ PromptFoot, /** From this column of the band. */ Code(u16), /** A line an edit added, from this column. */ Added(u16), Removed(u16) }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Visible {
@@ -43,6 +44,10 @@ pub struct Look<'a> {
     pub images: &'a crate::images::Store,
     pub links: bool,
     pub icons: crate::icons::Set,
+    /// Whether thoughts are shown unless one was hidden by hand.
+    pub thoughts: bool,
+    /// The project's folder, which paths inside a script's calls are said against.
+    pub workspace: &'a str,
     /// The server and the chat, which is where a rendered page lives.
     pub base: &'a str,
     pub chat: &'a str,
@@ -97,9 +102,12 @@ fn turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, look: &Look, action
         rows.push(Visible { face: Some(Face::PromptFoot), ..prose(Vec::new(), "╹", Role::Accent) });
     }
     let items = raw.map(|turn| records(turn.process.iter().chain(&turn.work_after))).unwrap_or_default();
+    let ctx = Ctx { open: look.open, width, items: &items, links: look.links, icons: look.icons, thoughts: look.thoughts, workspace: look.workspace };
     let work = |rows: &mut Vec<Visible>, run: &awui_view::model::Process| {
-        for row in process(run, look.open, width, &items, look.links, look.icons) {
-            let call = row.process.clone().filter(|id| !rows.iter().rev().take(3).any(|above| above.process.as_ref() == Some(id)));
+        let mut drawn = process(run, &ctx).into_iter().peekable();
+        while let Some(row) = drawn.next() {
+            // A call's pictures follow its last row.
+            let call = row.process.clone().filter(|id| drawn.peek().is_none_or(|next| next.process.as_ref() != Some(id)));
             rows.push(row);
             let Some(item) = call.as_deref().and_then(|id| items.get(id)) else { continue };
             for (index, reference) in references(item).into_iter().enumerate() { picture(rows, &look.images.item(reference, format!("tool:{}:{index}", item.id), 2, width.saturating_sub(4) as u16, width.saturating_sub(4) as u16), look.images, None); }
@@ -128,33 +136,33 @@ fn turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, look: &Look, action
     }
     if !source.answer.is_empty() {
         gap(&mut rows);
-        rows.extend(crate::markdown::linked_rows(&source.answer, width, Role::Text, look.links).into_iter().enumerate().map(|(at, line)| prose(line, if at == 0 { "●" } else { " " }, Role::Accent)));
+        rows.extend(crate::markdown::linked_rows(&source.answer, width, Role::Text, look.links).into_iter().enumerate().map(|(at, line)| prose(line, if at == 0 { look.icons.mark(Mark::Answer) } else { " " }, Role::Accent)));
     }
     if let Some(run) = source.work_after.as_ref().filter(|run| !run.steps.is_empty()) { gap(&mut rows); work(&mut rows, run); }
     let notices = source.errors.iter().chain(&source.after).filter(|notice| notice.fallback.is_none()).collect::<Vec<_>>();
     if !notices.is_empty() { gap(&mut rows); }
-    for notice in &notices { rows.extend(told(notice, width)); }
+    for notice in &notices { rows.extend(told(notice, width, look.icons)); }
     if let Some(error) = source.answer_error.as_deref().filter(|error| notices.is_empty() && !error.is_empty()) {
         gap(&mut rows);
-        rows.extend(wrap(&[span(error, Role::Danger)], width).into_iter().enumerate().map(|(at, line)| prose(line, if at == 0 { "!" } else { " " }, Role::Danger)));
+        rows.extend(wrap(&[span(error, Role::Danger)], width).into_iter().enumerate().map(|(at, line)| prose(line, if at == 0 { look.icons.mark(Mark::Failed) } else { " " }, Role::Danger)));
     }
     if let Some(actions) = actions { gap(&mut rows); rows.push(action_row(actions)); }
     else if !source.running {
-        let cells = summary(source, raw);
-        if !cells.is_empty() { gap(&mut rows); rows.push(prose(crate::sheet::split(cells, "", Role::Muted, width), " ", Role::Muted)); }
+        let cells = summary(source, raw, &ctx);
+        if !cells.is_empty() { gap(&mut rows); rows.push(prose(crate::sheet::split(cells, "", Role::Muted, width), "Σ", Role::Muted)); }
     }
     if look.open.contains(&format!("files:{}", source.id)) { rows.extend(crate::turn_changes::rows(source, width).into_iter().map(|line| prose(line, " ", Role::Muted))); }
     rows
 }
 
-fn told(notice: &Notice, width: usize) -> Vec<Visible> {
-    let (mark, role) = match notice.level.as_str() { "error" => ("!", Role::Danger), "warning" => ("!", Role::Warn), _ => ("·", Role::Muted) };
-    wrap(&[span(&notice.text, role)], width).into_iter().enumerate().map(|(at, line)| prose(line, if at == 0 { mark } else { " " }, role)).collect()
+fn told(notice: &Notice, width: usize, icons: crate::icons::Set) -> Vec<Visible> {
+    let (mark, role) = match notice.level.as_str() { "error" => (Mark::Failed, Role::Danger), "warning" => (Mark::Failed, Role::Warn), _ => (Mark::Notice, Role::Muted) };
+    wrap(&[span(&notice.text, role)], width).into_iter().enumerate().map(|(at, line)| prose(line, if at == 0 { icons.mark(mark) } else { " " }, role)).collect()
 }
 
 /// `3 calls · 12s · 1 file +2 −1`: what the turn measured, once.
-fn summary(source: &Turn, raw: Option<&awui_view::turns::Turn>) -> Vec<Cell> {
-    let calls = source.process.iter().chain(&source.work_after).map(|run| run.tool_count()).sum::<usize>();
+fn summary(source: &Turn, raw: Option<&awui_view::turns::Turn>, ctx: &Ctx) -> Vec<Cell> {
+    let calls = source.process.iter().chain(&source.work_after).map(|run| tally(run, ctx.items).calls).sum::<usize>();
     let took = raw.and_then(|raw| awui_view::turn_time::timing_label(&awui_view::turn_time::turn_timing(&with_tool_clock(raw), None))).and_then(|label| label.split(" · ").next().map(str::to_owned));
     let mut parts = Vec::new();
     if calls > 0 { parts.push(vec![span(&format!("{calls} {}", if calls == 1 { "call" } else { "calls" }), Role::Muted)]); }
@@ -201,7 +209,7 @@ mod tests {
     fn text(rows: &[Visible]) -> Vec<String> { rows.iter().map(|row| row.cells.iter().map(|cell| cell.text.as_str()).collect::<String>().trim_end().to_owned()).collect() }
     fn drawn(value: &Value, open: &HashSet<String>, width: usize, picked: Option<(usize, Vec<(char, &'static str)>)>) -> Vec<Visible> {
         let folded = fold(value);
-        rows(&folded.turns, &folded.source, &Look { open, width, picked, images: &crate::images::Store::offline(), links: false, icons: Default::default(), base: "http://server", chat: "c" })
+        rows(&folded.turns, &folded.source, &Look { open, width, picked, images: &crate::images::Store::offline(), links: false, icons: crate::icons::Set::Unicode, thoughts: true, workspace: "", base: "http://server", chat: "c" })
     }
 
     #[test]
@@ -211,12 +219,11 @@ mod tests {
         let lines = text(&rows);
         assert_eq!(lines[..4], [" ┃", " ┃ showcase", " ╹", ""], "{lines:#?}");
         assert_eq!(rows[..3].iter().map(|row| row.face).collect::<Vec<_>>(), [Some(Face::Prompt), Some(Face::Prompt), Some(Face::PromptFoot)]);
-        assert!(lines.iter().any(|line| line.contains("├ Edit    src/server.ts")), "{lines:#?}");
+        assert!(lines.iter().any(|line| line.contains("Edit src/server.ts · +3 −2")), "{lines:#?}");
         assert!(lines.iter().any(|line| line.starts_with(" ● Echo: showcase")), "{lines:#?}");
         assert!(lines.last().is_some_and(|line| line.contains("8 calls · ") && line.contains("2 files +")), "{lines:#?}");
         assert!(lines.windows(2).all(|pair| !(pair[0].is_empty() && pair[1].is_empty())), "one blank at a time: {lines:#?}");
         assert!(lines.iter().all(|line| crate::text::width(line) <= 102), "{lines:#?}");
-        assert!(lines.iter().all(|line| !line.contains(['╭', '╰', '│'])), "no boxes: {lines:#?}");
         let id = fold(&value).turns[0].id.clone();
         assert!(text(&drawn(&value, &HashSet::from([format!("files:{id}")]), 99, None)).len() == lines.len() + 2, "f lists the two files");
     }
@@ -235,7 +242,7 @@ mod tests {
         let code = rows.iter().map(|row| row.face == Some(Face::Code(3))).collect::<Vec<_>>();
         assert_eq!(code.iter().filter(|face| **face).count(), 4, "label, two lines and the blank between them: {lines:#?}");
         assert!(lines.iter().all(|line| crate::text::width(line) <= 35), "{lines:#?}");
-        assert_eq!(lines.last().map(String::as_str), Some("   5.4s"), "the turn's own measured time");
+        assert_eq!(lines.last().map(String::as_str), Some(" Σ 5.4s"), "the turn's own measured time");
     }
 
     #[test]

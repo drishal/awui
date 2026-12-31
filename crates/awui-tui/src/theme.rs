@@ -28,6 +28,16 @@ pub enum Role {
     RaisedMuted,
     RaisedBorder,
     InlineCode,
+    /// What a call looked at, and what it changed (`tool-card.css`, "Tool rows by category").
+    Info,
+    Orange,
+    /// The words of a changed line that differ, on a stronger wash of their own.
+    AddedWord,
+    RemovedWord,
+    /// Reasoning: a true grey, set apart from the answer in themes whose muted ink is nearly its text.
+    Thought,
+    /// The lines that join a call to its children.
+    Rail,
 }
 
 impl Role {
@@ -55,12 +65,19 @@ pub struct Theme {
     pub thinking: Option<Color>,
     pub link: Option<Color>,
     pub orange: Option<Color>,
+    pub info: Option<Color>,
     pub rare: Option<Color>,
     /// The one raised face: input, menus, requests. `None` below true colour, where shapes carry the layout.
     pub raised: Option<Color>,
     /// The focused row's face, and a sent prompt's: a smaller step than the input's.
     pub focused: Option<Color>,
     pub prompt: Option<Color>,
+    pub thought: Option<Color>,
+    pub rail: Option<Color>,
+    /// Strings, numbers, keywords and types, readable on the page, on a code block and on a changed line.
+    pub code: [Option<Color>; 4],
+    /// Behind the changed words of an added and of a removed line.
+    pub words: [Option<Color>; 2],
     /// Text behind an open dialog.
     pub behind: Option<Color>,
     /// The server names no theme, so these are awui's own colours.
@@ -70,10 +87,10 @@ pub struct Theme {
 /// awui's own colours, the light and dark values of `src/web/styles/tokens.css`. A server without a
 /// theme sends none, and a page without them would be one grey.
 pub fn built_in(light: bool) -> ServerTheme {
-    let values: [(&str, &str); 13] = if light {
-        [("--bg", "#f2f3f6"), ("--surface", "#ffffff"), ("--surface-2", "#e8ecf1"), ("--text", "#0f1115"), ("--muted", "#5b6472"), ("--accent", "#4176e6"), ("--ok", "#15803d"), ("--danger", "#c81e1e"), ("--warn", "#b45309"), ("--thinking", "#6d4fc2"), ("--link", "#2f5fcc"), ("--orange", "#c2410c"), ("--rare", "#8a5a00")]
+    let values: [(&str, &str); 14] = if light {
+        [("--bg", "#f2f3f6"), ("--surface", "#ffffff"), ("--surface-2", "#e8ecf1"), ("--text", "#0f1115"), ("--muted", "#5b6472"), ("--accent", "#4176e6"), ("--ok", "#15803d"), ("--danger", "#c81e1e"), ("--warn", "#b45309"), ("--thinking", "#6d4fc2"), ("--link", "#2f5fcc"), ("--orange", "#c2410c"), ("--rare", "#8a5a00"), ("--info", "#0e7490")]
     } else {
-        [("--bg", "#0e1014"), ("--surface", "#171a20"), ("--surface-2", "#22262e"), ("--text", "#f5f6f7"), ("--muted", "#979da6"), ("--accent", "#7aaaff"), ("--ok", "#4ed17e"), ("--danger", "#f87171"), ("--warn", "#f7ad31"), ("--thinking", "#b69cff"), ("--link", "#8ab6ff"), ("--orange", "#fb923c"), ("--rare", "#d29922")]
+        [("--bg", "#0e1014"), ("--surface", "#171a20"), ("--surface-2", "#22262e"), ("--text", "#f5f6f7"), ("--muted", "#979da6"), ("--accent", "#7aaaff"), ("--ok", "#4ed17e"), ("--danger", "#f87171"), ("--warn", "#f7ad31"), ("--thinking", "#b69cff"), ("--link", "#8ab6ff"), ("--orange", "#fb923c"), ("--rare", "#d29922"), ("--info", "#5ccfe6")]
     };
     ServerTheme { source: "built-in".into(), polarity: Some(if light { "light" } else { "dark" }.into()), vars: values.map(|(key, value)| (key.into(), value.into())).into(), ..Default::default() }
 }
@@ -99,26 +116,40 @@ impl Theme {
         // A reduced palette cannot hold these close greys, so it paints no face at all.
         let paint = |color: Option<Color>| color.filter(|_| depth == Depth::Truecolor);
         let ink = |color: Option<Color>| color.filter(|_| depth == Depth::Truecolor);
+        // The server measures its colours against its page and cards; here they are also words on the input and on a changed line.
+        let (ok, danger) = (colour("--ok"), colour("--danger"));
+        let muted = colour("--muted-text").or_else(|| colour("--muted"));
+        let thinking = colour("--thinking").or(accent);
+        let changed = [mix(background, ok, CHANGED), mix(background, danger, CHANGED)];
+        let code_bg = colour("--code-bg").or(prompt);
+        let word = |color| readable(color, text, &[background, surface, raised, prompt]);
+        let code = |color| readable(color, text, &[background, code_bg, changed[0], changed[1]]);
+        let words = |color| (CHANGED..=34).rev().map(|share| mix(background, color, share)).find(|face| contrast(*face, text).is_none_or(|ratio| ratio >= WORDS)).flatten();
         Theme {
             background: paint(background),
             surface: paint(surface),
             surface_2: paint(surface_2),
-            code_bg: paint(colour("--code-bg").or(prompt)),
+            code_bg: paint(code_bg),
             hairline: hairline.filter(|_| depth != Depth::Ansi16).map(|color| reduce(color, depth)),
             accent_wash: paint(accent_wash),
             text: ink(text),
-            muted: colour("--muted-text").or_else(|| colour("--muted")).filter(|_| depth != Depth::Ansi16).map(|color| reduce(color, depth)),
-            accent: accent.map(|color| reduce(color, depth)),
-            ok: colour("--ok").map(|color| reduce(color, depth)),
-            danger: colour("--danger").map(|color| reduce(color, depth)),
-            warn: colour("--warn").map(|color| reduce(color, depth)),
-            thinking: colour("--thinking").or(accent).map(|color| reduce(color, depth)),
+            muted: muted.filter(|_| depth != Depth::Ansi16).map(|color| reduce(color, depth)),
+            accent: word(accent).map(|color| if depth == Depth::Ansi16 { Color::Blue } else { reduce(color, depth) }),
+            ok: ok.map(|color| if depth == Depth::Ansi16 { Color::Green } else { reduce(color, depth) }),
+            danger: danger.map(|color| if depth == Depth::Ansi16 { Color::Red } else { reduce(color, depth) }),
+            warn: colour("--warn").map(|color| if depth == Depth::Ansi16 { Color::Yellow } else { reduce(color, depth) }),
+            thinking: word(thinking).map(|color| reduce(color, depth)),
             link: colour("--link").map(|color| reduce(color, depth)),
             orange: colour("--orange").map(|color| reduce(color, depth)),
+            info: colour("--info").map(|color| reduce(color, depth)),
             rare: colour("--rare").or(accent).map(|color| reduce(color, depth)),
             raised: paint(raised),
             focused: paint(mix(raised, accent, 16).or(raised)),
             prompt: paint(prompt),
+            thought: grey(muted, background).filter(|_| depth != Depth::Ansi16).map(|color| reduce(color, depth)),
+            rail: (1..=100).map(|share| mix(background, muted, share)).find(|rail| contrast(*rail, background).is_some_and(|ratio| ratio >= 3.0)).flatten().filter(|_| depth != Depth::Ansi16).map(|color| reduce(color, depth)),
+            code: [ok, colour("--orange"), thinking, colour("--info")].map(|color| code(color).map(|color| reduce(color, depth))),
+            words: [paint(words(ok)), paint(words(danger))],
             behind: ink(mix(background, text, 50)),
             built_in: false,
         }
@@ -144,7 +175,7 @@ impl Theme {
 
     pub fn colour(&self, role: Role) -> Option<Color> {
         match role {
-            Role::Text | Role::RaisedText | Role::InlineCode => self.text,
+            Role::Text | Role::RaisedText | Role::InlineCode | Role::CodePlain => self.text,
             Role::Muted | Role::RaisedMuted => self.muted.or(self.text),
             Role::Accent => self.accent.or(self.text),
             Role::Ok => self.ok.or(self.text),
@@ -154,11 +185,17 @@ impl Theme {
             Role::Link => self.link.or(self.accent).or(self.text),
             Role::Rare => self.rare.or(self.accent).or(self.text),
             Role::CodeComment => self.muted.or(self.text),
-            Role::CodeString => self.ok.or(self.text),
-            Role::CodeNumber => self.orange.or(self.warn).or(self.text),
-            Role::CodeKeyword => self.thinking.or(self.accent).or(self.text),
-            Role::CodeType => self.rare.or(self.accent).or(self.text),
-            Role::CodePlain => None,
+            Role::Thought => self.thought.or(self.muted).or(self.text),
+            Role::Rail => self.rail.or(self.muted).or(self.text),
+            Role::CodeString => self.code[0].or(self.ok).or(self.text),
+            Role::CodeNumber => self.code[1].or(self.orange).or(self.warn).or(self.text),
+            Role::CodeKeyword => self.code[2].or(self.thinking).or(self.accent).or(self.text),
+            Role::CodeType => self.code[3].or(self.info).or(self.link).or(self.accent).or(self.text),
+            Role::Info => self.info.or(self.link).or(self.accent).or(self.text),
+            Role::Orange => self.orange.or(self.warn).or(self.text),
+            // On its wash a changed word reads in the text colour; without one the colour has to say it.
+            Role::AddedWord => if self.background_for(role).is_some() { self.text } else { self.ok.or(self.text) },
+            Role::RemovedWord => if self.background_for(role).is_some() { self.text } else { self.danger.or(self.text) },
             Role::SurfaceText => self.text,
             Role::SurfaceMuted => self.muted.or(self.text),
             Role::SurfaceBorder | Role::RaisedBorder => self.hairline(),
@@ -169,9 +206,14 @@ impl Theme {
     pub fn background_for(&self, role: Role) -> Option<Color> {
         match role {
             Role::InlineCode => self.code_bg.or_else(|| mix_fraction(self.surface_2.or(self.surface), self.background, 0.45)),
+            Role::AddedWord => self.words[0],
+            Role::RemovedWord => self.words[1],
             _ => None,
         }
     }
+
+    /// The wash behind an added or a removed line. A reduced palette has none; the sign carries it there.
+    pub fn changed(&self, added: bool) -> Option<Color> { mix(self.background, if added { self.ok } else { self.danger }, CHANGED) }
 
     pub fn hairline(&self) -> Option<Color> { self.hairline.or_else(|| mix_fraction(self.text, self.background, 0.13)) }
 }
@@ -189,6 +231,23 @@ fn faces(page: Option<Color>, ink: Option<Color>, surface: Option<Color>, surfac
         .or_else(|| step(surface_2.filter(|_| inkward(&surface_2)), far)).or_else(|| step(ink, far)).or(surface);
     let tint = [raised, surface_2].into_iter().find(|face| inkward(face)).flatten();
     (raised, step(tint, near).or_else(|| step(ink, near)).or(raised))
+}
+
+/// How much of its colour a changed line's wash holds, and the contrast words need (WCAG AA).
+const CHANGED: u16 = 13;
+const WORDS: f64 = 4.5;
+
+/// A colour moved toward the text only as far as it takes to be read on every face it is written on.
+fn readable(color: Option<Color>, text: Option<Color>, faces: &[Option<Color>]) -> Option<Color> {
+    let clear = |ink: &Option<Color>| faces.iter().all(|face| contrast(*ink, *face).is_none_or(|ratio| ratio >= WORDS));
+    (0..=100).step_by(4).map(|share| mix(color, text, share)).find(clear).unwrap_or(text).or(color)
+}
+
+/// Reasoning's grey: as light as the muted ink but with no hue, and stepped toward the page while it stays easy to read.
+fn grey(muted: Option<Color>, page: Option<Color>) -> Option<Color> {
+    let light = luminance(muted?)?;
+    let grey = (0..=255).map(|level| Color::Rgb(level, level, level)).min_by(|a, b| (luminance(*a).unwrap_or(0.0) - light).abs().total_cmp(&(luminance(*b).unwrap_or(0.0) - light).abs()));
+    (0..=60).rev().map(|share| mix(grey, page, share)).find(|ink| contrast(*ink, page).is_some_and(|ratio| ratio >= 5.0)).flatten().or(grey).or(muted)
 }
 
 /// The WCAG contrast of two colours.
@@ -237,11 +296,12 @@ fn ansi256(r: u8, g: u8, b: u8) -> u8 {
     let gray = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
     let gray_index = (gray.saturating_sub(8) / 10).min(23) as u8;
     let gray_value = 8 + u16::from(gray_index) * 10;
+    let far = |a: u8, b: u16| u32::from(u16::from(a).abs_diff(b)).pow(2);
     let level = |value: u8| if value < 48 { 0 } else if value < 115 { 1 } else { ((u16::from(value) - 35) / 40).min(5) as u8 };
     let (ri, gi, bi) = (level(r), level(g), level(b));
-    let cube = |level: u8| if level == 1 { 95_u16 } else { 55 + 40 * u16::from(level) };
-    let cube_error = (u16::from(r).abs_diff(cube(ri))).pow(2) + (u16::from(g).abs_diff(cube(gi))).pow(2) + (u16::from(b).abs_diff(cube(bi))).pow(2);
-    let gray_error = 3 * (u16::from(r).abs_diff(gray_value)).pow(2) + 3 * (u16::from(g).abs_diff(gray_value)).pow(2) + 3 * (u16::from(b).abs_diff(gray_value)).pow(2);
+    let cube = |level: u8| if level == 0 { 0 } else { 55 + 40 * u16::from(level) };
+    let cube_error = far(r, cube(ri)) + far(g, cube(gi)) + far(b, cube(bi));
+    let gray_error = far(r, gray_value) + far(g, gray_value) + far(b, gray_value);
     if gray_error < cube_error { 232 + gray_index } else { 16 + 36 * ri + 6 * gi + bi }
 }
 
@@ -300,6 +360,7 @@ mod tests {
         assert_eq!(theme.hairline, Some(Color::Rgb(33, 33, 33)));
         assert_eq!(theme.accent_wash, Some(Color::Rgb(65, 69, 73)));
         assert_eq!(theme.colour(Role::Danger), theme.text);
+        assert_eq!(theme.colour(Role::CodePlain), theme.text, "a light page in a dark terminal would lose its plain code");
         assert_eq!(hex("#12xy00"), None);
         assert_eq!(hex("red"), None);
     }
@@ -351,6 +412,29 @@ mod tests {
         let before = named.clone();
         named.follow_terminal((255, 255, 255));
         assert_eq!(named, before, "the server's own theme wins over the terminal");
+    }
+
+    #[test]
+    fn every_word_reads_on_the_face_it_is_written_on_in_every_palette() {
+        let scheme = |colors: &str| { let mut vars = String::from("name: t\npalette:\n"); for (at, color) in colors.split(' ').enumerate() { vars += &format!("  base{at:02X}: \"{color}\"\n"); }
+            ServerTheme { vars: awui_core::theme::build_theme_vars(&awui_core::theme::parse_scheme(&vars).expect("scheme")).0.into_iter().collect(), ..Default::default() } };
+        let nord = scheme("2e3440 3b4252 434c5e 4c566a d8dee9 e5e9f0 eceff4 8fbcbb bf616a d08770 ebcb8b a3be8c 88c0d0 81a1c1 b48ead 5e81ac");
+        let latte = scheme("eff1f5 e6e9ef ccd0da bcc0cc acb0be 4c4f69 dc8a78 7287fd d20f39 fe640b df8e1d 40a02b 179299 1e66f5 8839ef dd7878");
+        let solarized = scheme("fdf6e3 eee8d5 93a1a1 839496 657b83 586e75 073642 002b36 dc322f cb4b16 b58900 859900 2aa198 268bd2 6c71c4 d33682");
+        for (name, server) in [("dark", built_in(false)), ("light", built_in(true)), ("nord", nord), ("latte", latte), ("solarized", solarized)] {
+            let theme = Theme::from_server_at(Some(&server), Depth::Truecolor);
+            let reads = |role: Role, face: Option<Color>| { let ratio = contrast(theme.colour(role), face).expect("true colours"); assert!(ratio >= WORDS, "{name}: {role:?} is {ratio:.2} on {face:?}"); };
+            for role in [Role::Text, Role::Muted, Role::Thought, Role::Accent, Role::Thinking, Role::Ok, Role::Danger, Role::Warn] { reads(role, theme.background); }
+            for role in [Role::Accent, Role::Thinking] { reads(role, theme.raised); }
+            for role in [Role::CodeString, Role::CodeNumber, Role::CodeKeyword, Role::CodeType, Role::CodePlain] { for added in [true, false] { reads(role, theme.changed(added)); } }
+            for role in [Role::AddedWord, Role::RemovedWord] { reads(role, theme.background_for(role)); }
+            assert!(matches!(theme.thought, Some(Color::Rgb(r, g, b)) if r.abs_diff(g) < 24 && g.abs_diff(b) < 24), "{name}: thoughts are grey");
+            // A colour far from every grey once overflowed the search for its nearest indexed one.
+            Theme::from_server_at(Some(&server), Depth::Ansi256);
+            let plain = Theme::from_server_at(Some(&server), Depth::Ansi16);
+            assert_eq!([Role::Ok, Role::Danger, Role::Warn].map(|role| plain.colour(role)), [Some(Color::Green), Some(Color::Red), Some(Color::Yellow)], "{name}");
+        }
+        assert_eq!((ansi256(0, 0, 0), ansi256(0x1e, 0x66, 0xf5), ansi256(255, 255, 255)), (16, 27, 231));
     }
 
     fn theme_ansi16_is_rgb(server: &ServerTheme) -> bool {
