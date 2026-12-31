@@ -39,10 +39,10 @@ pub fn cells(tops: &[(usize, Tone)], content_height: usize, view_top: usize, vie
 }
 
 /// A centred scroll target for a click, bounded to an actual scroll range.
-pub fn row_to_scroll(row: usize, rows: usize, content_height: usize, view_height: usize) -> u16 {
+pub fn row_to_scroll(row: usize, rows: usize, content_height: usize, view_height: usize) -> usize {
     let point = ((row as f64 + 0.5) / rows.max(1) as f64) * content_height as f64;
     let scroll = (point - view_height as f64 / 2.0).round() as i64;
-    scroll.clamp(0, content_height.saturating_sub(view_height) as i64) as u16
+    scroll.clamp(0, content_height.saturating_sub(view_height) as i64) as usize
 }
 
 
@@ -66,13 +66,13 @@ pub fn role(tone: Tone) -> Role { match tone { Tone::Live => Role::Accent, Tone:
 fn mark(tone: Tone) -> &'static str { match tone { Tone::Live => "*", Tone::Failed => "!", Tone::Edited => "+", Tone::Rendered => "o", Tone::Plain => " " } }
 
 /// Draw the gutter beside the same paragraph rows that `view` scrolled.
-pub fn draw(app: &crate::app::App, lines: &[Visible], area: ratatui::layout::Rect, top: u16) -> Vec<ratatui::text::Line<'static>> {
+pub fn draw(app: &crate::app::App, lines: &[Visible], area: ratatui::layout::Rect, top: usize) -> Vec<ratatui::text::Line<'static>> {
     let Some(folded) = &app.folded else { return Vec::new() };
     // Nothing scrolls, so there is nothing to map.
     if lines.len() <= area.height as usize { return Vec::new(); }
     let tones = folded.turns.iter().enumerate().map(|(at, turn)| tone(turn, folded.source.get(at))).collect::<Vec<_>>();
     let tops = starts(lines, tones.len()).into_iter().zip(tones).collect::<Vec<_>>();
-    let cells = cells(&tops, lines.len(), top as usize, area.height as usize, area.height as usize);
+    let cells = cells(&tops, lines.len(), top, area.height as usize, area.height as usize);
     cells.into_iter().map(|cell| {
         let (mark, role) = match cell.tone { Some(tone) if tone != Tone::Plain => (mark(tone), role(tone)), _ => (if cell.in_view { "│" } else { " " }, Role::Muted) };
         ratatui::text::Line::from(ratatui::text::Span::styled(mark, crate::text::style(&app.theme, role, false)))
@@ -110,7 +110,7 @@ mod geometry_tests {
         let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
         crate::minimap::jump(&mut app, area, area.bottom());
         assert!(!app.follow);
-        assert!(app.scroll <= app.transcript(crate::frame::text(area).width as usize).len().saturating_sub(area.height as usize) as u16);
+        assert!(app.scroll <= app.transcript(crate::frame::text(area).width as usize).len().saturating_sub(area.height as usize));
     }
 }
 

@@ -47,7 +47,7 @@ pub struct TabLive {
     pub session: Session,
     pub open: HashSet<String>,
     pub composer: crate::composer::Composer,
-    pub scroll: u16,
+    pub scroll: usize,
     pub follow: bool,
     pub find: Option<crate::find::Find>,
 }
@@ -143,7 +143,7 @@ pub struct App {
     pub open: HashSet<String>,
     pub selected_process: usize,
     pub focus: Focus,
-    pub scroll: u16,
+    pub scroll: usize,
     pub follow: bool,
     /// The turn C-x R selected, by its place in the chat.
     pub selected_turn: usize,
@@ -780,7 +780,7 @@ impl App {
             Action::Home => { if self.focus == Focus::Sessions { self.selected = 0; self.remember_selection(); self.process_scroll(); } else { self.follow = false; self.scroll = 0; } },
             Action::Paste(text) => self.composer.paste(&text),
             Action::Composer(edit) => self.edit(edit),
-            Action::Scroll(lines) => { let previous = if self.follow { bottom.unwrap_or(0) } else { self.scroll }; self.follow = false; self.scroll = previous.saturating_add_signed(lines.clamp(i16::MIN as i32, i16::MAX as i32) as i16); },
+            Action::Scroll(lines) => { let previous = if self.follow { bottom.unwrap_or(0) } else { self.scroll }; self.follow = false; self.scroll = previous.saturating_add_signed(lines as isize); },
             Action::Bottom => { if self.focus == Focus::Sessions { self.selected = self.rows.len().saturating_sub(1); self.remember_selection(); self.process_scroll(); } else { self.follow = true; self.scroll = 0; } },
             Action::Stop => { if self.find.is_some() { crate::find::clear(self); } else { self.stop(); } },
             Action::Approve | Action::Deny => {
@@ -805,7 +805,7 @@ impl App {
         }
         if scrolling {
             // Reaching bottom re-engages follow only after a deliberate scroll.
-            self.follow = self.visible_scroll(self.viewport.1 as usize, self.viewport.0) == self.transcript(self.viewport.0).len().saturating_sub(self.viewport.1 as usize) as u16;
+            self.follow = self.visible_scroll(self.viewport.1 as usize, self.viewport.0) == self.transcript(self.viewport.0).len().saturating_sub(self.viewport.1 as usize);
         }
         if edit { self.update_assist(); }
     }
@@ -996,9 +996,9 @@ impl App {
     }
 
     fn current_chat(&self) -> &str { self.session.as_ref().map_or("", |session| session.chat_id.as_str()) }
-    pub fn visible_scroll(&self, height: usize, width: usize) -> u16 {
+    pub fn visible_scroll(&self, height: usize, width: usize) -> usize {
         let total = self.transcript(width).len();
-        let bottom = total.saturating_sub(height) as u16;
+        let bottom = total.saturating_sub(height);
         // The stored offset is the first visible row; positive deltas move toward the bottom.
         if self.follow { bottom } else { self.scroll.min(bottom) }
     }
@@ -1294,10 +1294,10 @@ impl App {
         self.reveal(first, last, lines.len(), height as usize);
     }
     fn reveal(&mut self, first: usize, last: usize, total: usize, height: usize) {
-        let top = self.visible_scroll(height, self.viewport.0) as usize;
+        let top = self.visible_scroll(height, self.viewport.0);
         let wanted = if first < top || last + 1 - first >= height { first } else if last + 2 > top + height { last + 2 - height } else { return };
         self.follow = false;
-        self.scroll = wanted.min(total.saturating_sub(height)) as u16;
+        self.scroll = wanted.min(total.saturating_sub(height));
     }
 
     pub fn patch_choice(&mut self, patch: serde_json::Value, notice: &str) {
@@ -1828,7 +1828,7 @@ mod tests {
         app.action(Action::Bottom, 20);
         assert!(app.visible_scroll(3, 64) > 0);
         app.action(Action::Scroll(10), 20);
-        assert_eq!(app.visible_scroll(3, 64), app.transcript(64).len().saturating_sub(3) as u16);
+        assert_eq!(app.visible_scroll(3, 64), app.transcript(64).len().saturating_sub(3));
     }
 
     #[test]
@@ -1852,11 +1852,11 @@ mod tests {
         assert_eq!(app.visible_scroll(3, 48), offset);
         app.action(Action::Bottom, 3);
         assert!(app.follow);
-        assert_eq!(app.visible_scroll(3, 48), app.transcript(48).len().saturating_sub(3) as u16);
+        assert_eq!(app.visible_scroll(3, 48), app.transcript(48).len().saturating_sub(3));
         app.action(Action::Scroll(i32::MIN), 3);
-        assert!(app.visible_scroll(3, 48) <= app.transcript(48).len().saturating_sub(3) as u16);
+        assert!(app.visible_scroll(3, 48) <= app.transcript(48).len().saturating_sub(3));
         app.action(Action::Bottom, 3);
         app.action(Action::Scroll(i32::MAX), 3);
-        assert!(app.visible_scroll(3, 48) <= app.transcript(48).len().saturating_sub(3) as u16);
+        assert!(app.visible_scroll(3, 48) <= app.transcript(48).len().saturating_sub(3));
     }
 }

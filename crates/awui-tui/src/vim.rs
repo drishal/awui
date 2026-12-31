@@ -179,7 +179,7 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
             if let Some(delta) = awui_view::vim::turn_offset(&tops, top, count) {
                 app.vim.mark(top);
                 app.follow = false;
-                app.scroll = top.saturating_add(delta).max(0) as u16;
+                app.scroll = top.saturating_add(delta).max(0) as usize;
             }
         }
         VimAction::Folds { open } => {
@@ -198,7 +198,7 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
             let top = app.visible_scroll(app.viewport.1 as usize, app.viewport.0) as usize;
             let at = crate::transcript::prompt_above(&lines, top).unwrap_or(top);
             app.follow = false;
-            app.scroll = at.saturating_sub(app.viewport.1 as usize / 2) as u16;
+            app.scroll = at.saturating_sub(app.viewport.1 as usize / 2);
         }
         VimAction::Insert { open } => {
             if open == Some(true) {
@@ -226,7 +226,7 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
             if let Some(jump) = app.vim.jumps.get(at.max(0) as usize).copied().filter(|_| at >= 0) {
                 app.vim.jump_at = at;
                 app.follow = false;
-                app.scroll = jump.y.max(0) as u16;
+                app.scroll = jump.y.max(0) as usize;
             } else {
                 app.notice = if dir < 0 { "Already where the jumps began".into() } else { "Already the newest jump".into() };
             }
@@ -239,7 +239,7 @@ fn scroll(app: &mut App, lines: i64) {
     // Keep the absolute target: converting a large negative jump to the legacy i16 delta would reverse it.
     let start = if app.follow { app.visible_scroll(app.viewport.1 as usize, app.viewport.0) } else { app.scroll };
     app.follow = false;
-    app.scroll = (i64::from(start).saturating_add(lines)).clamp(0, i64::from(u16::MAX)) as u16;
+    app.scroll = (start as i64).saturating_add(lines).max(0) as usize;
 }
 
 #[cfg(test)]
@@ -318,7 +318,7 @@ mod tests {
         for name in ["z", "R"] { normal_key(&mut app, &key(name), 12); }
         assert!(app.open.len() > 1 && !app.open.iter().any(|id| id.starts_with("shut:")));
         normal_key(&mut app, &VimKey { ctrl: true, ..key("b") }, 12);
-        assert!(app.visible_scroll(12, 42) <= app.transcript(42).len().saturating_sub(12) as u16);
+        assert!(app.visible_scroll(12, 42) <= app.transcript(42).len().saturating_sub(12));
         for name in ["z", "M"] { normal_key(&mut app, &key(name), 12); }
         assert!(!app.open.is_empty() && app.open.iter().all(|id| id.starts_with("shut:")), "every run is folded and nothing inside stays open");
         let before_jump = app.visible_scroll(12, 42);
@@ -334,13 +334,13 @@ mod tests {
         assert_eq!(app.vim.mode, Mode::Insert);
         app.vim.to_normal();
         let middle = app.transcript(42).len() / 2;
-        app.scroll = middle as u16;
+        app.scroll = middle;
         app.follow = false;
         normal_key(&mut app, &key("}"), 12);
-        assert!(app.visible_scroll(12, 42) > middle as u16);
+        assert!(app.visible_scroll(12, 42) > middle);
         let next = app.visible_scroll(12, 42);
         normal_key(&mut app, &key("{"), 12);
-        assert!(app.visible_scroll(12, 42) < middle as u16 && app.visible_scroll(12, 42) > 0);
+        assert!(app.visible_scroll(12, 42) < middle && app.visible_scroll(12, 42) > 0);
         app.scroll = next;
         for _ in 0..2 { normal_key(&mut app, &key("z"), 12); }
         assert_eq!(app.visible_scroll(12, 42), next.saturating_sub(6));

@@ -83,7 +83,7 @@ fn minimap_click_and_arrow_scrolling_are_deterministic() {
     assert!(!app.follow);
     app.action(Action::Bottom, 4); assert!(app.follow);
     app.action(Action::Scroll(-3), 4); assert!(!app.follow);
-    let bottom = app.transcript(40).len().saturating_sub(4) as u16;
+    let bottom = app.transcript(40).len().saturating_sub(4);
     app.action(Action::Scroll(i32::MAX), 4); assert_eq!(app.visible_scroll(4,40),bottom);
     app.action(Action::Scroll(i32::MIN), 4); assert_eq!(app.visible_scroll(4,40),0);
 }

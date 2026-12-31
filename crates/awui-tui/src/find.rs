@@ -138,7 +138,7 @@ fn scroll_to_turn(app: &mut App, turn_id: &str) {
     let lines = app.transcript(app.viewport.0);
     let Some(first) = lines.iter().position(|line| line.turn_index == Some(index)) else { return };
     app.follow = false;
-    app.scroll = first.min(lines.len().saturating_sub(app.viewport.1 as usize)) as u16;
+    app.scroll = first.min(lines.len().saturating_sub(app.viewport.1 as usize));
 }
 
 #[cfg(test)]

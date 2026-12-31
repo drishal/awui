@@ -130,7 +130,7 @@ fn transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         Focus::Processes => app.selected_process_id(),
         _ => None,
     };
-    for (at, visible) in lines.iter().skip(scroll as usize).take(area.height as usize).enumerate() {
+    for (at, visible) in lines.iter().skip(scroll).take(area.height as usize).enumerate() {
         let y = area.y + at as u16;
         let row = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
         match visible.face {
@@ -169,8 +169,8 @@ fn transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
     // A picture's own line is its first row, which may already be above the view.
-    let above = (scroll as usize).min(crate::images::PAGE_ROWS as usize);
-    for (at, visible) in lines.iter().skip(scroll as usize - above).take(area.height as usize + above).enumerate() {
+    let above = scroll.min(crate::images::PAGE_ROWS as usize);
+    for (at, visible) in lines.iter().skip(scroll - above).take(area.height as usize + above).enumerate() {
         let Some(item) = visible.image.as_ref().filter(|item| item.height > 0) else { continue };
         let column = Rect { x: area.x + 3 + item.x, width: area.width.saturating_sub(item.x + 5), ..area };
         app.images.draw(item, at as i16 - above as i16, column, frame);
