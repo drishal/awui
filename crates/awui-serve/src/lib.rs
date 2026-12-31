@@ -639,6 +639,7 @@ mod tests {
         std::fs::create_dir_all(state.join("extensions")).unwrap();
         std::fs::write(state.join("extensions/render-html.ts"),"// last month's").unwrap();
         materialize_extensions(&state);
+        assert!(state.join("extensions/acp-flow.mjs").is_file(),"DSH's live text needs its plugin in a downloaded awui");
         for (name,bytes) in embedded_extensions::EMBEDDED_EXTENSIONS {
             assert_eq!(std::fs::read(state.join("extensions").join(name)).unwrap(),*bytes,"{name}");
         }

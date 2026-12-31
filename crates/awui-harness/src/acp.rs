@@ -11,7 +11,8 @@ use crate::context_reading::ContextReading;
 use crate::jsonrpc::{Client,In};
 use crate::types::*;
 
-pub(crate) fn extension_file(name:&str)->PathBuf{Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions").join(name)}
+#[cfg(test)]
+fn extension_file(name:&str)->PathBuf{Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions").join(name)}
 fn now()->i64{crate::chats::now_ms()}
 fn text(value:Option<&Value>)->&str{value.and_then(Value::as_str).unwrap_or("")}
 fn one(value:&str,max:usize)->String{value.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()}

@@ -52,9 +52,9 @@ fn main() {
     // carries its own client. A plain `cargo build` sets nothing and embeds
     // nothing — no unconditional heavy awui-tui compile on a server build.
     println!("cargo:rerun-if-env-changed=AWUI_TUI_BINARY");
-    // Deployed embedded binaries still load the TypeScript extension files through `-e`.
+    // Deployed embedded binaries still load the TypeScript extension files through `-e`, and DSH its flow plugin by path.
     // A debug checkout resolves those directly; a compiled runtime can materialize this map.
-    let extensions = ["rewind-to.ts","render-html.ts","orchestrate.ts","eval-python.ts","render-html-mcp.mjs","orchestrate-mcp.mjs"];
+    let extensions = ["rewind-to.ts","render-html.ts","orchestrate.ts","eval-python.ts","orchestrate-mcp.mjs","acp-flow.mjs"];
     let mut map = String::from("pub static EMBEDDED_EXTENSIONS: &[(&str, &[u8])] = &[\n");
     for name in extensions {
         let file = workspace.join("extensions").join(name);

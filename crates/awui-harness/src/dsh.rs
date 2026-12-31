@@ -283,23 +283,19 @@ impl DshAdapter {
         self.env.iter().find(|(key, value)| key == "DSH_HOME" && !value.trim().is_empty()).map(|(_, dir)| awui_core::platform::expand_home(dir, &self.home)).unwrap_or_else(|| self.home.join(".dsh"))
     }
     fn child_env(&self) -> Vec<(String, String)> { crate::launch::child_env(&self.env).into_iter().filter(|(key, _)| !key.starts_with("AWUI_")).collect() }
-    fn node(&self) -> Option<String> {
-        let env = self.child_env();
-        let configured = env.iter().find(|(key, _)| key == "NODE_BIN").map(|(_, value)| value.clone());
-        if let Some(node) = configured.filter(|node| !node.is_empty()) { return Some(node) }
-        let path_value = env.iter().find(|(key, _)| key == "PATH").map(|(_, value)| value.clone()).unwrap_or_default();
-        let path = std::env::split_paths(&path_value);
-        path.filter_map(|dir| { let node = dir.join(format!("node{}", std::env::consts::EXE_SUFFIX)); node.is_file().then_some(node) }).next().map(|path| path.to_string_lossy().into_owned())
-    }
     /// Arguments may extend the launch, never replace its ACP profile.
     fn argv(&self) -> Vec<String> { let mut args = vec!["--profile".into(), "acp".into()]; args.extend(self.args.clone()); args }
     fn flow_enabled(&self) -> bool {
         !self.state_dir.as_os_str().is_empty() && !self.flow_disabled.load(Ordering::SeqCst) && !self.env.iter().any(|(key, value)| key == "AWUI_DSH_FLOW" && value == "0")
     }
+    /// The plugin the server unpacked into its state folder, else a checkout's own: a downloaded awui has no checkout.
+    fn flow_plugin(&self) -> Option<PathBuf> {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+        [self.state_dir.join("extensions"), checkout].into_iter().map(|dir| dir.join("acp-flow.mjs")).find(|file| file.is_file())
+    }
     fn flow_patch(&self, cwd: &Path) -> Option<PathBuf> {
         if !self.flow_enabled() { return None }
-        let plugin = crate::acp::extension_file("acp-flow.mjs");
-        if !plugin.is_file() { return None }
+        let plugin = self.flow_plugin()?;
         let mut args = vec!["--profile".into(),"acp".into(),"--dump-config".into()]; args.extend(self.args.clone());
         let (ok, stdout, _) = execute(&self.command, &args, cwd, &self.child_env(), PROBE).ok()?;
         if !ok || stdout.contains("!!js ") { return None }
@@ -835,11 +831,7 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         state.flow.store(init.get("agentCapabilities").and_then(|caps| caps.get("_meta")).and_then(|meta| meta.get("acp-flow")).is_some_and(Value::is_object), Ordering::SeqCst);
         if probe.resume_session { state.resume_capable.store(true, Ordering::SeqCst); }
         if resume.is_some() && !probe.resume_session { state.ready_now(Some("This DeepSeek Harness build cannot resume ACP sessions".into())); return }
-        let mut servers = crate::tool_launch::generic_acp_servers(&tool_env, probe.mcp_http);
-        // DSH launches its bridges through a real absolute executable, not the agent's PATH.
-        if let Some(node) = adapter.node() {
-            for server in servers.iter_mut().filter(|server| server.get("command").and_then(Value::as_str) == Some("node")) { server["command"] = json!(node); }
-        }
+        let servers = crate::tool_launch::generic_acp_servers(&tool_env, probe.mcp_http);
         let method = if resume.is_some() { "session/resume" } else { "session/new" };
         let mut params = json!({"cwd":cwd.to_string_lossy(),"mcpServers":servers});
         if let Some(id) = resume.as_deref() { params["sessionId"] = json!(id); }
@@ -1037,6 +1029,16 @@ mod live {
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode(),0o100600);
             assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap()[0]["disabled"],true);
         }
+    }
+
+    #[test]
+    fn the_flow_plugin_a_downloaded_awui_unpacked_comes_first() {
+        let scene = Scene::new(&[]);
+        let unpacked = scene.adapter.state_dir.join("extensions/acp-flow.mjs");
+        assert_ne!(scene.adapter.flow_plugin().expect("a checkout has its own"), unpacked);
+        std::fs::create_dir_all(unpacked.parent().unwrap()).unwrap();
+        std::fs::write(&unpacked, "").unwrap();
+        assert_eq!(scene.adapter.flow_plugin(), Some(unpacked));
     }
 
     #[test]
