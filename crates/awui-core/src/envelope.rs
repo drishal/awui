@@ -13,6 +13,11 @@ pub const ENVELOPE_END: &str = "AWUI_BOARD_CONTROL";
 pub const MEMORY_BEGIN: &str = "<memory>\nEarlier notes for context only. Current instructions take precedence. Use the memory tool for details.";
 pub const MEMORY_END: &str = "</memory>";
 
+/// A side chat's snapshot of its parent's unfinished run, sent before the question. Whoever writes one keeps the end
+/// line out of its body.
+pub const SNAPSHOT_BEGIN: &str = "[The run in progress when this side chat was opened, as a snapshot; it is not live]";
+pub const SNAPSHOT_END: &str = "[End of the snapshot]";
+
 /// What a settled answer leaves visible: a message that is exactly one envelope carries no
 /// showable text, and any other message is shown whole.
 pub fn visible_of_envelope(text: &str) -> String {
@@ -36,10 +41,19 @@ pub fn memory_block_of(text: &str) -> Option<String> {
     }
 }
 
-/// A prompt as the person wrote it: without the envelope before it and without the recalled
-/// notes after it.
+/// The words around a side chat's snapshot; a prompt without a whole one is unchanged.
+fn without_snapshot(text: String) -> String {
+    let Some(at) = text.find(SNAPSHOT_BEGIN) else { return text };
+    match text[at..].find(SNAPSHOT_END) {
+        None => text,
+        Some(end) => format!("{}{}", &text[..at], text[at + end + SNAPSHOT_END.len()..].trim_start()),
+    }
+}
+
+/// A prompt as the person wrote it: without the envelope and a side chat's snapshot before it, and
+/// without the recalled notes after it. The snapshot goes first: a tool's output in it may quote the notes.
 pub fn visible_of_prompt(text: &str) -> String {
-    let visible = visible_of_envelope(text);
+    let visible = without_snapshot(visible_of_envelope(text));
     match memory_block_of(&visible) {
         None => visible,
         Some(block) => visible.replacen(&block, "", 1).trim_end().to_string(),
@@ -69,7 +83,7 @@ pub fn title_without_memory(title: &str) -> String {
 
 /// `visible_items` over a shared, cached transcript: copied only when a prompt in it hides something.
 pub fn visible_shared(items: std::sync::Arc<Vec<Value>>) -> std::sync::Arc<Vec<Value>> {
-    let hides = |item: &Value| item["kind"] == "user" && item["text"].as_str().is_some_and(|text| text.contains(MEMORY_BEGIN) || text.contains(ENVELOPE_BEGIN));
+    let hides = |item: &Value| item["kind"] == "user" && item["text"].as_str().is_some_and(|text| [MEMORY_BEGIN, ENVELOPE_BEGIN, SNAPSHOT_BEGIN].iter().any(|mark| text.contains(mark)));
     if items.iter().any(hides) { std::sync::Arc::new(visible_items(items.to_vec())) } else { items }
 }
 
@@ -109,6 +123,15 @@ mod tests {
         assert_eq!(visible_of_prompt(&format!("fix it\n\n{block}")), "fix it");
         assert_eq!(visible_of_prompt("what does <memory> mean in $& html </memory>"), "what does <memory> mean in $& html </memory>");
         assert!(memory_block_of("plain").is_none());
+    }
+
+    #[test]
+    fn a_side_chats_snapshot_comes_off_its_question() {
+        let snapshot = format!("{SNAPSHOT_BEGIN}\n<transcript>\ncat envelope.rs: {MEMORY_BEGIN}\n</transcript>\n{SNAPSHOT_END}");
+        assert_eq!(visible_of_prompt(&format!("{snapshot}\n\nand this one?\n\n{MEMORY_BEGIN}\n- a note\n{MEMORY_END}")), "and this one?");
+        assert_eq!(visible_of_prompt(&format!("[Side chat: read-only.]\n\n{snapshot}\n\nwhy?")), "[Side chat: read-only.]\n\nwhy?");
+        let unfinished = format!("{SNAPSHOT_BEGIN}\nquoted by a person");
+        assert_eq!(visible_of_prompt(&unfinished), unfinished);
     }
 
     #[test]

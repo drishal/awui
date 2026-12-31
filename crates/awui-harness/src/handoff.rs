@@ -382,8 +382,10 @@ pub const SIDE_READ_ONLY_LINE: &str = "[Side chat: read-only. Do not edit files 
 pub fn side_digest(items:&[Value],from:&str)->Option<String>{
     let seed=to_seed(items,None,vec![],None,None,true);
     if seed.is_empty(){return None;}
-    let text=fit_brief(&seed,from,"[The run in progress when this side chat was opened, as a snapshot; it is not live]","",8000,false,None,false).0;
-    Some(text)
+    use awui_core::envelope::{SNAPSHOT_BEGIN,SNAPSHOT_END};
+    let text=fit_brief(&seed,from,SNAPSHOT_BEGIN,"",8000-SNAPSHOT_END.len()-1,false,None,false).0;
+    // The transcript hides everything up to the end line, so output that quotes it must not end it early.
+    Some(format!("{}\n{SNAPSHOT_END}",text.trim_end().replace(SNAPSHOT_END,"[end of the snapshot]")))
 }
 
 pub fn side_brief(seed: &Seed, from: &str, project: &str, question: &str, digest: Option<&str>) -> String {

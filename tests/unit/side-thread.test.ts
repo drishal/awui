@@ -490,11 +490,12 @@ describe("how a side chat gets its context", () => {
     const busy = await started(agent, chat, "and this one?");
     expect(busy.side).toMatchObject({ contextMode: "seed", throughTurn: 1, inheritedTurns: 1 });
     const child = (t as TestApp).manager.get(busy.snapshot.chatId!);
-    await until(() => child.userTurns().length >= 1);
-    // The seeded turns came first; the new prompt is the last one, with the snapshot before the question.
-    const sent = child.userTurns().at(-1) ?? "";
-    expect(sent).toContain("The run in progress when this side chat was opened");
-    expect(sent.trimEnd().endsWith("and this one?")).toBe(true);
+    await child.waitSettled();
+    // The seeded turns came first; the new prompt is the last one. The agent got the snapshot before the question
+    // (the fake echoes what it was sent), and the transcript shows only what was asked.
+    const heard = child.snapshot().items.findLast((i) => i.kind === "assistant");
+    expect(heard?.kind === "assistant" ? heard.text : "").toMatch(/The run in progress when this side chat was opened[^]*slow second[^]*\[End of the snapshot\][^]*and this one\?/);
+    expect(child.userTurns().at(-1)).toBe("and this one?");
     // The seeded session holds the finished turn, not the parent's later one.
     const items = child.snapshot().items;
     expect(items.some((i) => i.kind === "user" && i.text === "hello side")).toBe(true);

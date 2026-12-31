@@ -3,6 +3,7 @@
 // build side lives here; the write side is per-adapter (file shape differs).
 import { BRIEFING_HEADINGS, BRIEFING_MAX_CHARS, BRIEFING_MIN_CHARS, type WriterChoice } from "../../shared/handoff.js";
 import { IMAGE_MIME_TYPES, MAX_IMAGES, MAX_MESSAGE_CHARS, type ChatItem, type ImageAttachment, type ImageMimeType, type ImageRef, type TodoItem, type ToolDiff } from "../../shared/protocol.js";
+import { SNAPSHOT_BEGIN, SNAPSHOT_END } from "../envelope.js";
 import { storedImage } from "../image-store.js";
 import { boundText, NO_RESULT_TEXT, TOOL_RECORD_MARK } from "./agent-events.js";
 
@@ -569,9 +570,6 @@ export const SIDE_DIGEST_MAX_CHARS = 8_000;
 /** A call's streamed output in that snapshot: enough to see what it was doing, not the whole result. */
 const DIGEST_TOOL_OUTPUT_CHARS = 600;
 
-/** The heading over a snapshot, so the target reads it as history and not as its own live state. */
-const DIGEST_HEAD = "[The run in progress when this side chat was opened, as a snapshot; it is not live]";
-
 /**
  * Where a side chat's parent context stops: that many of the parent's items, and the same cut as
  * a fork's user-turn count. While the parent runs, its own turn is left out, including the gap
@@ -637,13 +635,14 @@ export function sideDigest(items: ChatItem[], cut: SideCut, opts: { from: string
   const seed = toSeed(items.slice(cut.itemCount), { images: () => null, running: true });
   if (seed.turns.length === 0) return null;
   const render = (withOutput: boolean) => seed.turns.map((turn) => renderTurn(turn, opts.from, withOutput, DIGEST_TOOL_OUTPUT_CHARS, null)).join("\n\n");
-  // The budget covers the heading too, since the whole string is what a caller inserts.
-  const room = SIDE_DIGEST_MAX_CHARS - DIGEST_HEAD.length - 1;
+  // The budget covers the heading and the end line too, since the whole string is what a caller inserts.
+  const room = SIDE_DIGEST_MAX_CHARS - SNAPSHOT_BEGIN.length - SNAPSHOT_END.length - 2;
   let body = render(true);
   if (body.length > room) body = render(false);
-  if (body.length <= room) return `${DIGEST_HEAD}\n${body}`;
   const note = "\n[… the rest of this snapshot was cut]";
-  return `${DIGEST_HEAD}\n${body.slice(0, Math.max(0, room - note.length))}${note}`;
+  if (body.length > room) body = body.slice(0, Math.max(0, room - note.length)) + note;
+  // The transcript hides everything up to the end line, so output that quotes it must not end it early.
+  return `${SNAPSHOT_BEGIN}\n${body.replaceAll(SNAPSHOT_END, "[end of the snapshot]")}\n${SNAPSHOT_END}`;
 }
 
 /**

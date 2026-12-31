@@ -53,6 +53,20 @@ export function visibleOfEnvelope(text: string): string {
 export const MEMORY_BEGIN = "<memory>\nEarlier notes for context only. Current instructions take precedence. Use the memory tool for details.";
 export const MEMORY_END = "</memory>";
 
+/**
+ * A side chat's snapshot of its parent's unfinished run, sent before the question. Whoever writes one keeps the end
+ * line out of its body.
+ */
+export const SNAPSHOT_BEGIN = "[The run in progress when this side chat was opened, as a snapshot; it is not live]";
+export const SNAPSHOT_END = "[End of the snapshot]";
+
+/** The words around a side chat's snapshot; a prompt without a whole one is unchanged. */
+function withoutSnapshot(text: string): string {
+  const at = text.indexOf(SNAPSHOT_BEGIN);
+  const end = at < 0 ? -1 : text.indexOf(SNAPSHOT_END, at);
+  return end < 0 ? text : text.slice(0, at) + text.slice(end + SNAPSHOT_END.length).trimStart();
+}
+
 /** The block a sent prompt carries, or null. */
 export function memoryBlockOf(text: string): string | null {
   const at = text.indexOf(MEMORY_BEGIN);
@@ -61,9 +75,12 @@ export function memoryBlockOf(text: string): string | null {
   return end < 0 ? text.slice(at) : text.slice(at, end + MEMORY_END.length);
 }
 
-/** A prompt as the person wrote it: without the envelope before it and without the recalled notes after it. */
+/**
+ * A prompt as the person wrote it: without the envelope and a side chat's snapshot before it, and without the recalled
+ * notes after it. The snapshot goes first: a tool's output in it may quote the notes.
+ */
 export function visibleOfPrompt(text: string): string {
-  const visible = visibleOfEnvelope(text);
+  const visible = withoutSnapshot(visibleOfEnvelope(text));
   const block = memoryBlockOf(visible);
   return block === null ? visible : visible.replace(block, () => "").trimEnd();
 }

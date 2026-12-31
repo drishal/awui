@@ -179,6 +179,18 @@ async fn a_side_question_takes_a_picked_harness_model_and_level(){
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_side_question_asked_while_the_parent_works_shows_only_the_question(){
+    let app=fixture(false).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"base conversation").await;
+    let(status,_)=call(&app.base,"POST",&format!("/api/chats/{id}/messages"),Some(json!({"text":"slow second"}))).await;assert_eq!(status,202);
+    let(status,side)=call(&app.base,"POST",&format!("/api/chats/{id}/side"),Some(json!({"question":"and this one?"}))).await;assert_eq!(status,201,"{side}");assert_eq!(side["side"]["contextMode"],"seed");
+    let child=side["snapshot"]["chatId"].as_str().unwrap();settle(&app,child).await;
+    let items=app.state.chats().get(child).unwrap().items();let last=|kind:&str|items.iter().rfind(|item|item["kind"]==kind).unwrap()["text"].as_str().unwrap().to_owned();
+    // The agent was sent the run in progress; the transcript shows what the person asked.
+    let heard=last("assistant");assert!(heard.contains(awui_core::envelope::SNAPSHOT_BEGIN)&&heard.contains("slow second"),"{heard}");
+    assert_eq!(last("user"),"and this one?");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn a_side_question_carries_its_pictures_and_pastes(){
     let app=fixture(false).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"base conversation").await;let route=format!("/api/chats/{id}/side");
     let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
