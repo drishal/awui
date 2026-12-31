@@ -6,7 +6,13 @@ use serde_json::{Value,json};
 
 /// The binary that implements `awui mcp`. A test does not need to start one from PATH.
 pub fn awui_program() -> String {
-    std::env::current_exe().map_or_else(|_|"awui".into(),|path|path.to_string_lossy().into_owned())
+    std::env::current_exe().map_or_else(|_|"awui".into(),|path|on_disk(&path.to_string_lossy()))
+}
+
+/// Linux names a program whose file was replaced while it runs (an update, a rebuild) as "<path> (deleted)". The new
+/// file at that path is what a chat opened before the restart must start.
+fn on_disk(path:&str) -> String {
+    path.strip_suffix(" (deleted)").unwrap_or(path).to_string()
 }
 
 fn env_pair(env:&[(String,String)], name:&str) -> Option<String> {
@@ -91,6 +97,10 @@ mod tests {
         assert_eq!(server["args"],json!(["render"]));
         assert!(!server["command"].as_str().unwrap_or("").contains("node"));
         assert_eq!(server["env"][1]["name"],"AWUI_RENDER_TOKEN");
+    }
+    #[test]fn a_program_replaced_while_it_runs_is_started_from_its_new_file(){
+        assert_eq!(on_disk("/home/me/.local/bin/awui (deleted)"),"/home/me/.local/bin/awui");
+        assert_eq!(on_disk("/home/me/.local/bin/awui"),"/home/me/.local/bin/awui");
     }
     #[test]fn native_programs_use_own_executable_and_their_own_tokens(){
         let tools=Tools {token:"not on argv".into(),url:"http://localhost:4800/api/orchestration".into(),catalogue:None};
