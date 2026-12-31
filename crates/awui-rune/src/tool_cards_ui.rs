@@ -7,7 +7,7 @@ use rune_kit::{Select, SelectOption};
 
 use crate::State;
 use crate::fallback_settings_ui::select_menu;
-use crate::settings_ui::{SettingRow, draft_switch_enabled, edit, input, phone_rows, probe_control, setting_row, stack_row, toggle_row};
+use crate::settings_ui::{SettingRow, draft_switch_enabled, edit, input, phone_rows, probe_control, select_button, setting_row, stack_row, toggle_row, wide_select};
 
 pub const NOTE: &str = "awui reads the results of common tests, builds, linters and git by itself. For any other command, a model can read the output and write its result on the row: “41 passed”, “2 errors”. The row is drawn at once and the result follows, always in the words the command printed.";
 
@@ -97,11 +97,11 @@ pub fn settings_rows(s: &State) -> Vec<SettingRow> {
             if v.normalizer_enabled { "On: the output of such commands goes to the source below, with home paths shortened and anything that looks like a secret removed." } else { missing.unwrap_or("Off: nothing is sent and nothing is spent.") },
             editable && (v.normalizer_enabled || missing.is_none()), |d, on| d.values.normalizer_enabled = on),
         setting_row(t, "normalizer-source".into(), "Source", SOURCES.iter().find(|(known, ..)| known == source).map_or("", |(.., egress)| egress),
-            source_menu(s, source, editable).build(&s.kit, &mut Vec::new()), false),
+            select_button(s, source_menu(s, source, editable), Some(wide_select())), false),
     ];
     if is(&[Source::Agent]) {
         rows.push(setting_row(t, "normalizer-agent".into(), "Agent and model", "Agents that can open a chat which changes nothing. Without a model, the agent's own default answers.",
-            two(agent_menu(s, &v.normalizer_agent_harness, editable).build(&s.kit, &mut Vec::new()), model_menu(s, &v.normalizer_agent_harness, &v.normalizer_agent_model, editable).build(&s.kit, &mut Vec::new())), false));
+            two(select_button(s, agent_menu(s, &v.normalizer_agent_harness, editable), Some(wide_select())), select_button(s, model_menu(s, &v.normalizer_agent_harness, &v.normalizer_agent_model, editable), Some(wide_select()))), false));
     }
     if is(&[Source::OpenaiApi]) {
         rows.push(setting_row(t, "normalizer-api".into(), "Address and model", "With llama.cpp, run “llama serve -hf <model>” and enter http://127.0.0.1:9931/v1. Elsewhere, it is the address before /chat/completions. Plain http only works on your own network.",

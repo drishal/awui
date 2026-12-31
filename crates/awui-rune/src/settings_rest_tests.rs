@@ -35,6 +35,46 @@ fn write_json(socket: &mut TcpStream, status: u16, body: &str) {
     write!(socket, "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
 }
 
+/// A menu's list is mounted apart from its button, by its section's `overlay`. Voice had none: its button turned its
+/// chevron and showed nothing.
+#[test]
+fn every_settings_menu_shows_its_list() {
+    let mut seen = Vec::new();
+    for section in 0..settings_ui::section_count() {
+        let mut s = State::new();
+        s.prefs = prefs::Prefs::memory();
+        fallback_settings_ui::scene(&mut s, false);
+        s.reduced = true;
+        s.settings_kicked = true;
+        s.settings.section = section;
+        s.settings.draft.as_mut().expect("the scene's draft").values.normalizer_backend = awui_client::NormalizerBackend::Agent;
+        s.settings.draft.as_mut().expect("the scene's draft").values.normalizer_agent_harness = "claude".into();
+        let mut rt = rune::Runtime::new(s, view, (1280.0, 4000.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let menus: Vec<String> = rt.elements().iter().filter(|e| e.role == "combobox").filter_map(|e| e.key.clone()).filter(|key| key.ends_with("-trigger")).collect();
+        for key in menus {
+            let lists = |rt: &rune::Runtime<State>| rt.elements().iter().filter(|e| e.role == "option").count();
+            let before = lists(&rt);
+            let at = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.key.as_deref() == Some(key.as_str())).expect("the menu's button").rect[1];
+            for _ in 0..40 {
+                if at(&rt) < 2300.0 { break; }
+                rt.wheel(760.0, 2000.0, -100.0);
+                for _ in 0..4 { rt.frame(1.0 / 60.0); }
+            }
+            rt.click(&key);
+            for _ in 0..4 { rt.frame(1.0 / 60.0); }
+            assert!(lists(&rt) > before, "{key} opens a list");
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            for _ in 0..30 { rt.frame(1.0 / 60.0); }
+            assert_eq!(lists(&rt), before, "{key} closes on Escape");
+            seen.push(key);
+        }
+    }
+    for key in ["theme-picker", "normalizer-backend", "normalizer-agent-harness", "normalizer-agent-model", "voice-provider", "fallback-on-limit", "fallback-max-hops", "fallback-harness-0", "fallback-model-1", "instance-base"] {
+        assert!(seen.iter().any(|name| *name == format!("{key}-trigger")), "{key} was opened: {seen:?}");
+    }
+}
+
 /// The JSON body of a recorded request, split from its head, for exact request/body assertions.
 fn json_body(text: &str) -> serde_json::Value {
     let (head, body) = text.split_once("\r\n\r\n").expect("a request has a head and a body");

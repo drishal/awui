@@ -22,20 +22,21 @@ pub struct FallbackEditState {
 
 /// One settings menu: its options, what is chosen, and its open state by key (every section's, not only this one's).
 pub(crate) fn select_menu(s: &State, key: &str, options: Vec<SelectOption>, current: &str, label: String, editable: bool, change: impl Fn(&mut State, &str, &mut rune::Tx) + Clone + 'static) -> Select {
-    let width = if crate::settings_ui::phone_rows() { crate::settings_ui::narrow_control_width() } else { 220.0 };
     let open = s.settings.fallback.selects.get(key).cloned().unwrap_or_default();
     let key_owned = key.to_string();
+    let chosen = options.iter().find(|option| option.label() == current).map(|option| option.id().to_string());
     let mut pick = Select::options(key, &options)
+        .current(chosen.as_deref())
         .current_label(Some(current.to_string()))
         .label(label)
-        .width(width)
+        .menu_min_width(crate::settings_ui::wide_select())
         .open_state(&open, move |s: &mut State| s.settings.fallback.selects.entry(key_owned.clone()).or_default());
     if editable { pick = pick.on_choose(move |s: &mut State, value: &str, tx: &mut rune::Tx| change(s, value, tx)); }
     pick
 }
 
-fn select(s: &State, key: &str, options: Vec<SelectOption>, current: &str, label: String, editable: bool, change: impl Fn(&mut State, &str, &mut rune::Tx) + Clone + 'static) -> El {
-    select_menu(s, key, options, current, label, editable, change).build(&s.kit, &mut Vec::new())
+fn select(s: &State, width: Option<f32>, key: &str, options: Vec<SelectOption>, current: &str, label: String, editable: bool, change: impl Fn(&mut State, &str, &mut rune::Tx) + Clone + 'static) -> El {
+    crate::settings_ui::select_button(s, select_menu(s, key, options, current, label, editable, change), width)
 }
 
 fn model_menu(s: &State, index: usize, entry: &FallbackEntry, known: Vec<SelectOption>, editable: bool) -> Select {
@@ -44,14 +45,13 @@ fn model_menu(s: &State, index: usize, entry: &FallbackEntry, known: Vec<SelectO
     options.extend(known);
     if !model_current.is_empty() && !options.iter().any(|choice| choice.id() == model_current) { options.push(SelectOption::new(model_current, model_current)); }
     let key = format!("fallback-model-{index}");
-    let width = if crate::settings_ui::phone_rows() { crate::settings_ui::narrow_control_width() } else { 220.0 };
     let open = s.settings.fallback.selects.get(&key).cloned().unwrap_or_default();
     let key_owned = key.clone();
     let label = if model_current.is_empty() { "Harness default".to_string() } else { model_current.to_string() };
     let mut pick = Select::options(&key, &options)
         .current_label(Some(label))
         .label(format!("Fallback {} model", index + 1))
-        .width(width)
+        .menu_min_width(entry_width())
         .open_state(&open, move |s: &mut State| s.settings.fallback.selects.entry(key_owned.clone()).or_default());
     if editable {
         pick = pick.on_choose(move |s: &mut State, value: &str, _: &mut rune::Tx| {
@@ -69,10 +69,15 @@ fn ghost(t: &Theme, key: &str, glyph: crate::icons::Glyph, label: String, enable
     button.child(icon("glyph", glyph, 14.0, t.muted))
 }
 
+/// One width for everything in a fallback's block, so its menus and fields share both edges.
+fn entry_width() -> f32 {
+    if crate::settings_ui::phone_rows() { crate::settings_ui::narrow_control_width() - 24.0 } else { 220.0 }
+}
+
 fn field(s: &State, index: usize, thinking: bool, value: &TextEdit, editable: bool) -> El {
     let label = if thinking { format!("Fallback {} thinking level", index + 1) } else { format!("Fallback {} model", index + 1) };
     let placeholder = if thinking { "Default thinking level" } else { "Harness default model" };
-    let width = if crate::settings_ui::phone_rows() { crate::settings_ui::narrow_control_width() } else { 220.0 };
+    let width = entry_width();
     TextInput::new(value)
         .label(label)
         .placeholder(placeholder)
@@ -110,10 +115,10 @@ fn entries(s: &State, values: &[FallbackEntry], harnesses: &[awui_client::Harnes
         let model = if known.is_empty() {
             field(s, index, false, s.settings.fallback.models.get(index).unwrap_or(&s.settings.spare), editable && status.is_some_and(|harness| harness.capabilities.supports_model_selection))
         } else {
-            model_menu(s, index, entry, known, editable).build(&s.kit, &mut Vec::new())
+            crate::settings_ui::select_button(s, model_menu(s, index, entry, known, editable), Some(entry_width()))
         };
         let harness_label = status.map_or(entry.harness.as_str(), |harness| harness.display_name.as_str()).to_string();
-        let harness = select(s, &format!("fallback-harness-{index}"), harness_options(harnesses, entry), &harness_label, format!("Fallback {} harness", index + 1), editable, move |s: &mut State, value: &str, _tx: &mut rune::Tx| {
+        let harness = select(s, Some(entry_width()), &format!("fallback-harness-{index}"), harness_options(harnesses, entry), &harness_label, format!("Fallback {} harness", index + 1), editable, move |s: &mut State, value: &str, _tx: &mut rune::Tx| {
             crate::settings_ui::edit(s, |d| if let Some(entry) = d.values.fallbacks.chain.get_mut(index) { *entry = FallbackEntry { harness: value.to_string(), ..Default::default() }; });
             s.settings.role_models_pending.push_back(value.to_string());
             crate::settings_ui::read_pending_models(s);
@@ -136,9 +141,12 @@ fn entries(s: &State, values: &[FallbackEntry], harnesses: &[awui_client::Harnes
             sync_fields(s);
         });
         let controls = row().gap(4.0).child(up).child(down).child(remove);
-        let row = row().w_full().px(12.0).py(6.0).gap(10.0).center_y().radius(8.0).fill(t.bg).border(1.0, t.hairline())
-            .child(el().grow(1.0).min_w(0.0).child(fields))
-            .child(controls);
+        // The web's row wraps on a phone: the fields take the card's width and the buttons their own line.
+        let row = if crate::settings_ui::phone_rows() {
+            col().w_full().gap(6.0).child(fields).child(controls.w_full().justify_end())
+        } else {
+            row().w_full().gap(10.0).center_y().child(el().grow(1.0).min_w(0.0).child(fields)).child(controls)
+        }.px(12.0).py(6.0).radius(8.0).fill(t.bg).border(1.0, t.hairline());
         list = list.child(el().key(format!("fallback-row-{index}")).role("group").label(format!("Fallback {}", index + 1))
             .transition(if s.reduced_motion() { Transition::none() } else { Transition::offset(0.0, 8.0).combined(Transition::opacity()) })
             .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
@@ -172,11 +180,11 @@ pub fn settings_rows(s: &State) -> Vec<SettingRow> {
     let editable = view.editable && view.writable;
     let harnesses = s.harnesses.clone();
     let selected = match values.on_limit { FallbackOnLimit::Ask => "Ask in chat", FallbackOnLimit::Handoff => "Continue automatically", FallbackOnLimit::Wait => "Wait until reset", FallbackOnLimit::Other(ref word) => word.as_str() };
-    let mode = select(s, "fallback-on-limit", vec![SelectOption::new("ask", "Ask in chat"), SelectOption::new("handoff", "Continue automatically"), SelectOption::new("wait", "Wait until reset")], selected, "When a run reaches its usage limit".into(), editable, |s: &mut State, value: &str, _tx: &mut rune::Tx| {
+    let mode = select(s, None, "fallback-on-limit", vec![SelectOption::new("ask", "Ask in chat"), SelectOption::new("handoff", "Continue automatically"), SelectOption::new("wait", "Wait until reset")], selected, "When a run reaches its usage limit".into(), editable, |s: &mut State, value: &str, _tx: &mut rune::Tx| {
         crate::settings_ui::edit(s, |d| d.values.fallbacks.on_limit = match value { "handoff" => FallbackOnLimit::Handoff, "wait" => FallbackOnLimit::Wait, _ => FallbackOnLimit::Ask });
     });
     let hops: Vec<_> = (0..=awui_client::MAX_FALLBACK_HOPS).map(|n| SelectOption::new(n.to_string(), n.to_string())).collect();
-    let maximum = select(s, "fallback-max-hops", hops, &values.max_hops.to_string(), "Maximum handoffs".into(), editable, |s: &mut State, value: &str, _tx: &mut rune::Tx| {
+    let maximum = select(s, None, "fallback-max-hops", hops, &values.max_hops.to_string(), "Maximum handoffs".into(), editable, |s: &mut State, value: &str, _tx: &mut rune::Tx| {
         crate::settings_ui::edit(s, |d| d.values.fallbacks.max_hops = value.parse().unwrap_or(2));
     });
     let copy = crate::controls::switch_enabled(s, "fallback-copy".into(), values.how == FallbackHow::Copy, "Copy full transcript", editable, |s| {
@@ -221,7 +229,7 @@ pub fn overlay(s: &State, layer: &mut Vec<El>) {
             s.settings.role_models_pending.push_back(value.to_string());
             crate::settings_ui::read_pending_models(s);
             sync_fields(s);
-        }).build_overlay(&s.kit, layer);
+        }).menu_min_width(entry_width()).build_overlay(&s.kit, layer);
         let known: Vec<SelectOption> = s.settings.role_models.get(&entry.harness).and_then(|models| models.as_ref().ok()).map(|models| models.iter().map(|model| SelectOption::new(model, model)).collect()).unwrap_or_default();
         if !known.is_empty() { model_menu(s, index, entry, known, editable).build_overlay(&s.kit, layer); }
     }

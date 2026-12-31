@@ -138,7 +138,7 @@ pub(crate) fn theme_options(s: &State) -> Vec<awui_view::themes::ThemeOption> {
     awui_view::themes::theme_options(s.appearance.library.as_ref().map(view_entries).as_deref())
 }
 
-fn theme_row(s: &State, layer: &mut Vec<El>) -> El {
+fn theme_menu(s: &State) -> Select {
     let options = theme_options(s);
     let key = selected_key(s);
     let current = options.iter().find(|option| option.key == key).map(|option| option.label.clone()).unwrap_or_else(|| {
@@ -148,9 +148,10 @@ fn theme_row(s: &State, layer: &mut Vec<El>) -> El {
     let current = if matches!(s.settings.draft.as_ref().and_then(|draft| draft.values.theme.as_ref()), Some(ThemeChoice::Base16)) { "base16".to_string() } else { current };
     let options: Vec<SelectOption> = options.into_iter().map(|option| SelectOption::new(option.key, option.label)).collect();
     Select::options("theme-picker", &options)
+        .current(Some(key.as_str()))
         .current_label(Some(current))
         .label("Theme")
-        .width(if crate::settings_ui::phone_rows() { f32::INFINITY } else { SELECT_W })
+        .menu_min_width(220.0)
         .open_state(&s.appearance.theme_select, |s: &mut State| &mut s.appearance.theme_select)
         .on_choose(|s, choice, _| {
             if let Some(option) = theme_options(s).into_iter().find(|option| option.key == choice) {
@@ -159,12 +160,11 @@ fn theme_row(s: &State, layer: &mut Vec<El>) -> El {
                 crate::settings_ui::edit(s, |draft| { draft.values.theme = Some(choice); draft.values.theme_scheme = None; });
             }
         })
-        .build(&s.kit, layer)
 }
 
 /// Publish the select's listbox to the real window layer. A temporary vector would close it.
 pub fn overlay(s: &State, layer: &mut Vec<El>) {
-    if s.settings.open && s.settings.section == crate::settings_ui::section_at("look") && s.settings.draft.is_some() { theme_row(s, layer); }
+    if s.settings.open && s.settings.section == crate::settings_ui::section_at("look") && s.settings.draft.is_some() { theme_menu(s).build_overlay(&s.kit, layer); }
 }
 
 fn scale_control(s: &State) -> El {
@@ -203,7 +203,7 @@ pub(crate) fn rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
         _ => "A run's calls grouped as one card, with a mark per call and an opened call's output under it.",
     };
     vec![
-        setting_row(s, "theme".into(), "Theme", &theme_hint, |_| theme_row(s, &mut Vec::new())),
+        setting_row(s, "theme".into(), "Theme", &theme_hint, |_| crate::settings_ui::select_button(s, theme_menu(s), None)),
         crate::settings_ui::stack_row(t, "schemes".into(), "Schemes", "base16 and base24 themes, kept in ~/.config/awui/themes. Choosing one makes the theme base16.", schemes(s), false),
         setting_row(s, "text-size".into(), "Chat text size", "The conversation and the composer; menus keep their size.", |_| scale_control(s)),
         segmented_row(s, "width", "Chat width", match values.chat_width { Some(ChatWidth::Wide) => "A 1400px column, for wide code and tables.".into(), Some(ChatWidth::Full) => "The whole pane, edge to edge.".into(), _ => "A 960px column, easy to read.".into() }, &["Comfortable", "Wide", "Full"], match values.chat_width { Some(ChatWidth::Wide) => 1, Some(ChatWidth::Full) => 2, _ => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.chat_width = (i > 0).then(|| [ChatWidth::Wide, ChatWidth::Full][i - 1].clone()))),

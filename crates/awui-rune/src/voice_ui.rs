@@ -40,8 +40,6 @@ pub struct VoiceState {
     pub mode: Option<VoiceMode>,
     /// The saved language, for the request.
     pub language: String,
-    /// The Settings → Voice provider select's open state.
-    pub provider_select: rune_kit::SelectState,
     /// Whether this session may write a chat (`grants` is empty or includes `chat.write`), as the web gates the mic.
     pub can_write: bool,
     /// The chord is down: its key repeats, which carry no mark of their own, do nothing.
@@ -92,7 +90,7 @@ impl Reading {
 }
 
 impl Default for VoiceState {
-    fn default() -> Self { Self { active: None, mode: None, language: String::new(), provider_select: Default::default(), can_write: true, chord_held: false, pointer_held: false, fake: false, speak: false, reading: None, flight: None, landed: false, bars: Default::default(), beat: 0, due: 0.0, settled: None, face: [0.0; 4] } }
+    fn default() -> Self { Self { active: None, mode: None, language: String::new(), can_write: true, chord_held: false, pointer_held: false, fake: false, speak: false, reading: None, flight: None, landed: false, bars: Default::default(), beat: 0, due: 0.0, settled: None, face: [0.0; 4] } }
 }
 
 impl VoiceState {
@@ -602,6 +600,27 @@ fn voice_editable(s: &State) -> bool {
     view.editable && view.writable && view.server.launch_editable.unwrap_or(view.editable)
 }
 
+/// Where recordings go: one menu for the row's button and for the list `overlay` puts on the window.
+fn provider_menu(s: &State, current: Option<VoiceProvider>, editable: bool) -> rune_kit::Select {
+    let options = [("", "Off"), ("openai-compatible", "OpenAI-compatible"), ("whisper-cli", "Local whisper-cli")].map(|(id, name)| rune_kit::SelectOption::new(id, name)).to_vec();
+    let name = match current { None => "Off", Some(VoiceProvider::OpenaiCompatible) => "OpenAI-compatible", Some(VoiceProvider::WhisperCli) => "Local whisper-cli" };
+    crate::fallback_settings_ui::select_menu(s, "voice-provider", options, name, "Voice provider".into(), editable, |s: &mut State, choice: &str, _: &mut Tx| {
+        let chosen = match choice {
+            "openai-compatible" => Some(VoiceProvider::OpenaiCompatible),
+            "whisper-cli" => Some(VoiceProvider::WhisperCli),
+            _ => None,
+        };
+        crate::settings_ui::edit(s, |d| d.values.voice_provider = chosen);
+    })
+}
+
+/// The provider menu's open list, on the window layer: built with its row, it would be dropped.
+pub fn overlay(s: &State, layer: &mut Vec<El>) {
+    if !s.settings.open || s.settings.section != crate::settings_ui::section_at("voice") { return; }
+    let Some(draft) = s.settings.draft.as_ref() else { return };
+    provider_menu(s, draft.values.voice_provider, voice_editable(s)).build_overlay(&s.kit, layer);
+}
+
 /// The Settings → Voice rows, with the web's fields and words (`SettingsDialog.tsx` 1237-1277).
 pub fn settings_rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
     let t = &s.theme;
@@ -617,33 +636,8 @@ pub fn settings_rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
         if secure { field = field.secure(); }
         dim(field.build(&s.kit).key(key.to_string()))
     };
-    let picker = {
-        let options = vec![
-            rune_kit::SelectOption::new("", "Off"),
-            rune_kit::SelectOption::new("openai-compatible", "OpenAI-compatible"),
-            rune_kit::SelectOption::new("whisper-cli", "Local whisper-cli"),
-        ];
-        let current = match provider { None => "Off", Some(VoiceProvider::OpenaiCompatible) => "OpenAI-compatible", Some(VoiceProvider::WhisperCli) => "Local whisper-cli" };
-        let width = if crate::settings_ui::phone_rows() { crate::settings_ui::narrow_control_width() } else { 220.0 };
-        let mut pick = rune_kit::Select::options("voice-provider", &options)
-            .current_label(Some(current))
-            .label("Voice provider")
-            .width(width)
-            .open_state(&s.voice.provider_select, |s: &mut State| &mut s.voice.provider_select);
-        if editable {
-            pick = pick.on_choose(|s: &mut State, choice: &str, _| {
-                let chosen = match choice {
-                    "openai-compatible" => Some(VoiceProvider::OpenaiCompatible),
-                    "whisper-cli" => Some(VoiceProvider::WhisperCli),
-                    _ => None,
-                };
-                crate::settings_ui::edit(s, |d| d.values.voice_provider = chosen);
-            });
-        }
-        pick.build(&s.kit, &mut Vec::new())
-    };
     let mut rows = vec![
-        crate::settings_ui::setting_row(t, "voice-provider".into(), "Provider", "Choose where awui sends microphone recordings for transcription.", picker, false),
+        crate::settings_ui::setting_row(t, "voice-provider".into(), "Provider", "Choose where awui sends microphone recordings for transcription.", crate::settings_ui::select_button(s, provider_menu(s, provider, editable), Some(crate::settings_ui::wide_select())), false),
     ];
     match provider {
         Some(VoiceProvider::OpenaiCompatible) => {

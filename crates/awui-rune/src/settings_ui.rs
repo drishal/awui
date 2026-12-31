@@ -50,6 +50,9 @@ pub(crate) fn section_at(key: &str) -> usize {
     SECTIONS.iter().position(|(id, _, _)| *id == key).unwrap_or(0)
 }
 
+#[cfg(test)]
+pub(crate) fn section_count() -> usize { SECTIONS.len() }
+
 /// Restore the last valid named rail section. The web keeps the same per-browser key.
 pub(crate) fn restore_section(s: &mut State) {
     if let Some(key) = s.prefs.value("settingsSection").as_str() {
@@ -677,6 +680,21 @@ fn label_width(text: &str) -> f32 {
 
 pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], chosen: usize, width: Option<f32>, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     segmented_slots(t, key, options, chosen, width, 4.0, enabled, on_pick)
+}
+
+/// A settings menu's button with the web's `.select-trigger` face: a tinted pill sized to its choice, or `width`
+/// across with the chevron at its end. The kit's inline select is bare text at rest and
+/// ignores `width`. Its open list is not here: a section's `overlay` puts that on the window layer.
+pub(crate) fn select_button(s: &State, select: rune_kit::Select, width: Option<f32>) -> El {
+    let t = &s.theme;
+    let button = select.build_trigger(&s.kit).h(32.0).pl(12.0).pr(10.0).gap(6.0).radius(10.0).fill(t.hover()).hover(t.active());
+    match width { Some(width) => button.w(width).justify_between(), None => button }
+}
+
+/// The web's width for a menu whose choice is the row's one value (Voice's provider, the tool cards' source).
+/// On a phone it takes the row.
+pub(crate) fn wide_select() -> f32 {
+    if phone_rows() { narrow_control_width() } else { 240.0 }
 }
 
 /// The choice exactly as wide as `width`, for one that shares both edges with the rows under it.

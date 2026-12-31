@@ -345,6 +345,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::instances_ui::overlay(s, &mut layer);
         crate::fallback_settings_ui::overlay(s, &mut layer);
         crate::tool_cards_ui::overlay(s, &mut layer);
+        crate::voice_ui::overlay(s, &mut layer);
         crate::remote_ui::presence_menu(s, &mut layer);
     }
     // The theme editor ports to the body on the web, over Settings: it layers last of the settings faces.

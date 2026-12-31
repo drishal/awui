@@ -153,23 +153,22 @@ fn hint(t: &Theme, words: String) -> El {
 /// The list and the add form, under the Instances row's words.
 /// The web's compact harness picker (`Select`, not a segmented control): eight built-ins cannot share one
 /// row on a phone. The overlay mounts on the window layer through `overlay` when the list is open.
-fn base_select(s: &State, layer: &mut Vec<El>, editable: bool) -> El {
+fn base_select(s: &State, editable: bool) -> rune_kit::Select {
     let offered = bases(s);
     let chosen = s.settings.add.base.clone().unwrap_or_else(|| offered.first().map(|(id, _)| id.clone()).unwrap_or_default());
     let options: Vec<rune_kit::SelectOption> = offered.iter().map(|(id, name)| rune_kit::SelectOption::new(id.clone(), name.clone())).collect();
     let current = offered.iter().find(|(id, _)| *id == chosen).map(|(_, name)| name.clone()).unwrap_or_else(|| chosen.clone());
-    let width = if crate::ui::narrow() { crate::settings_ui::narrow_control_width() } else { 240.0 };
     rune_kit::Select::options("instance-base", &options)
+        .current(Some(chosen.as_str()))
         .current_label(Some(current))
         .label("Harness to copy")
-        .width(width)
+        .menu_min_width(220.0)
         .open_state(&s.settings.instance_base_select, |s: &mut State| &mut s.settings.instance_base_select)
         .on_choose(move |s: &mut State, id: &str, _| {
             if editable {
                 s.settings.add.base = Some(id.to_string());
             }
         })
-        .build(&s.kit, layer)
 }
 
 /// Publish the picker's listbox to the window layer while it is open (a local layer would close it).
@@ -181,7 +180,7 @@ pub fn overlay(s: &State, layer: &mut Vec<El>) {
         let view = draft.view();
         view.server.launch_editable.unwrap_or(view.editable)
     }).unwrap_or(false);
-    base_select(s, layer, editable);
+    base_select(s, editable).build_overlay(&s.kit, layer);
 }
 
 pub fn editor(s: &State, editable: bool) -> El {
@@ -239,7 +238,7 @@ pub fn editor(s: &State, editable: bool) -> El {
 
     if !offered.is_empty() {
         let chosen = s.settings.add.base.clone().unwrap_or_else(|| offered[0].0.clone());
-        let base_pick = base_select(s, &mut Vec::new(), editable);
+        let base_pick = crate::settings_ui::select_button(s, base_select(s, editable), None);
         let ready = editable && !s.settings.add.name.text.trim().is_empty() && !s.settings.add.folder.text.trim().is_empty();
         let name = TextInput::new(&s.settings.add.name)
             .label("New instance name")
