@@ -143,8 +143,6 @@ fn transcript(frame: &mut Frame, app: &mut App, area: Rect) {
             _ => {}
         }
         frame.render_widget(Paragraph::new(line(&app.theme, &visible.cells)), row);
-        // Over the row's own text, whose gap after the stroke would leave a notch in the half row.
-        if visible.face == Some(crate::transcript::Face::PromptFoot) { crate::frame::foot(frame, Rect { y, height: 1, ..paper }, app.theme.prompt); }
         let mut x = area.x;
         for cell in &visible.cells {
             let width = text_width(&cell.text) as u16;
@@ -490,10 +488,9 @@ mod tests {
             let wash = app.theme.changed(added);
             assert!(wash.is_some() && [51, 146].iter().all(|x| buffer.cell((*x, y)).unwrap().style().bg == wash) && buffer.cell((50, y)).unwrap().style().bg != wash);
         }
-        // A sent prompt is a card like the input: air above the words, half a row under them, and no notch beside the stroke.
+        // A sent prompt is a card like the input: a row of air above the words and one under them.
         let y = row("┃ showcase");
-        for y in [y - 1, y] { assert!((46..147).all(|x| buffer.cell((x, y)).unwrap().style().bg == app.theme.prompt) && buffer.cell((45, y)).unwrap().symbol() == "┃", "the face runs from the stroke to the edge"); }
-        assert!((46..147).all(|x| buffer.cell((x, y + 1)).unwrap().symbol() == "▀" && buffer.cell((x, y + 1)).unwrap().style().fg == app.theme.prompt));
+        for y in [y - 1, y, y + 1] { assert!((46..147).all(|x| buffer.cell((x, y)).unwrap().style().bg == app.theme.prompt) && buffer.cell((45, y)).unwrap().symbol() == "┃", "the face runs from the stroke to the edge"); }
     }
 
     #[test]

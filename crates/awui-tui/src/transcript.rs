@@ -9,7 +9,7 @@ use crate::turn_cards::{Ctx, heading, process, prose, records, tally};
 
 /// The face a whole row is painted with, apart from its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Face { Prompt, /** The half row a prompt ends on. */ PromptFoot, /** From this column of the band. */ Code(u16), /** A line an edit added, from this column. */ Added(u16), Removed(u16) }
+pub enum Face { Prompt, /** From this column of the band. */ Code(u16), /** A line an edit added, from this column. */ Added(u16), Removed(u16) }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Visible {
@@ -91,7 +91,7 @@ fn turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, look: &Look, action
     // One blank between the prompt, the work, the answer and the summary; none inside them.
     let gap = |rows: &mut Vec<Visible>| if rows.last().is_some_and(|row| *row != Visible::default()) { rows.push(Visible::default()); };
     if !source.prompt.is_empty() {
-        // The input's own card: a stroke, a row of air over the words and half a row under them.
+        // The input's own card: a stroke, a row of air over the words and one under them.
         rows.push(Visible { face: Some(Face::Prompt), ..prose(Vec::new(), STROKE, Role::Accent) });
         for line in crate::markdown::rows(&source.prompt, width, Role::Text) { rows.push(Visible { face: Some(Face::Prompt), ..prose(line, STROKE, Role::Accent) }); }
         let id = raw.and_then(|turn| turn.prompt.as_ref()).map(|prompt| prompt.id.as_str()).unwrap_or_default();
@@ -99,7 +99,7 @@ fn turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, look: &Look, action
             let reference = crate::images::Reference { id: image.id.clone(), mime_type: image.mime_type.clone() };
             picture(&mut rows, &look.images.item(reference, format!("prompt:{id}:{index}:{}", image.id), 0, width as u16, crate::images::MAX_COLS), look.images, Some(Face::Prompt));
         }
-        rows.push(Visible { face: Some(Face::PromptFoot), ..prose(Vec::new(), "╹", Role::Accent) });
+        rows.push(Visible { face: Some(Face::Prompt), ..prose(Vec::new(), STROKE, Role::Accent) });
     }
     let items = raw.map(|turn| records(turn.process.iter().chain(&turn.work_after))).unwrap_or_default();
     let ctx = Ctx { open: look.open, width, items: &items, links: look.links, icons: look.icons, thoughts: look.thoughts, workspace: look.workspace };
@@ -217,8 +217,8 @@ mod tests {
         let value: Value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).unwrap();
         let rows = drawn(&value, &HashSet::new(), 99, None);
         let lines = text(&rows);
-        assert_eq!(lines[..4], [" ┃", " ┃ showcase", " ╹", ""], "{lines:#?}");
-        assert_eq!(rows[..3].iter().map(|row| row.face).collect::<Vec<_>>(), [Some(Face::Prompt), Some(Face::Prompt), Some(Face::PromptFoot)]);
+        assert_eq!(lines[..4], [" ┃", " ┃ showcase", " ┃", ""], "{lines:#?}");
+        assert_eq!(rows[..3].iter().map(|row| row.face).collect::<Vec<_>>(), [Some(Face::Prompt), Some(Face::Prompt), Some(Face::Prompt)]);
         assert!(lines.iter().any(|line| line.contains("Edit src/server.ts · +3 −2")), "{lines:#?}");
         assert!(lines.iter().any(|line| line.starts_with("   Echo: showcase")), "{lines:#?}");
         assert!(lines.last().is_some_and(|line| line.contains("8 calls · ") && line.contains("2 files +")), "{lines:#?}");
@@ -236,7 +236,7 @@ mod tests {
         ]});
         let rows = drawn(&value, &HashSet::new(), 32, None);
         let lines = text(&rows);
-        assert_eq!(lines[..4], [" ┃", " ┃ explain", " ┃ in two lines", " ╹"]);
+        assert_eq!(lines[..4], [" ┃", " ┃ explain", " ┃ in two lines", " ┃"]);
         assert!(rows[..3].iter().all(|row| row.face == Some(Face::Prompt)), "the prompt's face covers every line");
         assert!(lines.contains(&"   Heading".into()), "{lines:#?}");
         let code = rows.iter().map(|row| row.face == Some(Face::Code(3))).collect::<Vec<_>>();
