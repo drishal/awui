@@ -44,7 +44,7 @@ The agent CLIs you use are installed and logged in separately; a missing one sho
 
 ### Updating
 
-`awui update` installs the latest release, and `./setup.sh --update` in a checkout builds the latest commits. On Linux you can go from either to the other: see [the install guide](docs/install.md#updating).
+`awui update` installs the latest release, `awui update edge` the latest commit that passed its checks, and `./setup.sh --update` builds a checkout's newest commit. On Linux you can go from any of them to another: see [the install guide](docs/install.md#updating).
 
 ### Desktop client (optional)
 

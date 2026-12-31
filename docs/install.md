@@ -217,11 +217,12 @@ then restart. Other devices get a sign-in form; this machine still opens directl
 
 ```bash
 awui update            # the latest release (Linux)
+awui update edge       # the latest commit that passed every check, already built
 awui update 0.1.0      # one release by its number, also to go back; 0.1.0 is the first it can install
-./setup.sh --update    # in a checkout: the latest commits, built here
+./setup.sh --update    # in a checkout: the newest commit, built here
 ```
 
-Each takes over from the other. `awui update` replaces the `awui` in `~/.local/bin`, whether `install service` copied it there or `setup.sh` linked it, with `awui-tui` and, when it is there, `awui-rune`, so all of them come from the same release. `./setup.sh --update` links them to the checkout's build again. Settings and chats are the same files either way. An older awui may not know a setting that a newer one saved.
+Each takes over from the others. An `edge` build is there about half an hour after its commit, and needs no checkout and no compiler; only the newest one is kept. `awui update` replaces the `awui` in `~/.local/bin`, whether `install service` copied it there or `setup.sh` linked it, with `awui-tui` and, when it is there, `awui-rune`, so all of them come from the same release. `./setup.sh --update` links them to the checkout's build again. Settings and chats are the same files either way. An older awui may not know a setting that a newer one saved.
 
 It downloads the release's own files, checks them against the SHA-256 published beside them, and starts each once with `--version` before it replaces anything, so a download that is damaged or cannot run here changes nothing. When the user service is running, it asks before the download whether to restart it, and says how many chats are live. Without a terminal to ask on, it restarts the service only if no chat is live. Test releases (`0.2.0-rc.1`) are installed only when you name them. A launcher script of your own at `~/.local/bin/awui-rune` is left alone.
 

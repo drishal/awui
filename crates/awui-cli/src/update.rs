@@ -1,4 +1,4 @@
-//! `awui update [version]`: the installed awui becomes a published release, and the desktop client with it when there is
+//! `awui update [edge | version]`: the installed awui becomes a published release, or CI's build of the latest commit, and the desktop client with it when there is
 //! one. It is also the way from a checkout's build to a release: `setup.sh` leaves links into the checkout, and this puts
 //! the released files in their place (`./setup.sh --update` links them back). Everything is downloaded, checked against its
 //! published SHA-256 and started once before anything installed is touched.
@@ -17,9 +17,12 @@ use crate::system::SystemctlRunner;
 /// Where the releases are; `AWUI_RELEASES_URL` names another copy laid out the same way (a mirror, a folder as
 /// `file://`), with GitHub's list of them beside the version folders as `releases.json`.
 const RELEASES: &str = "https://github.com/drishal/awui/releases/download";
-const RELEASE_LIST: &str = "https://api.github.com/repos/drishal/awui/releases?per_page=30";
+const RELEASE_LIST: &str = "https://api.github.com/repos/drishal/awui/releases?per_page=100";
 /// The first release whose files this command knows; the ones before it were another program.
 const FIRST: [u64; 3] = [0, 1, 0];
+/// The one pre-release CI keeps on the newest commit that passed (.github/workflows/ci.yml). Its files carry a version
+/// like `0.1.0-edge.g0f5d9a051`, which is also its title, and the next commit's take their place.
+const EDGE: &str = "edge";
 /// A download may not fill a disk: today the largest is about 50 MB.
 const MAX_PACKED: u64 = 256 << 20;
 
@@ -54,7 +57,8 @@ impl Drop for Staging {
 
 /// `name` from a release, once it matches the SHA-256 published beside it. `missing` is what to say when it is not there.
 pub(crate) fn fetch(env: &Env, version: &str, name: &str, missing: &str, dir: &Path, out: &mut dyn Write) -> Result<PathBuf, String> {
-    let url = format!("{}/v{version}/{name}", env.non_empty("AWUI_RELEASES_URL").unwrap_or(RELEASES).trim_end_matches('/'));
+    let base = env.non_empty("AWUI_RELEASES_URL").unwrap_or(RELEASES).trim_end_matches('/');
+    let (url, missing) = if is_edge(version) { (format!("{base}/{EDGE}/{name}"), "a newer build may have taken its place; `awui update edge` installs that one") } else { (format!("{base}/v{version}/{name}"), missing) };
     let (sum, packed) = (dir.join("sha256"), dir.join(name));
     // The small file first: a version without this file is told before anything big is fetched.
     download(&format!("{url}.sha256"), &sum, false).map_err(|error| format!("{error}\n{missing}"))?;
@@ -92,6 +96,15 @@ fn numbers(version: &str) -> Option<([u64; 3], bool)> {
     if suffix.is_some_and(|suffix| suffix.is_empty() || !suffix.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')) { return None }
     let parts: Vec<u64> = base.split('.').map(|part| part.bytes().all(|c| c.is_ascii_digit()).then(|| part.parse().ok())?).collect::<Option<_>>()?;
     Some((parts.try_into().ok()?, suffix.is_some()))
+}
+
+fn is_edge(version: &str) -> bool { version.contains("-edge.") }
+
+/// The version of the latest commit's build, from the title of the release that holds it.
+fn edge(list: &str) -> Option<String> {
+    let releases: Vec<serde_json::Value> = serde_json::from_str(list).ok()?;
+    let title = releases.iter().find(|release| release["tag_name"] == EDGE)?["name"].as_str()?;
+    (is_edge(title) && numbers(title).is_some()).then(|| title.to_string())
 }
 
 /// The newest release that is not a test one, by its number: GitHub's own "latest" skips every release marked pre-release,
@@ -135,18 +148,19 @@ fn update(env: &Env, wanted: Option<&str>, systemctl: &impl SystemctlRunner, out
     let staging = Staging::new(&bin)?;
     let dir = &staging.0;
     let version = match wanted {
-        Some(version) => version.to_string(),
-        None => {
+        Some(version) if version != EDGE => version.to_string(),
+        _ => {
             let list = dir.join("releases.json");
             let url = env.non_empty("AWUI_RELEASES_URL").map_or_else(|| RELEASE_LIST.to_string(), |url| format!("{}/releases.json", url.trim_end_matches('/')));
             download(&url, &list, false)?;
-            newest(&std::fs::read_to_string(&list).map_err(|error| format!("cannot read the list of releases: {error}"))?).ok_or("no release of awui 0.1.0 or later is published yet")?
+            let list = std::fs::read_to_string(&list).map_err(|error| format!("cannot read the list of releases: {error}"))?;
+            if wanted.is_some() { edge(&list).ok_or("no build of the latest commit is published yet")? } else { newest(&list).ok_or("no release of awui 0.1.0 or later is published yet")? }
         }
     };
     let before = copied_version(&awui);
-    // A named version is always fetched: that is how a damaged copy is replaced by itself.
-    if wanted.is_none() && before.as_ref() == Some(&version) && (!has_rune || copied_version(&rune).as_ref() == Some(&version)) {
-        return writeln!(out, "awui {version} is the latest release, and it is installed").map_err(|error| error.to_string())
+    // A version given by its number is always fetched: that is how a damaged copy is replaced by itself.
+    if wanted.is_none_or(|wanted| wanted == EDGE) && before.as_ref() == Some(&version) && (!has_rune || copied_version(&rune).as_ref() == Some(&version)) {
+        return writeln!(out, "awui {version} is the latest {}, and it is installed", if wanted.is_some() { "build" } else { "release" }).map_err(|error| error.to_string())
     }
     let running = systemctl.run(&["--user", "is-active", "--quiet", UNIT_NAME]).is_ok_and(|output| output.status.success());
     let restart = running && wants_restart(env, out);
@@ -168,7 +182,7 @@ fn update(env: &Env, wanted: Option<&str>, systemctl: &impl SystemctlRunner, out
     if !has_rune && rune.exists() { say(format!("{} is a script someone wrote, so the desktop client was left alone", rune.display()))?; }
     match (checkout, before) {
         (Some(build), _) => say(format!("it takes the place of the link to {}; ./setup.sh --update in that checkout goes back to its build", build.display()))?,
-        (None, Some(before)) if before != version && numbers(&before).is_some_and(|(number, _)| number >= FIRST) => say(format!("`awui update {before}` goes back"))?,
+        (None, Some(before)) if before != version && numbers(&before).is_some_and(|(number, _)| number >= FIRST) => say(format!("`awui update {}` goes back", if is_edge(&before) { EDGE } else { &before }))?,
         _ => {}
     }
     if restart {
@@ -179,11 +193,11 @@ fn update(env: &Env, wanted: Option<&str>, systemctl: &impl SystemctlRunner, out
 }
 
 pub(crate) fn run(args: &[String], env: &Env, options: &crate::CliOptions, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    const HELP: &str = "awui update [version]\n\nReplace the awui in ~/.local/bin, and awui-rune beside it, with the latest release, or with the version named.\nA link into a checkout is replaced too; ./setup.sh --update there goes back to the latest commits.\nIt asks before it restarts a running service.";
+    const HELP: &str = "awui update [edge | version]\n\nReplace the awui in ~/.local/bin, and awui-rune beside it, with the latest release, with the build of the\nlatest commit (edge), or with the version named. A link into a checkout is replaced too; ./setup.sh --update\nthere goes back to its build.\nIt asks before it restarts a running service.";
     if args.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) { return writeln!(out, "{HELP}").map_or(1, |()| 0) }
     let wanted = args.first().map(|version| version.trim_start_matches('v'));
-    if args.len() > 1 || wanted.is_some_and(|version| numbers(version).is_none()) {
-        crate::write_error(err, format!("update: expected nothing or one version, like 0.1.0\n\n{HELP}"));
+    if args.len() > 1 || wanted.is_some_and(|version| version != EDGE && numbers(version).is_none()) {
+        crate::write_error(err, format!("update: expected nothing, `edge`, or one version like 0.1.0\n\n{HELP}"));
         return 64
     }
     let result = if std::env::consts::OS != "linux" { Err("updating in place is supported on Linux only; take the new package from the releases page".into()) }

@@ -226,7 +226,7 @@ fn update_installs_a_whole_release_and_never_stops_a_live_chat_unasked() {
     let program = |script: &str| format!("#!/bin/sh\n{script}\nexit\n{}", "#".repeat(1 << 20));
     let arch = std::env::consts::ARCH;
     let publish = |version: &str, server: &str| {
-        let dir = root.join("releases").join(format!("v{version}"));
+        let dir = root.join("releases").join(if version.contains("-edge.") { "edge".into() } else { format!("v{version}") });
         std::fs::create_dir_all(dir.join("pack")).unwrap();
         for (name, script) in [("awui-serve", server), ("awui-tui", "echo tui"), ("awui-rune", &format!("echo {version}"))] {
             let file = dir.join("pack").join(name);
@@ -235,8 +235,8 @@ fn update_installs_a_whole_release_and_never_stops_a_live_chat_unasked() {
         }
         std::fs::write(dir.join(format!("awui-rune-{version}-{arch}-unknown-linux-gnu.zst")), zstd::encode_all(program(&format!("echo {version}")).as_bytes(), 3).unwrap()).unwrap();
         shell(format!("cd '{}'; tar -czf awui-serve-{version}-{arch}-unknown-linux-gnu.tar.gz -C pack .; for file in awui-*; do sha256sum \"$file\" > \"$file.sha256\"; done", dir.display()));
-        let tags: Vec<_> = std::fs::read_dir(root.join("releases")).unwrap().filter_map(|entry| entry.unwrap().file_name().into_string().ok()).filter(|name| name.starts_with('v')).chain(["v99.0.0-rc.1".into()])
-            .map(|tag| serde_json::json!({"tag_name": tag, "draft": false, "prerelease": true})).collect();
+        let tags: Vec<_> = std::fs::read_dir(root.join("releases")).unwrap().filter_map(|entry| entry.unwrap().file_name().into_string().ok()).filter(|name| name != "releases.json").chain(["v99.0.0-rc.1".into()])
+            .map(|tag| serde_json::json!({"tag_name": tag, "name": version, "draft": false, "prerelease": true})).collect();
         std::fs::write(root.join("releases/releases.json"), serde_json::to_string(&tags).unwrap()).unwrap();
     };
     let (systemctl, log) = (root.join("bin/systemctl"), root.join("systemctl.log"));
@@ -293,6 +293,22 @@ fn update_installs_a_whole_release_and_never_stops_a_live_chat_unasked() {
     let (code, said) = update(&[]);
     assert!(code == Some(1) && said.contains("no desktop client"), "{said}");
     assert_eq!((version("awui"), version("awui-rune"), names().len()), ("1.10.0".into(), "1.10.0".into(), 4));
+
+    // The latest commit's build, by its word alone; a second one takes the first one's place, and a release is the way out.
+    let (first, second) = ("2.0.0-edge.g0a1b2c3d4", "2.0.0-edge.g123456789");
+    assert!(update(&["edge"]).1.contains("no build of the latest commit"));
+    publish(first, &format!("echo {first}"));
+    let (code, said) = update(&["edge"]);
+    assert!(code == Some(0) && said.contains("awui update 1.10.0"), "{said}");
+    assert_eq!((version("awui"), version("awui-rune")), (first.into(), first.into()));
+    assert!(update(&["edge"]).1.contains("is the latest build"));
+    std::fs::remove_dir_all(root.join("releases/edge")).unwrap();
+    publish(second, &format!("echo {second}"));
+    assert!(update(&[first]).1.contains("a newer build may have taken its place"));
+    assert_eq!(update(&["edge"]).0, Some(0));
+    assert_eq!((version("awui"), version("awui-rune")), (second.into(), second.into()));
+    let (code, said) = update(&["1.10.0"]);
+    assert!(code == Some(0) && said.contains("awui update edge"), "{said}");
 
     // Back to a named version; someone's own launcher stays, and neither a path nor an old release is a version.
     std::fs::remove_file(bin.join("awui-rune")).unwrap();
