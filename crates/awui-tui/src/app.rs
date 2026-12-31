@@ -191,6 +191,8 @@ pub struct App {
     /// Whether `later` uses workers. The terminal turns it on; a fixture's reads answer in place.
     pub background: bool,
     later: Vec<Later>,
+    /// The notice that said the server is out of reach, taken back once it answers.
+    outage: String,
 }
 
 /// One read nobody is waiting for: its key, and the step that applies its answer once it is there (true when it is over).
@@ -219,8 +221,7 @@ impl App {
         let client = Client::new(base).map_err(|error| error.to_string())?;
         let current = awui_core::platform::real_path(&current).map_err(|error| error.to_string())?;
         let opened = client.open_workspace(&current.to_string_lossy()).map_err(|error| error.to_string())?;
-        let mut overview = client.sessions().map_err(|error| error.to_string())?;
-        if !overview.workspaces.iter().any(|workspace| workspace.id == opened.id) { overview.workspaces.push(opened); }
+        let overview = client.sessions().map_err(|error| error.to_string())?;
         // Theme failure is not a chat failure: every colour role has a default.
         let theme = Theme::from_server(client.theme().ok().as_ref());
         let settings = client.settings().ok();
@@ -230,6 +231,10 @@ impl App {
         let mut app = Self::new(base.into(), client, overview, theme, String::new());
         app.chat_width = chat_width;
         app.boot = boot;
+        // The list's first project is the one last worked in, not the folder this was started from.
+        app.enter_workspace(opened);
+        app.selected_session = None;
+        app.rebuild_rows();
         if let Some(language) = voice_language { app.voice.language = language; }
         Ok(app)
     }
@@ -247,7 +252,25 @@ impl App {
         let sidebar_times = crate::sidebar::parsed_times(&rows);
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, background: false, later: Vec::new(), declined: Default::default() }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, background: false, later: Vec::new(), outage: String::new(), declined: Default::default() }
+    }
+
+    /// The project new chats start in and the sidebar opens, listed even while it has no sessions.
+    fn enter_workspace(&mut self, workspace: awui_client::Workspace) {
+        self.workspace_id = Some(workspace.id.clone());
+        if !self.overview.workspaces.iter().any(|listed| listed.id == workspace.id) { self.overview.workspaces.push(workspace); }
+    }
+
+    fn out_of_reach(&mut self, note: String) {
+        if self.notice != note { self.notice.clone_from(&note); self.dirty = true; }
+        self.outage = note;
+    }
+
+    fn rebuild_rows(&mut self) {
+        let rows = crate::sidebar::rows(self);
+        self.set_rows(rows);
+        self.selected = crate::sidebar_nav::selected(&self.rows, self.selected_session.as_deref());
+        self.remember_selection();
     }
 
     /// Replace the sidebar rows and keep the line model, parsed age times and deadline in step.
@@ -403,14 +426,16 @@ impl App {
             match receiver.try_recv() {
                 Ok(Ok(overview)) => {
                     self.rows_rx = None;
+                    // The server lists projects by their sessions; the one this window is in stays without any.
+                    let here = self.overview.workspaces.iter().find(|workspace| Some(&workspace.id) == self.workspace_id.as_ref()).cloned();
                     self.overview = overview;
-                    let rows = crate::sidebar::rows(self);
-                    self.set_rows(rows);
-                    self.selected = crate::sidebar_nav::selected(&self.rows, self.selected_session.as_deref());
-                    self.remember_selection();
+                    if let Some(here) = here { self.enter_workspace(here); }
+                    self.rebuild_rows();
+                    let outage = std::mem::take(&mut self.outage);
+                    if !outage.is_empty() && self.notice == outage { self.notice.clear(); }
                     self.dirty = true;
                 }
-                Ok(Err(error)) => { self.rows_rx = None; if self.notice != error { self.notice = error; self.dirty = true; } }
+                Ok(Err(error)) => { self.rows_rx = None; self.out_of_reach(error); }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.rows_rx = None,
             }
@@ -667,7 +692,7 @@ impl App {
         }
         // Another tab's chat streaming changes the tab row, never this chat's fold.
         if changed || background { crate::delegated::refresh(self); self.dirty = true; }
-        if let Some(note) = note { if self.notice != note { self.notice = note; self.dirty = true; } }
+        if let Some(note) = note { self.out_of_reach(note); }
         if crate::find::refresh(self) { self.dirty = true; }
         if let Some(session) = &self.session {
             // Only rebuild the tab state when the snapshot would change the shown tab, not on every recompute.
@@ -1130,6 +1155,8 @@ impl App {
     pub fn set_session(&mut self, session: Session) { self.set_session_in_tab(session, false); }
 
     pub fn set_session_in_tab(&mut self, session: Session, new_tab: bool) {
+        // Another chat never takes the place of one with an unsent draft.
+        let new_tab = new_tab || if self.session.is_some() { !self.composer.draft.text.trim().is_empty() } else { self.live.get(&self.tab_id).is_some_and(|live| !live.composer.draft.text.trim().is_empty()) };
         if new_tab { self.stash_tab(); }
         self.images.request(&self.client, &crate::images::references(&session.value), &self.theme);
         *self.image_refs.borrow_mut() = None;
@@ -1149,6 +1176,11 @@ impl App {
         self.folded = Some(fold(&live.session.value));
         self.invalidate_transcript();
         self.git_rx = None;
+        // The project follows the chat on screen, so the next new chat starts beside it.
+        if let Some(workspace) = live.session.value.get("workspace").and_then(|workspace| serde_json::from_value::<awui_client::Workspace>(workspace.clone()).ok()).filter(|workspace| self.workspace_id.as_ref() != Some(&workspace.id)) {
+            self.enter_workspace(workspace);
+            self.rebuild_rows();
+        }
         self.session = Some(live.session);
         crate::voice::stop_reading_for_chat(self);
         self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)), &self.theme);
@@ -1545,6 +1577,38 @@ mod tests {
         let mut app = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"hi","at":1000},{"kind":"tool","id":"t","name":"read","category":"read","status":"done","args":"{}","output":"x"},{"kind":"assistant","id":"a","text":"done","thinking":"","streaming":false,"at":2000,"endedAt":3000}]}));
         app.dirty = false;
         app
+    }
+
+    #[test]
+    fn a_chat_opened_beside_an_unsent_draft_gets_a_tab_of_its_own() {
+        let record = |id: &str| Session::recorded("http://127.0.0.1:9", id, serde_json::json!({"items":[],"status":"idle"}));
+        let mut app = idle_app();
+        let before = app.tabs.tabs.len();
+        app.set_session(record("second"));
+        assert_eq!(app.tabs.tabs.len(), before, "an empty composer has nothing to lose");
+        app.composer.paste("not sent yet");
+        app.set_session(record("third"));
+        assert_eq!(app.tabs.tabs.len(), before + 1);
+        assert!(app.composer.draft.text.is_empty());
+        app.step_tab(-1);
+        assert_eq!(app.composer.draft.text, "not sent yet");
+    }
+
+    #[test]
+    fn a_reread_list_keeps_this_windows_project_and_takes_back_an_outage() {
+        let mut app = idle_app();
+        app.out_of_reach("cannot reach the awui server".into());
+        app.enter_workspace(serde_json::from_value(serde_json::json!({"id":"empty","name":"empty","path":"/tmp/empty"})).unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Ok(serde_json::from_value(serde_json::json!({"workspaces":[{"id":"one","name":"one","path":"/tmp/one"}],"sessions":[{"id":"s","harnessId":"fake","title":"S","workspaceId":"one"}]})).unwrap())).unwrap();
+        app.rows_rx = Some(receiver);
+        app.apply_background();
+        let listed = |app: &App, id: &str| app.rows.iter().any(|row| matches!(row, SidebarRow::Project { workspace, current, .. } if workspace.id == id && *current));
+        assert!(app.notice.is_empty(), "the server answers again");
+        assert!(listed(&app, "empty"), "a reread keeps the project this window is in: {:?}", app.rows);
+        app.set_session(Session::recorded("http://127.0.0.1:9", "other", serde_json::json!({"items":[],"status":"idle","workspace":{"id":"one","name":"one","path":"/tmp/one"}})));
+        assert_eq!(app.workspace_id.as_deref(), Some("one"));
+        assert!(listed(&app, "one"));
     }
 
     #[test]

@@ -247,8 +247,10 @@ mod tests {
             "workspaces":[{"id":"p","path":"/p","name":"Project"},{"id":"q","path":"/q","name":"Other"}], "checkouts":{"p":{"repo":"/p","branch":"feature"}}, "sessions": sessions
         })).expect("overview");
         let mut app = App::new("http://127.0.0.1:9".into(), awui_client::Client::new("http://127.0.0.1:9").unwrap(), overview, crate::shot::theme(false), String::new());
-        app.set_session_in_tab(crate::app::fixture_session(), false);
-        app.session.as_mut().expect("session").value["sessionId"] = serde_json::json!("open");
+        let mut open = crate::app::fixture_session();
+        open.value["sessionId"] = serde_json::json!("open");
+        open.value["workspace"] = serde_json::json!({"id":"p","path":"/p","name":"Project"});
+        app.set_session_in_tab(open, false);
         app.reduced_motion = true;
         let rows = rows(&app);
         app.set_rows(rows);

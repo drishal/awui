@@ -13,12 +13,12 @@ awui-tui --vim                         # Vim keys (or --no-vim); C-x v switches 
 
 `--url` wins over `$AWUI_URL`. Otherwise the client reads `server.json` in `$XDG_STATE_HOME/awui` (`~/.local/state/awui` by default), then tries port 4783. The server must already be running. The client uses local, unsigned-in servers only.
 
-It starts in the current folder's project (one inside `WORKSPACE_ROOTS`) with an input in the middle and your last few sessions under it. The chat is created when the first message goes.
+It starts in the current folder's project (one inside `WORKSPACE_ROOTS`) with an input in the middle and your last few sessions under it. The chat is created when the first message goes. Opening a chat of another project moves the window to that project, and the next new chat starts there.
 
 ### The screen
 
 - **One column.** The transcript, the work above the input, the input and the footer share one centred column, and every line of text starts at the same place. Nothing is boxed: the input, a request, and a list are flat faces with a thin stroke at the left while they have the focus. **C-x l** makes the column wider.
-- **Sessions** stand at the left from 110 columns up, one line each: the ones that need you, the ones working, then the projects. In a narrower window **C-x b** or **Tab** opens them over the chat.
+- **Sessions** stand at the left from 110 columns up, one line each: the ones that need you, the ones working, then the projects. In a narrower window **C-x b** or **Tab** opens them over the chat. A click on another project opens its newest session, or a new chat when it has none. A chat opened while the input holds an unsent draft gets a tab of its own, and the draft stays in the first one.
 - **A turn** is your prompt in a block of its own, with the same bar down its left side as the input, then a line per call with what it touched and how it ended (`Edit  src/server.ts  +3 −2`), then the answer. **C-x e** opens the calls' output and diffs, **C-x o** or **C-t** the reasoning, and Enter on one row opens only that row.
 - **The input** grows with the draft. Under the text it names the harness, model, thinking level and permission mode; a click on one opens its chooser, as do **M-m**, **M-t** and **C-x M**. `/` lists commands and `@` lists the project's files. Under the input are the folder, the branch, the share of the context used, and the keys that work right now.
 - **Approvals and questions** take the input's place: **y** or **n** for an approval, a number or ↑/↓ and Enter for a question. A draft you had started stays, and the request waits beside it until **C-x D**. **C-x !** denies with a note.
