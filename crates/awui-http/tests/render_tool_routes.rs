@@ -118,6 +118,34 @@ async fn render_html_clamps_and_stores_the_page_and_builds_the_marker_text() {
     assert_eq!(legacy["id"].as_str().unwrap().len(), 32);
 }
 
+/// `awui render` as a chat's agent starts it, against the real routes: the address the server hands out is the route
+/// itself, and a bridge that added its own `/render` was refused in every chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_native_render_server_reaches_both_routes_at_the_address_a_chat_is_given() {
+    let app = fixture().await;
+    let (_chat, token) = chat_token(&app).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/render", listener.local_addr().unwrap());
+    let service = app.router.clone().into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let ask = |name: &str, arguments: Value| {
+        let (url, token) = (url.clone(), token.clone());
+        let message = json!({"id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
+        tokio::task::spawn_blocking(move || {
+            awui_harness::render_transport::Bridge::new(Some(awui_harness::render_transport::Endpoint { url, token })).respond(&message).unwrap()
+        })
+    };
+    let page = ask("render_html", json!({"html": "<!doctype html><h1>Native</h1>", "title": "Native", "height": 200})).await.unwrap();
+    let text = page["result"]["content"][0]["text"].as_str().unwrap();
+    let marker: Value = serde_json::from_str(text.split("awui-html-render: ").nth(1).unwrap_or_else(|| panic!("{page}"))).unwrap();
+    let stored = awui_core::html_render::read(&app.state.config().state_dir, marker["id"].as_str().unwrap()).expect("the stored page");
+    assert!(stored.contains("<h1>Native</h1>"));
+    // No run published that page, so the action route itself refuses it: proof the call arrived there.
+    let action = ask("browser_action", json!({"action": "snapshot", "renderId": marker["id"]})).await.unwrap();
+    assert!(action["result"]["content"][0]["text"].as_str().unwrap().contains("did not publish this page"), "{action}");
+    server.abort();
+}
+
 #[tokio::test]
 async fn invalid_envelopes_and_arguments_are_typed_400s() {
     let app = fixture().await;

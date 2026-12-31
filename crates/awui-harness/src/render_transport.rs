@@ -93,6 +93,7 @@ fn detail_of(body: &[u8]) -> String {
 /// The chat's render endpoint pair, read once from the environment.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
+    /// The render route itself, `http://127.0.0.1:<port>/api/render`: a call adds only what follows it.
     pub url: String,
     pub token: String,
 }
@@ -206,7 +207,7 @@ impl Bridge {
         let title = args.get("title").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()).unwrap_or("HTML").to_string();
         let height = args.get("height").and_then(Value::as_f64).filter(|height| height.is_finite()).map(|height| height.round().clamp(MIN_HEIGHT, MAX_HEIGHT)).unwrap_or(DEFAULT_HEIGHT);
         let body = json!({"html": html, "title": title, "height": height});
-        match endpoint.signed_call("/render", body) {
+        match endpoint.signed_call("", body) {
             Ok(page) => {
                 let id = page.get("id").and_then(Value::as_str).unwrap_or("");
                 let reference = json!({"id": id, "title": title, "height": height as i64});
@@ -240,7 +241,7 @@ impl Bridge {
         if matches!(action, "snapshot" | "screenshot") {
             if let Some(theme) = args.get("theme") { body["theme"] = theme.clone(); }
         }
-        match endpoint.signed_call("/render/action", body) {
+        match endpoint.signed_call("/action", body) {
             Ok(answer) => text_content(answer.to_string()),
             Err(reason) => failure(format!("page action unavailable: {}", one_line(&reason, 300))),
         }
@@ -280,12 +281,12 @@ mod tests {
     use super::*;
     use std::io::Read as _;
 
-    /// One local render endpoint: `/render` answers a page reference, `/render/action`
+    /// One local render endpoint: `/api/render` answers a page reference, `/api/render/action`
     /// echoes the fields it was given, so the bridge's two calls are proven against a
     /// real socket without a server or harness.
     fn endpoint_of(listener: &std::net::TcpListener) -> Endpoint {
         let port = listener.local_addr().unwrap().port();
-        Endpoint { url: format!("http://127.0.0.1:{port}"), token: "r0ken".into() }
+        Endpoint { url: format!("http://127.0.0.1:{port}/api/render"), token: "r0ken".into() }
     }
 
     /// Read one request to its end (the client always sends `Connection: close`, so the
@@ -378,13 +379,13 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let served = serve(&listener, json!({"id": "0123456789abcdef0123456789abcdef", "url": "/x"}).to_string(), |request| {
             assert!(request.contains("X-Awui-Render-Token: r0ken"), "{request}");
-            assert!(request.contains("POST /render HTTP/1.1"));
+            assert!(request.contains("POST /api/render HTTP/1.1"));
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let parsed: Value = serde_json::from_str(body).unwrap();
             assert_eq!(parsed["title"], "Chart");
             assert_eq!(parsed["height"], 2000.0, "the tool clamps the height it forwards");
         });
-        let mut bridge = Bridge::new(Some(Endpoint { url: format!("http://127.0.0.1:{port}"), token: "r0ken".into() }));
+        let mut bridge = Bridge::new(Some(Endpoint { url: format!("http://127.0.0.1:{port}/api/render"), token: "r0ken".into() }));
         let answer = bridge.respond(&json!({"id": 1, "method": "tools/call", "params": {"name": "render_html", "arguments": {"html": "<html>a</html>", "title": "Chart", "height": 9000}}})).unwrap();
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("awui-html-render:"), "{text}");
@@ -417,14 +418,14 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let answer_body = json!({"renderId": "a".repeat(32), "action": "snapshot", "elements": [], "console": []});
         let served = serve(&listener, answer_body.to_string(), |request| {
-            assert!(request.contains("POST /render/action HTTP/1.1"));
+            assert!(request.contains("POST /api/render/action HTTP/1.1"));
             let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap();
             assert_eq!(body["renderId"], "a".repeat(32));
             assert_eq!(body["action"], "snapshot");
             assert!(body.get("amount").is_none(), "a snapshot carries no scroll amount");
             assert!(body.get("value").is_none());
         });
-        let mut bridge = Bridge::new(Some(Endpoint { url: format!("http://127.0.0.1:{port}"), token: "r0ken".into() }));
+        let mut bridge = Bridge::new(Some(Endpoint { url: format!("http://127.0.0.1:{port}/api/render"), token: "r0ken".into() }));
         let answer = bridge.respond(&json!({"id": 1, "method": "tools/call", "params": {"name": "browser_action", "arguments": {"renderId": "a".repeat(32), "action": "snapshot", "amount": 5}}})).unwrap();
         assert!(answer["result"]["content"][0]["text"].is_string());
         assert!(answer["result"]["isError"].is_null());
@@ -439,7 +440,7 @@ mod tests {
         // The refusal answers with the route's own status, not 200: `read_response` makes
         // it an Err, and the bridge types it as a failure result.
         let served = serve_status(&listener, 422, "Unprocessable Entity", body);
-        let mut bridge = Bridge::new(Some(Endpoint { url: format!("http://127.0.0.1:{port}"), token: "r0ken".into() }));
+        let mut bridge = Bridge::new(Some(Endpoint { url: format!("http://127.0.0.1:{port}/api/render"), token: "r0ken".into() }));
         let answer = bridge.respond(&json!({"id": 1, "method": "tools/call", "params": {"name": "browser_action", "arguments": {"renderId": "a".repeat(32), "action": "fill", "selector": "#x", "value": "y"}}})).unwrap();
         assert_eq!(answer["result"]["isError"], true, "{answer}");
         assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("selector_ambiguous"));
