@@ -20,7 +20,6 @@ pub fn workspace(composer: &mut Composer, client: &Client, workspace_id: &str) {
     }
 }
 
-pub fn commands(composer: &mut Composer, client: &Client, chat_id: &str) {
-    let commands = client.chat_commands(chat_id).ok().and_then(|value| value.get("commands").cloned()).and_then(|value| serde_json::from_value::<Vec<SlashCommand>>(value).ok()).unwrap_or_default();
-    composer.set_commands(commands);
+pub fn commands(client: &Client, chat_id: &str) -> Vec<SlashCommand> {
+    client.chat_commands(chat_id).ok().and_then(|value| value.get("commands").cloned()).and_then(|value| serde_json::from_value::<Vec<SlashCommand>>(value).ok()).unwrap_or_default()
 }

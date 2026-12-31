@@ -62,6 +62,16 @@ use std::time::Duration;
 /// Keep the blocking client's original public name while sharing its exact variants with sans-IO callers.
 pub type ClientError = ApiError;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Above every bound a single read sets, so each still refuses in its own words.
+const ATTENDED_BODY_BYTES: u64 = 64 * 1024 * 1024;
+const STOPPED_WAITING: &str = "stopped waiting for its answer";
+
+thread_local! { static ALIVE: std::cell::RefCell<Option<std::rc::Rc<dyn Fn() -> bool>>> = const { std::cell::RefCell::new(None) }; }
+
+/// Keep this thread awake through its own blocking calls. Every call it makes from now on runs on a worker, and `alive`
+/// is called about every 20 ms until the answer is there; when it says false the call fails at once, though the server
+/// may still finish it. For a UI thread; the SSE streams have threads of their own.
+pub fn keep_alive(alive: Option<std::rc::Rc<dyn Fn() -> bool>>) { ALIVE.with(|slot| *slot.borrow_mut() = alive); }
 
 #[derive(Clone)]
 pub(crate) struct ExtraHeader {
@@ -1282,12 +1292,41 @@ impl Client {
         StreamConfig { base: self.inner.base.clone(), header: self.inner.header.clone(), agent }
     }
 
+    /// Run one request, or on a thread that called `keep_alive`, run it on a worker while that thread stays awake.
+    fn attended(&self, send: impl FnOnce(&Self) -> Result<ureq::http::Response<ureq::Body>, ClientError> + Send + 'static) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+        let Some(alive) = ALIVE.with(|alive| alive.borrow().clone()) else { return send(self) };
+        if !alive() { return Err(ClientError::Transport(STOPPED_WAITING.into())); }
+        let client = self.clone();
+        let (sender, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The body is read here too: a long one over a slow link is as much of a wait as the headers.
+            let whole = send(&client).and_then(|response| {
+                let (parts, mut body) = response.into_parts();
+                let bytes = body.with_config().limit(ATTENDED_BODY_BYTES).read_to_vec().map_err(|error| ClientError::Transport(format!("the response cannot be read: {error}")))?;
+                Ok(ureq::http::Response::from_parts(parts, ureq::Body::builder().data(bytes)))
+            });
+            let _ = sender.send(whole);
+        });
+        loop {
+            match answer.recv_timeout(Duration::from_millis(20)) {
+                Ok(answer) => return answer,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if alive() => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(ClientError::Transport(STOPPED_WAITING.into())),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(ClientError::Transport("the request ended without an answer".into())),
+            }
+        }
+    }
+
     pub(crate) fn execute(&self, request: api::Req, key: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
         self.execute_at(request, &self.inner.base, key)
     }
 
     /// Send one raw-body request: the upload route takes the file's own bytes, never a JSON string.
     fn execute_raw(&self, request: api::RawReq) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+        self.attended(move |client| client.send_raw(request))
+    }
+
+    fn send_raw(&self, request: api::RawReq) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
         let mut url = format!("{}{}", self.inner.base, request.path);
         for (index, (name, value)) in request.query.iter().enumerate() {
             url.push(if index == 0 { '?' } else { '&' });
@@ -1319,6 +1358,11 @@ impl Client {
     }
 
     fn execute_at(&self, request: api::Req, base: &str, key: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+        let (base, key) = (base.to_string(), key.map(str::to_string));
+        self.attended(move |client| client.send_at(request, &base, key.as_deref()))
+    }
+
+    fn send_at(&self, request: api::Req, base: &str, key: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
         let key = key.or(self.key.as_deref());
         let mut url = format!("{base}{}", request.path);
         for (index, (name, value)) in request.query.iter().enumerate() {

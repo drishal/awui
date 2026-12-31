@@ -188,7 +188,13 @@ pub struct App {
     image_refs: RefCell<Option<ImageRefsCache>>,
     pub git_rx: Option<std::sync::mpsc::Receiver<(String, Option<awui_view::git_words::GitStatus>)>>,
     pub rows_rx: Option<std::sync::mpsc::Receiver<Result<SessionsOverview, String>>>,
+    /// Whether `later` uses workers. The terminal turns it on; a fixture's reads answer in place.
+    pub background: bool,
+    later: Vec<Later>,
 }
+
+/// One read nobody is waiting for: its key, and the step that applies its answer once it is there (true when it is over).
+struct Later { key: &'static str, poll: Box<dyn FnMut(&mut App) -> bool> }
 
 impl App {
     /// The view overview is converted at the App's data boundaries, not lazily during a render.
@@ -241,7 +247,7 @@ impl App {
         let sidebar_times = crate::sidebar::parsed_times(&rows);
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, declined: Default::default() }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, background: false, later: Vec::new(), declined: Default::default() }
     }
 
     /// Replace the sidebar rows and keep the line model, parsed age times and deadline in step.
@@ -372,8 +378,27 @@ impl App {
         self.rows_rx = Some(receiver);
     }
 
+    /// Read on a worker and apply the answer on a later tick, while the window goes on. A repeated read asks
+    /// `reading` first, so a slow server is never asked again before it has answered.
+    pub fn later<T: Send + 'static>(&mut self, key: &'static str, read: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut App, T) + 'static) {
+        if !self.background { let answer = read(); then(self, answer); return; }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { let _ = sender.send(read()); });
+        let mut then = Some(then);
+        self.later.push(Later { key, poll: Box::new(move |app| match receiver.try_recv() {
+            Ok(answer) => { if let Some(then) = then.take() { then(app, answer); app.dirty = true; } true }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
+        }) });
+    }
+    pub fn reading(&self, key: &str) -> bool { self.later.iter().any(|later| later.key == key) }
+
     /// Apply the workers' answers on the UI thread. An answer for a chat that is no longer shown is dropped.
     fn apply_background(&mut self) {
+        let mut waiting = std::mem::take(&mut self.later);
+        waiting.retain_mut(|later| !(later.poll)(self));
+        waiting.append(&mut self.later);
+        self.later = waiting;
         if let Some(receiver) = &self.rows_rx {
             match receiver.try_recv() {
                 Ok(Ok(overview)) => {
@@ -411,17 +436,11 @@ impl App {
         if crate::voice::tick_read(self) { self.dirty = true; }
         self.recompute(false);
         self.apply_background();
+        crate::review::tick(self);
         match self.work_pane.take() {
-            Some(WorkPane::Review(mut state)) => {
-                if state.last_read.is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1)) {
-                    state.files = awui_view::review::collect_changes(&self.work_items(), &state.path);
-                    state.refresh(self);
-                    self.dirty = true;
-                }
-                self.work_pane = Some(WorkPane::Review(state));
-            }
+            Some(WorkPane::Review(state)) => self.work_pane = Some(WorkPane::Review(state)),
             Some(WorkPane::Git(state)) => self.work_pane = Some(WorkPane::Git(state)),
-            Some(WorkPane::Github(state)) => { self.work_pane = Some(WorkPane::Github(state)); if crate::github_pane::tick(self) { self.dirty = true; } }
+            Some(WorkPane::Github(state)) => { self.work_pane = Some(WorkPane::Github(state)); crate::github_pane::tick(self); }
             Some(WorkPane::Info(state)) => { self.work_pane = Some(WorkPane::Info(state)); },
             Some(WorkPane::Active(state)) => { self.work_pane = Some(WorkPane::Active(state)); },
             Some(WorkPane::Terminal(mut state)) => { if state.tick(self) { self.dirty = true; } self.work_pane = Some(WorkPane::Terminal(state)); },
@@ -443,6 +462,7 @@ impl App {
         let active = |session: &Session| session.busy();
         self.session.as_ref().is_some_and(active)
             || self.live.values().any(|live| active(&live.session))
+            || !self.later.is_empty()
             || self.handoff.as_ref().is_some_and(|state| state.busy.is_some())
             || self.voice.active.as_ref().is_some_and(|active| active.phase == awui_view::voice::DictationPhase::Transcribing)
             || self.voice.reading.is_some()
@@ -1150,7 +1170,9 @@ impl App {
         let chat_id = self.session.as_ref().map(|session| session.chat_id.clone()).unwrap_or_default();
         if let Some(base) = session_client {
             let client = Client::new(&base).map_err(|error| error.to_string()).expect("session transport");
-            crate::assist::commands(&mut self.composer, &client, &chat_id);
+            self.later("commands", move || (crate::assist::commands(&client, &chat_id), chat_id), |app, (commands, chat_id)| {
+                if app.session.as_ref().is_some_and(|session| session.chat_id == chat_id) { app.composer.set_commands(commands); }
+            });
         }
         self.focus = Focus::Composer;
         self.selected_process = 0;
@@ -1532,6 +1554,21 @@ mod tests {
         app.send();
         app.composer.insert('x');
         assert_eq!(app.composer.draft.text, "   x");
+    }
+
+    #[test]
+    fn a_background_read_is_applied_by_a_later_tick() {
+        let mut app = idle_app();
+        app.last_list = Instant::now();
+        app.background = true;
+        let (answer, wait) = std::sync::mpsc::channel::<&str>();
+        app.later("test", move || wait.recv().unwrap(), |app, words| app.notice = words.into());
+        app.tick();
+        assert!(app.reading("test") && app.notice.is_empty(), "the window goes on meanwhile");
+        answer.send("here").unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while app.reading("test") && Instant::now() < end { app.tick(); std::thread::yield_now(); }
+        assert_eq!(app.notice, "here");
     }
 
     #[test]

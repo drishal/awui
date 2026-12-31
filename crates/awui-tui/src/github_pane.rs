@@ -22,35 +22,44 @@ pub struct Form { pub title: Draft, pub base: Draft, pub body: Draft, pub field:
 impl State {
     pub fn open(app: &mut App) -> Self {
         let mut state = State { workspace: app.work_workspace().unwrap_or_default(), status: None, pr: None, checks: Vec::new(), noticed: String::new(), error: String::new(), time: None, form: None };
-        state.refresh(app);
+        // The first tick asks GitHub, which can take seconds; the pane says it is reading meanwhile.
+        if state.workspace.is_empty() || !app.background { state.refresh(app); }
         state
     }
 
     pub fn refresh(&mut self, app: &App) {
         if self.workspace.is_empty() { self.error = "Open a project first: GitHub reads the project's branch".into(); return; }
         self.time = Some(std::time::Instant::now());
-        match app.client.github_status(&self.workspace) {
-            Ok(status) => { self.status = Some(status); self.error.clear(); }
-            Err(error) => self.error = error.to_string(),
-        }
-        if self.status.as_ref().is_some_and(|status| status.available) {
-            match app.client.github_pr(&self.workspace) {
-                Ok(pr) => self.pr = pr,
-                Err(error) => self.error = error.to_string(),
-            }
-            match app.client.github_checks(&self.workspace) {
-                Ok(checks) => self.checks = checks,
-                Err(error) => self.error = error.to_string(),
-            }
-        }
+        let answer = read(&app.client, &self.workspace);
+        self.apply(answer);
     }
+
+    fn apply(&mut self, (status, more): Answer) {
+        match status {
+            Ok(status) => { self.status = Some(status); self.error.clear(); }
+            Err(error) => self.error = error,
+        }
+        let Some((pr, checks)) = more else { return };
+        match pr { Ok(pr) => self.pr = pr, Err(error) => self.error = error }
+        match checks { Ok(checks) => self.checks = checks, Err(error) => self.error = error }
+    }
+}
+
+/// The repository's status, then its pull request and checks where GitHub can be asked.
+type Answer = (Result<awui_client::GithubStatus, String>, Option<(Result<Option<awui_client::PullRequestRef>, String>, Result<Vec<awui_client::GithubCheck>, String>)>);
+
+fn read(client: &awui_client::Client, workspace: &str) -> Answer {
+    let status = client.github_status(workspace).map_err(|error| error.to_string());
+    let more = status.as_ref().is_ok_and(|status| status.available).then(|| (client.github_pr(workspace).map_err(|error| error.to_string()), client.github_checks(workspace).map_err(|error| error.to_string())));
+    (status, more)
 }
 
 pub fn handle(app: &mut App, key: PaneKey) {
     let Some(mut state) = (match app.work_pane.take() { Some(crate::app::WorkPane::Github(state)) => Some(state), other => { app.work_pane = other; None } }) else { return; };
-    if let Some(mut form) = state.form.take() {
+    if state.form.is_some() && matches!(key, PaneKey::Close) { state.form = None; state.error.clear(); }
+    else if let Some(mut form) = state.form.take() {
+        let mut created = false;
         match key {
-            PaneKey::Close => {}
             PaneKey::Activate => {
                 form.field += 1;
                 if form.field == 3 {
@@ -58,7 +67,7 @@ pub fn handle(app: &mut App, key: PaneKey) {
                     if title.is_empty() || base.is_empty() { state.error = "A title and target branch are required".into(); form.field = 2; }
                     else {
                         match app.client.github_create_pr(&state.workspace, &title, &base, &form.body.text) {
-                            Ok(created) => { state.noticed = format!("Created the pull request: {}", created.url); state.form = None; state.refresh(app); }
+                            Ok(pull) => { state.noticed = format!("Created the pull request: {}", pull.url); created = true; state.refresh(app); }
                             Err(error) => { state.error = error.to_string(); form.field = 2; }
                         }
                     }
@@ -73,7 +82,7 @@ pub fn handle(app: &mut App, key: PaneKey) {
                 }
             }
         }
-        if state.form.is_none() { state.form = Some(form); }
+        if !created { state.form = Some(form); }
     } else if matches!(key, PaneKey::Close | PaneKey::Character('q')) { return; }
     else {
         match key {
@@ -128,16 +137,34 @@ pub fn view(app: &App) -> WorkView {
     page.keys("p push   n new pull request   r refresh   Esc back")
 }
 
-pub fn tick(app: &mut App) -> bool {
-    let Some(mut state) = (match app.work_pane.take() { Some(crate::app::WorkPane::Github(state)) => Some(state), other => { app.work_pane = other; None } }) else { return false };
-    let mut changed = false;
-    if state.time.is_some_and(|last| last.elapsed() >= std::time::Duration::from_secs(10)) { state.refresh(app); changed = true; }
-    app.work_pane = Some(crate::app::WorkPane::Github(state));
-    changed
+/// Reread the open pane every ten seconds, off the UI thread: each read asks `gh` three times.
+pub fn tick(app: &mut App) {
+    if app.reading("github") { return; }
+    let Some(crate::app::WorkPane::Github(state)) = &mut app.work_pane else { return };
+    if state.workspace.is_empty() || state.time.is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(10)) { return; }
+    let asked = Some(std::time::Instant::now());
+    state.time = asked;
+    let (client, workspace) = (app.client.clone(), state.workspace.clone());
+    app.later("github", move || read(&client, &workspace), move |app, answer| {
+        // One asked for by hand meanwhile is newer.
+        if let Some(crate::app::WorkPane::Github(state)) = &mut app.work_pane && state.time == asked { state.apply(answer); }
+    });
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_opened_in_the_window_is_read_by_its_first_tick() {
+        let mut app = App::recorded(serde_json::json!({"items":[],"status":"idle"}));
+        app.background = true;
+        app.workspace_id = Some("p".into());
+        let state = State::open(&mut app);
+        assert!(state.time.is_none() && state.error.is_empty(), "opening waits for nothing");
+        app.work_pane = Some(crate::app::WorkPane::Github(state));
+        tick(&mut app);
+        assert!(app.reading("github"));
+    }
 
     #[test]
     fn current_pr_checks_and_new_pr_form_are_shown() {
@@ -159,5 +186,7 @@ mod tests {
         for ch in "a PR title".chars() { crate::github_pane::handle(&mut app, PaneKey::Character(ch)); }
         terminal.draw(|frame| crate::view::draw(frame, &mut app)).unwrap();
         assert!(crate::git_pane::screen_text(&terminal).contains("a PR title"));
+        crate::github_pane::handle(&mut app, PaneKey::Close);
+        assert!(matches!(&app.work_pane, Some(crate::app::WorkPane::Github(state)) if state.form.is_none()), "Esc leaves the form for the pane");
     }
 }

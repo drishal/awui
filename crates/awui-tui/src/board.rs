@@ -35,9 +35,8 @@ pub struct Rooms {
 }
 
 pub fn open(app: &mut App, rooms: bool) {
-    let mut state = Board::default();
-    read_prs(app, &mut state);
-    app.board = Some(state);
+    app.board = Some(Board::default());
+    read_prs(app);
     app.pane = Some(crate::panes::PaneKind::Board);
     if rooms {
         match app.client.rooms() {
@@ -46,12 +45,15 @@ pub fn open(app: &mut App, rooms: bool) {
         }
     } else { app.notice.clear(); }
 }
-fn read_prs(app: &App, state: &mut Board) {
-    for workspace in awui_view::dashboard::board_projects(&app.view_overview()).into_iter().take(8) {
-        if let Some(pr) = app.client.github_pr(&workspace.workspace.id).ok().flatten().map(|pr| awui_view::dashboard::PullRequestShape { url: pr.url, title: pr.title, state: format!("{:?}", pr.state).to_uppercase(), is_draft: pr.is_draft }) {
-            state.prs.insert(workspace.workspace.id, awui_view::dashboard::pr_state_of(Some(&pr)));
-        }
-    }
+/// The pull request marks fill in after the board is up: each asks `gh`, up to eight in a row.
+fn read_prs(app: &mut App) {
+    if app.reading("board prs") { return; }
+    let projects = awui_view::dashboard::board_projects(&app.view_overview()).into_iter().take(8).map(|project| project.workspace.id).collect::<Vec<_>>();
+    let client = app.client.clone();
+    app.later("board prs", move || projects.into_iter().filter_map(|id| {
+        let pr = client.github_pr(&id).ok().flatten().map(|pr| awui_view::dashboard::PullRequestShape { url: pr.url, title: pr.title, state: format!("{:?}", pr.state).to_uppercase(), is_draft: pr.is_draft })?;
+        Some((id, awui_view::dashboard::pr_state_of(Some(&pr))))
+    }).collect::<Vec<_>>(), |app, prs| if let Some(board) = &mut app.board { board.prs.extend(prs); });
 }
 
 pub fn cards(app: &App) -> awui_view::dashboard::BoardCards { app.board.as_ref().map(|board| board.cards(app)).unwrap_or_default() }

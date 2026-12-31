@@ -48,34 +48,21 @@ impl State {
     pub fn refresh(&mut self, app: &App) {
         if self.chat_id.is_empty() { return; }
         self.last_read = Some(Instant::now());
-        match app.client.review_threads(&self.chat_id) {
-            Ok(threads) => {
-                self.threads = threads;
-                self.error.clear();
-                let moved = awui_view::review::pin_moves(&self.files, &self.threads);
-                if !moved.is_empty() {
-                    let moves = moved.into_iter().map(|m| serde_json::json!({"id":m.id,"line":m.line})).collect::<Vec<_>>();
-                    if let Ok(response) = app.client.review_reanchor(&self.chat_id, &serde_json::json!(moves)) {
-                        if response.get("moved").and_then(|m| m.as_u64()).unwrap_or(0) > 0 {
-                            self.reload_threads(app);
-                        }
-                    }
-                }
-            }
-            Err(error) => self.error = error.to_string(),
+        self.apply(read(&app.client, &self.chat_id, &self.files));
+    }
+
+    fn apply(&mut self, answer: Answer) {
+        match answer.threads {
+            Ok(threads) => { self.threads = threads; self.error.clear(); }
+            Err(error) => self.error = error,
         }
-        let present = app.client.chat_attribution(&self.chat_id).ok().and_then(|snapshot| {
-            snapshot.get("paths").and_then(|paths| paths.as_array()).map(|paths| paths.iter().filter_map(|file| {
-                let path = file.get("path")?.as_str()?.to_string();
-                let hashes = file.get("hashes")?.as_array()?.iter().map(|hash| hash.as_str().unwrap_or("").to_string()).collect::<BTreeSet<_>>();
-                Some((path, hashes))
-            }).collect::<BTreeMap<_,_>>())
-        });
-        let raw = awui_view::review::attribute_lines(&self.files, present.as_ref());
+        let raw = awui_view::review::attribute_lines(&self.files, answer.present.as_ref());
         self.marks = group_marks(&self.files, &raw);
     }
 
     fn reload_threads(&mut self, app: &App) {
+        // A reread that is still out was asked before this change.
+        self.last_read = Some(Instant::now());
         if let Ok(threads) = app.client.review_threads(&self.chat_id) { self.threads = threads; }
     }
 
@@ -128,6 +115,43 @@ impl State {
             Err(error) => self.error = error.to_string(),
         }
     }
+}
+
+/// The threads, moved with their lines where an edit moved those, and which of the chat's lines the files still hold.
+struct Answer { threads: Result<Vec<ReviewThread>, String>, present: Option<BTreeMap<String, BTreeSet<String>>> }
+
+fn read(client: &awui_client::Client, chat_id: &str, files: &[FileChanges]) -> Answer {
+    let mut threads = client.review_threads(chat_id).map_err(|error| error.to_string());
+    if let Ok(found) = &threads {
+        let moves = awui_view::review::pin_moves(files, found).into_iter().map(|m| serde_json::json!({"id":m.id,"line":m.line})).collect::<Vec<_>>();
+        let moved = !moves.is_empty() && client.review_reanchor(chat_id, &serde_json::json!(moves)).is_ok_and(|response| response.get("moved").and_then(|m| m.as_u64()).unwrap_or(0) > 0);
+        if moved && let Ok(again) = client.review_threads(chat_id) { threads = Ok(again); }
+    }
+    let present = client.chat_attribution(chat_id).ok().and_then(|snapshot| {
+        snapshot.get("paths").and_then(|paths| paths.as_array()).map(|paths| paths.iter().filter_map(|file| {
+            let path = file.get("path")?.as_str()?.to_string();
+            let hashes = file.get("hashes")?.as_array()?.iter().map(|hash| hash.as_str().unwrap_or("").to_string()).collect::<BTreeSet<_>>();
+            Some((path, hashes))
+        }).collect::<BTreeMap<_,_>>())
+    });
+    Answer { threads, present }
+}
+
+/// Reread the open pane once a second, off the UI thread.
+pub fn tick(app: &mut App) {
+    let Some(crate::app::WorkPane::Review(state)) = &app.work_pane else { return };
+    if state.last_read.is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(1)) || app.reading("review") { return; }
+    let files = collect_changes(&app.work_items(), &state.path);
+    let asked = Some(Instant::now());
+    let Some(crate::app::WorkPane::Review(state)) = &mut app.work_pane else { return };
+    app.dirty = true;
+    state.files = files.clone();
+    state.last_read = asked;
+    if state.chat_id.is_empty() { return; }
+    let (client, chat_id) = (app.client.clone(), state.chat_id.clone());
+    app.later("review", move || read(&client, &chat_id, &files), move |app, answer| {
+        if let Some(crate::app::WorkPane::Review(state)) = &mut app.work_pane && state.last_read == asked { state.apply(answer); }
+    });
 }
 
 fn selected_thread_id(state: &State) -> Option<(String, bool)> {

@@ -48,6 +48,7 @@ pub mod undo;
 pub mod voice;
 pub mod view;
 pub mod vim;
+pub mod wait;
 pub mod workview;
 
 use app::{App, PaneKey};

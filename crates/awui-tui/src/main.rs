@@ -2,10 +2,13 @@
 //! cleanup on every return. `awui_tui` owns reusable behavior and drawing.
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::io::{self, IsTerminal};
 use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
 use awui_tui::app::App;
-use awui_tui::{endpoint, events, frame, links, shot, view, vim};
+use awui_tui::{endpoint, events, frame, links, shot, view, vim, wait};
 use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event};
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
@@ -55,8 +58,28 @@ fn terminal(app: &mut App, home: &Path) -> Result<(), String> {
         let _ = disable_raw_mode();
         format!("enable terminal modes: {error}")
     })?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(stdout)).map_err(|error| error.to_string())?;
-    let result = loop_over(&mut terminal, app, home);
+    // A crash must not leave the shell in raw mode behind a dead frame, which looks like a freeze.
+    let report = std::panic::take_hook();
+    let ui = std::thread::current().id();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == ui {
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, crossterm::cursor::Show);
+            report(info);
+        }
+    }));
+    let terminal = Terminal::new(CrosstermBackend::new(stdout)).map_err(|error| error.to_string())?;
+    app.background = true;
+    let window = Rc::new(RefCell::new(Window { terminal, wait: wait::Wait::new(app.theme.clone()) }));
+    let waiting = window.clone();
+    awui_client::keep_alive(Some(Rc::new(move || {
+        let Ok(mut window) = waiting.try_borrow_mut() else { return true };
+        let window = &mut *window;
+        window.wait.alive(&mut window.terminal, || crossterm::event::poll(Duration::ZERO).ok().filter(|ready| *ready).and_then(|_| crossterm::event::read().ok()))
+    })));
+    let result = loop_over(&window, app, home);
+    awui_client::keep_alive(None);
+    let terminal = &mut window.borrow_mut().terminal;
     let restore = disable_raw_mode();
     let screen = execute!(terminal.backend_mut(), DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen);
     let show = terminal.show_cursor();
@@ -66,34 +89,54 @@ fn terminal(app: &mut App, home: &Path) -> Result<(), String> {
     result
 }
 
-fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App, home: &Path) -> Result<(), String> {
+struct Window { terminal: Terminal<CrosstermBackend<io::Stdout>>, wait: wait::Wait }
+
+/// Run one step whose server calls may keep it: a long one shows its wait line, and Esc leaves it.
+fn step(window: &RefCell<Window>, app: &mut App, run: impl FnOnce(&mut App)) {
+    window.borrow_mut().wait.begin();
+    run(app);
+    let (drawn, stopped) = window.borrow_mut().wait.end();
+    app.dirty |= drawn;
+    if stopped { app.notice = wait::STOPPED.into(); }
+}
+
+fn loop_over(window: &RefCell<Window>, app: &mut App, home: &Path) -> Result<(), String> {
     app.dirty = true;
     while !app.quit {
         if app.frame_due(std::time::Instant::now()) {
-            terminal.draw(|frame| { view::draw(frame, app); if app.links.enabled() { links::mark(frame.buffer_mut(), &app.link_cells); } }).map_err(|error| error.to_string())?;
+            let Window { terminal, wait } = &mut *window.borrow_mut();
+            let shown = terminal.draw(|frame| { view::draw(frame, app); if app.links.enabled() { links::mark(frame.buffer_mut(), &app.link_cells); } }).map_err(|error| error.to_string())?;
+            wait.keep(shown.buffer, if app.sidebar_visible && shown.area.width >= frame::WIDE { frame::sidebar_width(shown.area.width) } else { 0 }, app.reduced_motion);
             app.mark_drawn(std::time::Instant::now());
         }
         // Wait for input until the next deadline; tick drains streams, workers and panes, and only
         // marks dirty when something actually changed.
         let mut wait = app.poll_wait();
-        while crossterm::event::poll(wait).map_err(|error| error.to_string())? {
+        loop {
+            // Keys typed during a wait come before newer ones.
+            let held = window.borrow_mut().wait.held.pop_front();
+            let event = match held {
+                Some(event) => event,
+                None if crossterm::event::poll(wait).map_err(|error| error.to_string())? => crossterm::event::read().map_err(|error| error.to_string())?,
+                None => break,
+            };
             // Take what has already arrived, then draw: a typed letter never waits for a pause in the typing.
-            wait = std::time::Duration::ZERO;
-            let event = crossterm::event::read().map_err(|error| error.to_string())?;
+            wait = Duration::ZERO;
             // Every input can change what is on screen; the next loop draws it.
             app.dirty = true;
             let kept = (app.vim.style, app.reduced_motion);
-            match event {
+            let columns = window.borrow().terminal.size().map_err(|error| error.to_string())?.width;
+            step(window, app, |app| match event {
                 Event::Key(event) => events::key(app, &event),
-                Event::Mouse(mouse) => events::mouse(app, &mouse, frame::sidebar_width(terminal.size().map_err(|error| error.to_string())?.width)),
+                Event::Mouse(mouse) => events::mouse(app, &mouse, frame::sidebar_width(columns)),
                 Event::Paste(text) => events::paste(app, &text),
                 _ => {}
-            }
+            });
             if (app.vim.style, app.reduced_motion) != kept { vim::save(app, &|name| std::env::var(name).ok(), home); }
             app.recompute(false);
             if app.quit { break; }
         }
-        if !app.quit { app.tick(); }
+        if !app.quit { step(window, app, App::tick); }
     }
     Ok(())
 }
