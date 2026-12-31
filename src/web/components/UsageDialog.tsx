@@ -11,6 +11,7 @@ import { api, errorText } from "../api.js";
 import { harnessColor } from "../harness-colors.js";
 import { heatMonths, heatmapCells, heatStep, type HeatMetric } from "../heatmap.js";
 import { IconRefresh, Spinner } from "../icons.js";
+import { plainTitle } from "../plain-title.js";
 import { ago } from "../turns.js";
 import { cacheShare, dayBars, dayLabels, dollars, shortTokens, tokensOf } from "../usage.js";
 import { limitPace, resetExact, runway, RUNWAY_MIN_DAYS } from "../forecast.js";
@@ -324,7 +325,7 @@ export function UsageDialog({
                           onClose();
                         }}
                       >
-                        <span className="usage-chat-title">{session.title || "New chat"}</span>
+                        <span className="usage-chat-title">{plainTitle(session.title) || "New chat"}</span>
                         <span className="usage-chat-meta">
                           <span className="badge badge-harness">{name(session.harnessId)}</span>
                           {dotted([project(session.workspaceId)?.name, session.updatedAt ? ago(Date.parse(session.updatedAt)) : null])}
