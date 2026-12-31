@@ -1501,10 +1501,11 @@ impl State {
         self.term.opening = true;
         let (tx, rx) = std::sync::mpsc::channel();
         self.term_rx = Some(rx);
+        let wake = self.popouts.waker.clone();
         std::thread::spawn(move || {
             let opened = match &tab.remote {
-                Some(remote) => term::transport::TermHandle::open_remote(client, workspace, &awui_api::RemoteTerminalTarget { computer: remote.computer.clone(), cwd: remote.cwd.clone(), client_request_id: Some(remote.client_request_id.clone()) }, cols, rows),
-                None => term::transport::TermHandle::open(client, workspace, cols, rows),
+                Some(remote) => term::transport::TermHandle::open_remote(client, workspace, &awui_api::RemoteTerminalTarget { computer: remote.computer.clone(), cwd: remote.cwd.clone(), client_request_id: Some(remote.client_request_id.clone()) }, cols, rows, wake),
+                None => term::transport::TermHandle::open(client, workspace, cols, rows, wake),
             };
             let _ = tx.send(opened);
         });
@@ -4214,22 +4215,17 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.term.pty_sent = (0, 0);
             changed |= s.term.apply_due_pty_resize();
         }
-        if s.term.pump() {
-            changed = true;
-        }
-        if terminal_ui::blink_tick(s) { changed = true; }
-        if s.term.blink_at.is_some() && s.term.focused && s.term.handle.is_some() {
-            tx.wake_after(Duration::from_millis(16));
-        } else {
-            s.term.blink_at = None;
-        }
+        let pumped = s.term.pump();
+        changed |= pumped;
         if s.term.exited.is_some() {
             // A natural shell exit (`exit`, Ctrl+D) closes the pane, as on the web. Pump has
             // already detached the handle, so no DELETE goes to a shell that ended itself.
             s.close_file();
             changed = true;
         }
-        if s.term.handle.is_some() || s.term.pty_pending.is_some() {
+        // The transport wakes the window when output lands, so a quiet terminal costs nothing. What is left to look
+        // for: a resize waiting out its pause, output one poll could not finish, and a runtime with no waker (a test).
+        if s.term.pty_pending.is_some() || (s.term.handle.is_some() && (pumped || s.popouts.waker.is_none())) {
             tx.wake_after(Duration::from_millis(16));
         }
     }

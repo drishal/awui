@@ -202,23 +202,15 @@ pub struct TermState {
     pub replay_muted: bool,
     /// One connection has already delivered a replay: the next one is a reconnect, and it starts the screen over.
     pub replay_opened: bool,
-    /// Startup answers wait for replay EOF before a blocked reader clears them. A reconnect never fires them.
-    pub first_replay_answers: Vec<u8>,
-    pub flushed_replay_answers: bool,
-    pub collected_replay_answers: bool,
-    /// The screen box has the keyboard: the cursor is solid and blinks, and a program that asked for focus
+    /// The screen box has the keyboard: the cursor is solid (it never blinks), and a program that asked for focus
     /// reports (mode 1004) gets flicker-free `CSI I`/`CSI O` as focus moves, as `surface.ts`'s listener does.
     pub focused: bool,
-    /// The blink's on half, for the focused solid cursor; a key press restarts it on (`restartBlink`).
-    pub blink_on: bool,
     /// The pitch the grid is drawn, measured and fitted at: whole device pixels at the window's scale.
     pub pitch: Pitch,
     /// The pitch the window's scale asks for; `fit` moves `pitch` onto it (they differ until the next fit).
     pub wanted_pitch: Pitch,
     /// The last `fit` moved the pitch, so the scale changed: the caller restates the PTY's cell size.
     pub pitch_moved: bool,
-    /// When the blink flips next: only a focused, live pane asks the poll for another frame.
-    pub blink_at: Option<std::time::Instant>,
 }
 
 impl Default for TermState {
@@ -250,15 +242,10 @@ impl Default for TermState {
             stream_dropped: false,
             replay_muted: false,
             replay_opened: false,
-            first_replay_answers: Vec::new(),
-            flushed_replay_answers: false,
-            collected_replay_answers: false,
             focused: false,
-            blink_on: true,
             pitch: Pitch::default(),
             wanted_pitch: Pitch::default(),
             pitch_moved: false,
-            blink_at: None,
         }
     }
 }
@@ -307,17 +294,12 @@ impl TermState {
                     self.replay_opened = true;
                     if self.replay_muted {
                         screen.feed(&bytes);
-                    } else if !self.replay_muted {
-                        let answers = screen.feed_live(&bytes);
-                        self.first_replay_answers.extend(answers);
-                    }
-                }
-                TermEvent::ReplayEnd => {
-                    if !self.replay_muted && !self.collected_replay_answers {
-                        let answers = std::mem::take(&mut self.first_replay_answers);
-                        for piece in answers.chunks(crate::term::transport::INPUT_MAX.max(1)) { let _ = handle.send_input(piece); }
-                        self.collected_replay_answers = true;
-                        self.flushed_replay_answers = true;
+                    } else {
+                        // At once: the shell is waiting for them (fish holds its first prompt for one).
+                        let replies = screen.feed_live(&bytes);
+                        if !replies.is_empty() {
+                            let _ = handle.send_input(&replies);
+                        }
                     }
                 }
                 TermEvent::Exit(code) => {
@@ -687,9 +669,8 @@ fn screen_view(s: &State, grid: &Grid) -> El {
             .w(if wide { 2.0 } else { 1.0 } * pitch.w)
             .h(pitch.h);
         // A focused cursor has the shape the program asked for (vim's bar while inserting); an unfocused one is the web's hollow box
-        // (`terminal-shell.css`'s `[data-style="hollow"]`), which never blinks: the pane's own
-        // blink animation is the empty gap the block's alpha pulses through.
-        let ink = t.accent.alpha(if s.term.blink_on { 0.75 } else { 0.2 });
+        // (`terminal-shell.css`'s `[data-style="hollow"]`).
+        let ink = t.accent.alpha(0.75);
         cursor = match (s.term.focused, grid.cursor.style) {
             (false, _) | (_, CursorStyle::BlockHollow) => cursor.border(1.0, t.accent.alpha(0.75)),
             (_, CursorStyle::Bar) => cursor.child(el().absolute(0.0, 0.0).w(2.0).h(pitch.h).fill(ink)),
@@ -782,19 +763,13 @@ fn new_menu(s: &State, width: f32) -> El {
         .child(crate::github_ui::card(t, "term-new-menu", vec![col().w_full().px(14.0).py(12.0).child(body)]))
 }
 
-/// The blink's half period: `terminal-shell.css` blinks with `steps(1)` over 1.06 s, so each half lasts 0.53 s.
-pub const BLINK_HALF: std::time::Duration = std::time::Duration::from_millis(530);
-
-/// Focus entered or left the screen: the focused cursor blinks solid, an unfocused one goes hollow, and a
-/// program that asked for focus reporting gets `CSI I`/`CSI O` (the web's `setFocus`). Typing restarts the
-/// blink on its visible half, as `restartBlink` does, so a press never lands in the dim half.
+/// Focus entered or left the screen: the focused cursor is solid, an unfocused one goes hollow, and a
+/// program that asked for focus reporting gets `CSI I`/`CSI O` (the web's `setFocus`).
 fn set_focus(s: &mut State, focused: bool, tx: &mut rune::Tx) {
     if s.term.focused == focused {
         return;
     }
     s.term.focused = focused;
-    s.term.blink_on = true;
-    s.term.blink_at = focused.then(|| std::time::Instant::now() + BLINK_HALF);
     if let (Some(screen), Some(handle)) = (s.term.screen.as_mut(), s.term.handle.as_ref()) {
         let report = screen.focus_report(focused);
         if !report.is_empty() {
@@ -802,18 +777,6 @@ fn set_focus(s: &mut State, focused: bool, tx: &mut rune::Tx) {
         }
     }
     tx.request_poll();
-}
-
-/// Flip the blink when its half period is over. Returns whether the drawn cursor changed (the caller
-/// commits and re-arms only then, so the steady half costs nothing).
-pub fn blink_tick(s: &mut State) -> bool {
-    let Some(at) = s.term.blink_at else { return false };
-    if std::time::Instant::now() < at {
-        return false;
-    }
-    s.term.blink_on = !s.term.blink_on;
-    s.term.blink_at = Some(at + BLINK_HALF);
-    true
 }
 
 pub fn panel(s: &State, width: f32) -> El {
@@ -1044,7 +1007,7 @@ mod tests {
     fn a_natural_exit_detaches_the_handle_and_keeps_the_final_screen() {
         let server = crate::term::transport::tests::StandIn::start();
         let client = awui_client::Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
-        let handle = TermHandle::open(client.clone(), "project", 100, 30).unwrap();
+        let handle = TermHandle::open(client.clone(), "project", 100, 30, None).unwrap();
         let mut term = TermState { handle: Some(handle), screen: Some(Screen::new(100, 30).unwrap()), ..Default::default() };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while term.exited.is_none() {

@@ -51,7 +51,7 @@ fn a_paste_is_sent_in_ordered_bounded_pieces_on_character_boundaries() {
 fn the_first_replay_answers_its_queries_and_a_reconnect_does_not() {
     let server = crate::term::transport::tests::StandIn::start();
     let client = awui_client::Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
-    let handle = TermHandle::open(client.clone(), "project", 100, 30).unwrap();
+    let handle = TermHandle::open(client.clone(), "project", 100, 30, None).unwrap();
     let mut term = TermState { handle: Some(handle), screen: Some(Screen::new(100, 30).unwrap()), ..Default::default() };
     // The stand-in replays a cursor-position query, breaks the stream, then replays the same output
     // (with the query again) on the reconnect and sends live output; it exits only after all of that.
@@ -63,7 +63,6 @@ fn the_first_replay_answers_its_queries_and_a_reconnect_does_not() {
     }
     assert!(term.replay_opened);
     assert!(term.replay_muted, "the reconnect's replay threw its answers away");
-    assert!(term.flushed_replay_answers, "startup replies were queued after replay consumed EOF in order");
     let grid = term.grid.as_ref().expect("the final grid");
     let text: String = grid.lines.iter().flat_map(|line| &line.cells).map(|c| c.ch.as_str()).collect();
     // The screen started over at the reconnect: the replay text appears once, not twice.
@@ -86,7 +85,7 @@ fn insert_chords_paste_and_the_warning_cap_follow_the_real_terminal_control() {
     let client = awui_client::Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
     let mut s = crate::State::new();
     s.open_terminal();
-    s.term.handle = Some(TermHandle::open(client, "project", 100, 30).unwrap());
+    s.term.handle = Some(TermHandle::open(client, "project", 100, 30, None).unwrap());
     s.term.screen = Some(Screen::new(100, 30).unwrap());
     let board = rune::clipboard::memory();
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
@@ -130,7 +129,7 @@ fn output_keeps_a_selection_and_a_scroll_keeps_it() {
     // here to run the key handler, so the two halves are checked where each lives.
     let server = crate::term::transport::tests::StandIn::start();
     let client = awui_client::Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
-    let handle = TermHandle::open(client.clone(), "project", 100, 30).unwrap();
+    let handle = TermHandle::open(client.clone(), "project", 100, 30, None).unwrap();
     let mut screen = Screen::new(100, 30).unwrap();
     screen.feed("first\r\nstart");
     let mut term = TermState { handle: Some(handle), screen: Some(screen), selection: Some(((0, 0), (0, 4))), ..Default::default() };

@@ -165,7 +165,7 @@ fn the_terminal_grid_follows_the_pane_width() {
 fn the_pty_resize_is_debounced_and_coalesced() {
     let server = crate::term::transport::tests::StandIn::start();
     let client = awui_client::Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
-    let handle = crate::term::transport::TermHandle::open(client.clone(), "project", 80, 24).unwrap();
+    let handle = crate::term::transport::TermHandle::open(client.clone(), "project", 80, 24, None).unwrap();
     let mut term = crate::terminal_ui::TermState { handle: Some(handle), screen: Some(crate::term::screen::Screen::new(80, 24).unwrap()), size: (80, 24), pty_sent: (80, 24), ..Default::default() };
     assert!(term.fit(100, 30));
     assert_eq!(term.grid.as_ref().expect("grid").cols, 100, "the drawn grid resizes at once");

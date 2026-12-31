@@ -152,7 +152,7 @@ fn a_linked_terminal_creates_through_the_same_route_with_its_target() {
     let server = StandIn::start();
     let client = awui_client::Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
     let target = awui_api::RemoteTerminalTarget { computer: "lab00002".into(), cwd: "/home/lab/awui".into(), client_request_id: Some("req-42".into()) };
-    let handle = TermHandle::open_remote(client, "project", &target, 100, 30).unwrap();
+    let handle = TermHandle::open_remote(client, "project", &target, 100, 30, None).unwrap();
     drop(handle);
     let requests = server.finish();
     let create = requests.iter().find(|r| r.method == "POST" && r.path == "/api/workspaces/project/terminal").expect("the create");
