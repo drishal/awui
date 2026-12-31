@@ -5,8 +5,8 @@
 // focus reports, the terminal's own replies to queries) and the grid's size when it changes.
 //
 // Costs, by design: nothing runs when nothing changes. Output, a resize, a scroll, a selection or a focus change asks the
-// scheduler for one frame (frame-scheduler.ts), which repaints only the rows the engine marks dirty. The cursor blinks
-// with a CSS animation. There is no timer or animation loop while idle; the screen-text mirror is refreshed by a
+// scheduler for one frame (frame-scheduler.ts), which repaints only the rows the engine marks dirty. The cursor
+// never blinks. There is no timer or animation loop while idle; the screen-text mirror is refreshed by a
 // timeout started by a change, at most every 250 ms.
 
 import { canvasSize, cellMetrics, gridFor, type CellMetrics, type Grid } from "./metrics.js";
@@ -289,7 +289,6 @@ export class TerminalSurface {
     el.style.setProperty("--cursor-thick", `${thick}px`);
     // A block shows the character under it, inverted; the rest leave the character to the canvas.
     el.textContent = style === "block" ? this.painter.charAt(c.wideTail ? c.x - 1 : c.x, c.y) : "";
-    el.classList.toggle("is-blinking", c.blinking && this.focused);
     // The input method's candidate window follows the cursor.
     this.input.style.left = `${left}px`;
     this.input.style.top = `${top}px`;
@@ -398,16 +397,8 @@ export class TerminalSurface {
     const decision = decideKey(e, (input) => this.term.encodeKey(input), { mac: this.opts.mac, optionAsAlt: this.opts.optionAsAlt });
     if (decision.preventDefault) e.preventDefault();
     if (decision.action === "send") {
-      this.restartBlink();
       this.send(decision.bytes);
     } else if (decision.action === "copy") void this.copy();
-  }
-
-  private restartBlink(): void {
-    // A key press makes the cursor solid again, and the blink starts over.
-    this.cursorEl.style.animation = "none";
-    void this.cursorEl.offsetWidth;
-    this.cursorEl.style.animation = "";
   }
 
   /** The selection to the clipboard: the async API, and the old command where the frame is not allowed the former. */

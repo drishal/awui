@@ -15,10 +15,6 @@ body { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .term-cursor[data-style="bar"] { border-left: var(--cursor-thick) solid var(--cursor); }
 .term-cursor[data-style="underline"] { border-bottom: var(--cursor-thick) solid var(--cursor); }
 .term-cursor[data-style="hollow"] { border: var(--cursor-thick) solid var(--cursor); }
-/* The blink is the browser's, so an idle terminal runs no script. */
-.term-cursor.is-blinking { animation: term-blink 1.06s steps(1, end) infinite; }
-@keyframes term-blink { 0%, 50% { opacity: 1; } 50.01%, 100% { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .term-cursor.is-blinking { animation: none; } }
 
 /* Focusable and invisible: the keyboard, the paste event and the input method all land here. */
 .term-input { position: absolute; left: 0; top: 0; width: 1px; height: 1em; margin: 0; padding: 0; border: 0; outline: 0; opacity: 0; resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: transparent; z-index: -1; }

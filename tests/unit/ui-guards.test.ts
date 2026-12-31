@@ -133,7 +133,6 @@ describe("the web UI's stylesheets", () => {
     "side-pane.css": 1,
     "status-stack.css": 2,
     "subagents.css": 7,
-    "terminal-shell.css": 1,
     "timeline.css": 2,
     "tool-card.css": 2,
     "unified-navigation.css": 1,

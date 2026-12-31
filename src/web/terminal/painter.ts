@@ -1,8 +1,8 @@
 // Draws terminal rows onto a Canvas2D. It knows nothing about the engine except the row it is handed (RowCells from
 // vt.ts) and the cell size: a row is cleared, its backgrounds and the selection laid down as runs, then each glyph is
 // placed on its cell, then underlines and strike-throughs. Every position is a whole device pixel (metrics.ts), so
-// glyphs sit on the grid at any display scale. The cursor is not drawn here (it is a CSS element, so blinking costs no
-// script), but the painter remembers what character each cell holds so the cursor can show it inverted.
+// glyphs sit on the grid at any display scale. The cursor is not drawn here (it is a CSS element, so moving it
+// repaints no row), but the painter remembers what character each cell holds so the cursor can show it inverted.
 
 import { boxArc, boxRects, lineThickness } from "./box-glyphs.js";
 import type { CellMetrics } from "./metrics.js";
