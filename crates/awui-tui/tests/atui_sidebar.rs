@@ -87,3 +87,17 @@ fn empty_project_n_starts_scoped_chat_with_real_process_launch_route() {
     assert_eq!(workspace,"gamma");
     assert!(app.notice.contains("start a chat"));
 }
+
+#[test]
+fn another_projects_row_opens_its_newest_session() {
+    let overview: awui_client::SessionsOverview = serde_json::from_value(json!({
+        "workspaces":[{"id":"alpha","name":"alpha","path":"/tmp/alpha"},{"id":"beta","name":"beta","path":"/tmp/beta"}],
+        "sessions":[{"id":"a","harnessId":"fake","title":"A","workspaceId":"alpha"},{"id":"b","harnessId":"fake","title":"B","workspaceId":"beta"}]
+    })).unwrap();
+    let mut app = App::new("http://127.0.0.1:9".into(),awui_client::Client::new("http://127.0.0.1:9").unwrap(),overview,awui_tui::shot::theme(false),String::new());
+    app.focus = Focus::Sessions;
+    app.selected = app.rows.iter().position(|row| matches!(row, SidebarRow::Project { workspace, .. } if workspace.id == "beta")).expect("beta's row");
+    // Nothing answers here, so the open is refused; it once called itself until the stack ran out.
+    app.open_selected();
+    assert!(!app.notice.is_empty());
+}

@@ -1054,7 +1054,7 @@ impl App {
     pub fn open_selected(&mut self) {
         if matches!(self.rows.get(self.selected), Some(SidebarRow::Section { .. })) { self.toggle_sidebar_fold(); return; }
         if matches!(self.rows.get(self.selected), Some(SidebarRow::Project { .. })) { self.sidebar_project(); return; }
-        self.open_row(self.selected, false);
+        if let Some(row) = self.rows.get(self.selected).and_then(|row| row.session().cloned()) { self.open_row(row, false); }
     }
     pub fn toggle_sidebar_fold(&mut self) {
         let Some(row) = self.rows.get(self.selected).cloned() else { return };
@@ -1078,8 +1078,8 @@ impl App {
         let Some(SidebarRow::Project { workspace, current, newest, .. }) = self.rows.get(self.selected) else { return };
         if *current {
             self.toggle_sidebar_fold();
-        } else if newest.is_some() {
-            self.open_selected();
+        } else if let Some(newest) = newest.clone() {
+            self.open_row(newest, false);
         } else {
             self.workspace_id = Some(workspace.id.clone());
             self.new_chat();
@@ -1198,12 +1198,11 @@ impl App {
     }
 
     pub fn open_session_by_id(&mut self, id: &str, new_tab: bool) { self.pane = None; self.pane_delegated = None; self.board = None; self.rooms = None; self.team = None; self.undo = None;
-        let Some((at, _)) = self.rows.iter().enumerate().find(|(_, row)| row.session().is_some_and(|session| session.id == id)) else { self.notice = "That session is no longer listed.".into(); return };
-        self.open_row(at, new_tab);
+        let Some(row) = self.rows.iter().filter_map(|row| row.session()).find(|session| session.id == id).cloned() else { self.notice = "That session is no longer listed.".into(); return };
+        self.open_row(row, new_tab);
     }
 
-    fn open_row(&mut self, index: usize, new_tab: bool) {
-        let Some(row) = self.rows.get(index).and_then(|row| row.session().cloned()) else { return };
+    fn open_row(&mut self, row: awui_view::session_groups::ProjectSession, new_tab: bool) {
         if let Some(index) = self.tabs.tabs.iter().position(|tab| tab.session_id.as_deref() == Some(row.id.as_str()) || (row.live_chat_id.is_some() && tab.chat_id == row.live_chat_id)) { self.switch_tab(index); return; }
         let workspace = if row.workspace_id.is_empty() { self.notice = "This session names no project; it cannot be resumed here.".into(); return } else { row.workspace_id.as_str() };
         self.stash_tab();
