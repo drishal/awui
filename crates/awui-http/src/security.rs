@@ -33,6 +33,9 @@ const MAX_REVOKED: usize = 10_000;
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
+/// How `npm run set-password` writes the salt and the hash; cookies are the URL-safe kind.
+const STORED: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::STANDARD;
 
 /// Which door a request came through, as the Host header names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,8 +166,8 @@ impl PasswordAuth {
         let creds = StoredCredentials {
             v: 1,
             username: username.to_string(),
-            salt: B64.encode(salt),
-            hash: B64.encode(key),
+            salt: STORED.encode(salt),
+            hash: STORED.encode(key),
             n: SCRYPT_N,
             r: SCRYPT_R,
             p: SCRYPT_P,
@@ -215,14 +218,14 @@ impl PasswordAuth {
         let password = password.to_string();
         let username = username.to_string();
         let computed = tokio::task::spawn_blocking(move || {
-            let salt = B64.decode(creds.salt.as_bytes()).ok()?;
+            let salt = STORED.decode(creds.salt.as_bytes()).ok()?;
             scrypt_hash(&password, &salt, creds.n, creds.r, creds.p, creds.keylen)
         })
         .await
         .ok()
         .flatten();
         let Some(key) = computed else { return false };
-        let expected = B64.decode(self.creds.hash.as_bytes()).unwrap_or_default();
+        let expected = STORED.decode(self.creds.hash.as_bytes()).unwrap_or_default();
         let pass_ok: bool =
             key.len() == expected.len() && bool::from(key.as_slice().ct_eq(expected.as_slice()));
         let given = Sha256::digest(username.as_bytes());
@@ -874,6 +877,28 @@ mod tests {
             HostKind::Loopback
         ));
         assert!(!s.is_local(&headers(&[]), peer("127.0.0.1:5"), HostKind::Lan));
+    }
+
+    /// The hash is `crypto.scryptSync`'s, as `npm run set-password` stores it.
+    #[tokio::test]
+    async fn a_login_stored_by_node_still_signs_in_and_a_short_key_never_does() {
+        let mut creds = StoredCredentials {
+            v: 1,
+            username: "me".into(),
+            salt: "MDEyMzQ1Njc4OWFiY2RlZg==".into(),
+            hash: "puHF8wsl4P5tR3JANsCleZiOQes+05KY2PoHbUEpMGR7+9gzj60MZ0/CnMFwdHh5wJkb5qDHPZKJKbTihxFR3Q==".into(),
+            n: SCRYPT_N,
+            r: SCRYPT_R,
+            p: SCRYPT_P,
+            keylen: SCRYPT_KEYLEN,
+        };
+        let auth = PasswordAuth::new(creds.clone()).unwrap();
+        assert!(auth.verify("me", "correct horse").await);
+        assert!(!auth.verify("me", "wrong").await);
+        assert!(!auth.verify("you", "correct horse").await);
+        creds.hash = STORED.encode(&STORED.decode(&creds.hash).unwrap()[..1]);
+        creds.keylen = 1;
+        assert!(!PasswordAuth::new(creds).unwrap().verify("me", "correct horse").await);
     }
 
     #[test]
