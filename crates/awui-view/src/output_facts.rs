@@ -463,8 +463,18 @@ fn eslint_error(line: &str) -> Option<(f64, &str)> {
     Some((row.parse().ok()?, body))
 }
 
+/// A line whose first colon is a clock's (`Thu Dec 31 04:34:32 UTC`, a log's timestamp), which has the shape of a search hit.
+fn clock(line: &str) -> bool {
+    let Some((head, rest)) = line.split_once(':') else { return false };
+    let before = head.trim_end_matches(|c: char| c.is_ascii_digit());
+    let sixty = |at: usize| matches!(rest.as_bytes().get(at..at + 2), Some([b'0'..=b'5', b'0'..=b'9']));
+    (1..=2).contains(&(head.len() - before.len()))
+        && before.chars().next_back().is_none_or(|c| c.is_whitespace() || "T[(".contains(c))
+        && sixty(0) && rest.as_bytes().get(2) == Some(&b':') && sixty(3)
+        && !rest.as_bytes().get(5).is_some_and(|b| b.is_ascii_digit() || *b == b':')
+}
 fn grep_shape(line: &str) -> Option<(&str, &str, &str)> {
-    if line.starts_with(char::is_whitespace) { return None; }
+    if line.starts_with(char::is_whitespace) || clock(line) { return None; }
     let colon = line.find(':')?;
     let mut at = colon + 1;
     let row = colon;
@@ -820,6 +830,10 @@ mod tests {
         assert_eq!(errors.rows.unwrap()[0].line, Some(3.0));
         let search = tool("grep", "search", "a.ts:1:x\na.ts:2:y");
         assert_eq!(tool_facts(&search).facts, ["2 results in 1 file"]);
+        for clock in ["Thu Dec 31 04:34:32 UTC 2026\nLinux box 7.3.9 #1 SMP Thu, 10 Dec 2026 12:21:11 +0000 x86_64", "12:01:02 up", "2026-12-31T04:34:32: ready\n[04:34:33] listening"] {
+            assert!(tool_facts(&bash(clock, "date -u")).facts.is_empty(), "a clock is not a file and its line: {clock}");
+        }
+        assert_eq!(tool_facts(&tool("grep", "search", "test 01.ts:12:34:foo\n12:34:5:foo")).facts, ["2 results in 2 files"]);
         assert_eq!(tool_facts(&bash(" README.md | 2 +-\n 1 file changed, 1 insertion(+)", "git diff --stat")).facts, ["1 file", "+1"]);
         assert_eq!(tool_facts(&bash("added 12 packages, and audited 13 packages in 2s", "npm i")).facts, ["added 12 packages"]);
         assert_eq!(tool_facts(&ToolItem { output: "[1,2]".into(), ..ToolItem::new("t", "other", "other") }).facts, ["2 items"]);

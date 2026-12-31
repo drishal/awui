@@ -298,6 +298,9 @@ function compiler(lines: string[]): ToolFacts | undefined {
   return undefined;
 }
 
+/** A line whose first colon is a clock's (`Thu Dec 31 04:34:32 UTC`, a log's timestamp), which has the shape of a search hit. */
+const CLOCK = /^(?:[^:]*[\sT[(])?\d{1,2}:[0-5]\d:[0-5]\d(?![\d:])/;
+
 /** `path:line:text` and `path:line:col:text` lines: grep -n, rg, and a search tool's output. Claimed only when nearly every line has the shape. */
 function grepHits(lines: string[]): ToolFacts | undefined {
   const shaped = lines.filter((l) => l.trim());
@@ -306,12 +309,12 @@ function grepHits(lines: string[]): ToolFacts | undefined {
   const files = new Set<string>();
   for (const l of shaped) {
     const m = /^(\S[^:\n]*?):(\d+)(?::\d+)?:(.*)$/.exec(l);
-    if (!m || /\s-\s/.test(m[1] as string)) continue;
+    if (!m || CLOCK.test(l) || /\s-\s/.test(m[1] as string)) continue;
     files.add(m[1] as string);
     if (hits.length < MAX_ROWS) hits.push({ file: m[1] as string, line: Number(m[2]), text: (m[3] as string).trim() });
   }
   let matched = 0;
-  for (const l of shaped) if (/^\S[^:\n]*?:\d+(?::\d+)?:/.test(l)) matched++;
+  for (const l of shaped) if (/^\S[^:\n]*?:\d+(?::\d+)?:/.test(l) && !CLOCK.test(l)) matched++;
   if (matched === 0 || matched < shaped.length * 0.8) return undefined;
   return {
     kind: "search",

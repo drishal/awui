@@ -110,6 +110,11 @@ describe("search hits", () => {
   it("reads columns too", () => {
     expect(toolFacts(call("search", "a.ts:1:5:foo\nb.ts:2:1:foo")).facts).toEqual(["2 results in 2 files"]);
   });
+  it("does not take a clock for a file and its line", () => {
+    for (const out of ["Thu Dec 31 04:34:32 UTC 2026\nLinux box 7.3.9 #1 SMP Thu, 10 Dec 2026 12:21:11 +0000 x86_64", "12:01:02 up", "2026-12-31T04:34:32: ready\n[04:34:33] listening"])
+      expect(toolFacts(bash(out)).facts).toEqual([]);
+    expect(toolFacts(call("search", "test 01.ts:12:34:foo\n12:34:5:foo")).facts).toEqual(["2 results in 2 files"]);
+  });
   it("does not claim prose, a file list, or a cut list", () => {
     expect(toolFacts(call("search", "src/a.ts\nsrc/b.ts")).facts).toEqual([]);
     expect(toolFacts(bash("Note: line 4: something happened\nand then some more text")).facts).toEqual([]);
