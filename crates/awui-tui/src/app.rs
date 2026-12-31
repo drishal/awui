@@ -1415,6 +1415,20 @@ impl App {
             self.edit(crate::composer::EditAction::Complete(false));
             return;
         }
+        // awui's own commands never reach the agent as words.
+        if let Some(side) = awui_view::chat_actions::side_command(&text) { crate::assist::side(self, &side.arg, None); return; }
+        match awui_view::chat_actions::app_command(&text).map(|command| (command.name, command.arg)) {
+            Some((name, _)) if name == "new" => { self.composer.clear(); self.new_chat(); return; }
+            Some((name, focus)) if name == "compact" => {
+                match self.session.as_ref().map(|session| session.compact_with(&focus)) {
+                    Some(Ok(())) => { self.composer.clear(); self.notice = "Context compacted".into(); }
+                    Some(Err(error)) => self.notice = format!("Could not compact: {error}"),
+                    None => self.notice = "Open a chat first.".into(),
+                }
+                return;
+            }
+            _ => {}
+        }
         if self.session.is_none() {
             self.stash_tab();
             self.new_chat();

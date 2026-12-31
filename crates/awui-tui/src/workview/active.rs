@@ -90,7 +90,7 @@ impl State {
                 Err(error) => { app.notice = format!("Could not open that chat: {error}"); Some(self) }
             },
             WorkTarget::Task(_) => { app.notice = "This worker has no chat of its own yet.".into(); Some(self) }
-            WorkTarget::SideChat(_) => { app.notice = "Side chats open from the web or the desktop app.".into(); Some(self) }
+            WorkTarget::SideChat(id) => if crate::assist::side(app, "", Some(&id)) { None } else { Some(self) },
             WorkTarget::Race(_) => { app.notice = "Comparisons open from the web or the desktop app.".into(); Some(self) }
             WorkTarget::Review(_) => { app.notice = "Review threads are in Review changes.".into(); Some(self) }
         }

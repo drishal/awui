@@ -115,6 +115,18 @@ fn live_chat_answer_and_settings_width_updates_render_in_real_frames() {
     assert_eq!(ui.app.tabs.tabs.len(),1);
     ui.leader('n');
     assert_eq!(ui.app.tabs.tabs.len(),2);
+    // A side question opens beside the chat it is about and is never sent to it.
+    ui.app.switch_tab(0);
+    let prompts=|app:&App|app.session.as_ref().unwrap().value["items"].as_array().unwrap().iter().filter(|item|item["kind"]=="user").count();
+    let (parent,before)=(ui.app.session.as_ref().unwrap().chat_id.clone(),prompts(&ui.app));
+    ui.ty("/btw why is that");ui.enter();
+    assert_eq!(ui.app.tabs.tabs.len(),3,"{}",ui.app.notice);
+    assert_ne!(ui.app.session.as_ref().unwrap().chat_id,parent);
+    wait_for(||{ui.app.tick();ui.text().contains("why is that")},"the side question is on screen");
+    ui.app.switch_tab(0);ui.app.recompute(false);
+    assert_eq!((prompts(&ui.app),ui.app.composer.draft.text.as_str()),(before,""));
+    ui.ty("/btw");ui.press(KeyCode::Esc);ui.enter();
+    assert_eq!((ui.app.tabs.tabs.len(),ui.app.tabs.active),(3,1),"the bare command shows the latest one again: {}",ui.app.notice);
 }
 
 #[test]
