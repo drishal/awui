@@ -1834,16 +1834,21 @@ impl StdioLink {
         // reader drains it. Let that reader finish so a refusal is not reported as a bare exit;
         // a descendant holding the pipe open must not hold the chat's failure notice forever.
         let message = match self.stderr.reason(STDERR_GRACE) { Some(reason) => format!("{detail}: {reason}"), None => detail.to_string() };
-        if let Ok(mut answered) = self.calls.answered.lock() {
-            for slot in answered.values_mut() {
-                if matches!(slot, PendingAnswer::Pending) { *slot = PendingAnswer::Gone(RpcError::new(&message)); }
-            }
-        }
-        self.calls.wake.notify_all();
+        self.release(&message);
         if let Ok(exits) = self.exits.lock() {
             for listener in exits.iter() { listener(message.clone()) }
         }
         self.mark_ready();
+    }
+
+    /// No answer is coming any more: every call still waiting for one fails with this.
+    fn release(&self, message: &str) {
+        if let Ok(mut answered) = self.calls.answered.lock() {
+            for slot in answered.values_mut() {
+                if matches!(slot, PendingAnswer::Pending) { *slot = PendingAnswer::Gone(RpcError::new(message)); }
+            }
+        }
+        self.calls.wake.notify_all();
     }
 
     fn write(&self, frame: &Value) -> Result<(), RpcError> {
@@ -1858,9 +1863,13 @@ impl Link for StdioLink {
     fn exited(&self) -> bool { self.exited.load(Ordering::SeqCst) }
 
     fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        if self.exited.load(Ordering::SeqCst) { return Err(RpcError::new("hermes is not running")) }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         if let Ok(mut answered) = self.calls.answered.lock() { answered.insert(id.clone(), PendingAnswer::Pending); }
+        // Looked at once the call is in the table: an end that comes later finds it there and releases it.
+        if self.exited.load(Ordering::SeqCst) {
+            if let Ok(mut answered) = self.calls.answered.lock() { answered.remove(&id); }
+            return Err(RpcError::new("hermes is not running"));
+        }
         self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut answered = self.calls.answered.lock().map_err(|_| RpcError::new("call table poisoned"))?;
@@ -1916,6 +1925,8 @@ impl Link for StdioLink {
         {
             child.terminate();
         }
+        // The reader finds the link already ended when the child's output closes, so it releases nobody.
+        self.release("hermes detached");
         if let Ok(exits) = self.exits.lock() {
             for listener in exits.iter() { listener("hermes detached".to_string()) }
         }
@@ -3352,6 +3363,26 @@ mod tests {
         let kept = [json!({"row_id": 88, "timestamp": 5.5}), json!({"row_id": 89, "timestamp": 6.5}), json!({"row_id": 90, "timestamp": 6.5})];
         assert_eq!(prompt_row(&kept, &[(3, 5.5)], 1).unwrap()["row_id"], 88, "a compaction gave the prompt a new row; its time is the same");
         assert!(prompt_row(&kept, &[(3, 6.5)], 1).is_none(), "a time two prompts share names neither");
+    }
+
+    /// A call the child never answers ends with the child, not two minutes later.
+    #[cfg(unix)]
+    #[test]
+    fn ending_the_child_releases_a_call_still_waiting() {
+        let scratch = crate::testing::Scratch::new("hermes-release");
+        let (events, _unread) = tokio::sync::mpsc::unbounded_channel();
+        let chat = HermesAdapter::with_launch(None).unopened(events, false);
+        let link = StdioLink::spawn("sh", &["-c".to_string(), "cat >/dev/null".to_string()], &scratch.path, &[], chat).expect("a silent child");
+        let (said, answer) = std::sync::mpsc::channel();
+        let asking = Arc::clone(&link);
+        std::thread::spawn(move || { let _ = said.send(asking.request("session.info", json!({})).map_err(|error| error.message)); });
+        let end = Instant::now() + Duration::from_secs(5);
+        while link.calls.answered.lock().unwrap().is_empty() && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
+        assert!(answer.try_recv().is_err(), "the call is waiting");
+        link.kill();
+        assert_eq!(answer.recv_timeout(Duration::from_secs(5)).expect("released"), Err("hermes detached".to_string()));
+        assert_eq!(link.request("session.info", json!({})).map_err(|error| error.message), Err("hermes is not running".to_string()));
+        assert!(link.calls.answered.lock().unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
