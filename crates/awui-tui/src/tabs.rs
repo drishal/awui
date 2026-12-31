@@ -22,32 +22,36 @@ use crate::input::Action;
 use crate::text::{bold, clip, span, width as cells};
 use crate::theme::Role;
 
-/// What a background tab wants: nothing, the pulse of a run, or an answer.
+/// What a background tab wants: an answer, the pulse of a run, or a look at what it finished.
 fn state(app: &crate::app::App, tab: &awui_view::tabs::Tab) -> Option<(&'static str, Role)> {
-    let id = tab.chat_id.as_deref()?;
-    let value = &app.live.get(id)?.session.value;
-    if value.get("pending").and_then(Value::as_array).is_some_and(|pending| !pending.is_empty()) { return Some(("?", Role::Warn)); }
-    matches!(value.get("status").and_then(Value::as_str).unwrap_or(""), "running" | "starting" | "stopping" | "compacting").then(|| (app.activity(), Role::Accent))
+    let value = tab.chat_id.is_some().then(|| app.live.get(&tab.key)).flatten().map(|live| &live.session.value);
+    if value.and_then(|value| value.get("pending")).and_then(Value::as_array).is_some_and(|pending| !pending.is_empty()) { return Some(("?", Role::Warn)); }
+    if value.and_then(|value| value.get("status")).and_then(Value::as_str).is_some_and(|status| matches!(status, "running" | "starting" | "stopping" | "compacting")) { return Some((app.activity(), Role::Accent)); }
+    (tab.unread == Some(true)).then(|| (app.icons.mark(crate::icons::Mark::Unread), Role::Accent))
 }
 
-/// The most tabs that fit together with the open one among them, as a range.
-fn window(widths: &[usize], active: usize, room: usize) -> std::ops::Range<usize> {
-    if widths.is_empty() { return 0..0; }
-    let (mut from, mut to) = (active, active + 1);
-    let mut used = widths[active];
-    loop {
-        if to < widths.len() && used + 2 + widths[to] <= room { used += 2 + widths[to]; to += 1; }
-        else if from > 0 && used + 2 + widths[from - 1] <= room { from -= 1; used += 2 + widths[from]; }
-        else { return from..to; }
-    }
+/// A tab's columns, and from which width the row is a strip rather than one title with arrows.
+const WIDEST: usize = 28;
+const NARROWEST: usize = 14;
+const STRIP: u16 = 44;
+
+/// How wide each tab is and which of them are shown: all when they fit, else the open one's page of them.
+fn window(count: usize, active: usize, room: usize) -> (usize, std::ops::Range<usize>) {
+    if count == 0 { return (0, 0..0); }
+    if count * (NARROWEST + 1) <= room + 1 { return (((room + 1) / count - 1).min(WIDEST), 0..count); }
+    // Either end may hold a count of what is past it.
+    let room = room.saturating_sub(8);
+    let shown = ((room + 1) / (NARROWEST + 1)).clamp(1, count);
+    let from = (active / shown * shown).min(count - shown);
+    (((room + 1) / shown).saturating_sub(1).clamp(1, WIDEST), from..from + shown)
 }
 
-/// `1 Title x  2 * Title x   +` on the page itself: the open tab is the bright one on a face.
+/// `1 Title x`, `2 Title`, `+` along the top of the chat, each on a face of its own: the open one is the brighter.
 pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: Rect) {
-    if area.is_empty() || app.tabs.tabs.is_empty() { return; }
-    let face = crate::frame::face(area);
-    let active = (app.tabs.active.max(0) as usize).min(app.tabs.tabs.len() - 1);
-    let mut put = |x: u16, words: Vec<crate::text::Cell>, action: Action| {
+    let count = app.tabs.tabs.len();
+    if area.is_empty() || count == 0 { return; }
+    let active = (app.tabs.active.max(0) as usize).min(count - 1);
+    let put = |frame: &mut ratatui::Frame, x: u16, words: Vec<crate::text::Cell>, action: Action| {
         let wide = words.iter().map(|cell| cells(&cell.text)).sum::<usize>() as u16;
         let rect = Rect::new(x, area.y, wide, 1).intersection(area);
         frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &words)), rect);
@@ -55,38 +59,45 @@ pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: Rect) {
         x + wide
     };
     let title = |tab: &awui_view::tabs::Tab| if tab.title.is_empty() { "New chat".to_owned() } else { tab.title.clone() };
-    if face.width < 94 {
-        let place = format!("{}/{} ", active + 1, app.tabs.tabs.len());
-        let room = (face.width as usize).saturating_sub(cells(&place) + 13);
-        let x = put(face.x, vec![span("‹ ", Role::Muted)], Action::StepTab(-1));
-        let x = put(x, vec![span(&place, Role::Muted), bold(&clip(&title(&app.tabs.tabs[active]), room), Role::Text)], Action::None);
-        let x = put(x, vec![span(" x", Role::Muted)], Action::CloseTab);
-        let x = put(x, vec![span(" ›", Role::Muted)], Action::StepTab(1));
+    if area.width < STRIP {
+        let place = format!("{}/{count} ", active + 1);
+        let room = (area.width as usize).saturating_sub(cells(&place) + 14);
+        let x = put(frame, area.x + 1, vec![span("‹ ", Role::Muted)], Action::StepTab(-1));
+        let x = put(frame, x, vec![span(&place, Role::Muted), bold(&clip(&title(&app.tabs.tabs[active]), room), Role::Text)], Action::None);
+        let x = put(frame, x, vec![span(" x", Role::Muted)], Action::CloseTab);
+        let x = put(frame, x, vec![span(" ›", Role::Muted)], Action::StepTab(1));
         // Another chat's question must not hide behind the one on screen.
         let waiting = app.tabs.tabs.iter().enumerate().find(|(index, tab)| *index != active && state(app, tab).is_some_and(|(mark, _)| mark == "?"));
-        if let Some((index, _)) = waiting { put(x, vec![span("  ?", Role::Warn)], Action::SwitchTab(index)); }
-        put(face.right().saturating_sub(1), vec![span("+", Role::Muted)], Action::New);
+        if let Some((index, _)) = waiting { put(frame, x, vec![span("  ?", Role::Warn)], Action::SwitchTab(index)); }
+        put(frame, area.right().saturating_sub(2), vec![span("+", Role::Muted)], Action::New);
         return;
     }
-    let marks = app.tabs.tabs.iter().map(|tab| state(app, tab)).collect::<Vec<_>>();
-    let fixed = |index: usize| (index + 1).to_string().len() + 3 + if marks[index].is_some() && index != active { 2 } else { 0 };
-    let titles = app.tabs.tabs.iter().enumerate().map(|(index, tab)| clip(&title(tab), 26 - fixed(index))).collect::<Vec<_>>();
-    let widths = titles.iter().enumerate().map(|(index, title)| (fixed(index) + cells(title)).max(12)).collect::<Vec<_>>();
-    let shown = window(&widths, active, face.width as usize - 6);
-    let mut x = face.x;
-    for index in shown.clone() {
-        let open = index == active;
-        let wide = widths[index] as u16;
-        let mut words = vec![span(&format!("{} ", index + 1), if open { Role::Accent } else { Role::Muted })];
-        if let Some((mark, role)) = marks[index].filter(|_| !open) { words.push(span(&format!("{mark} "), role)); }
-        words.push(if open { bold(&titles[index], Role::Text) } else { span(&titles[index], Role::Muted) });
-        put(x, words, Action::SwitchTab(index));
-        put(x + wide - 1, vec![span("x", Role::Muted)], if open { Action::CloseTab } else { Action::SwitchTab(index) });
-        x += wide + 2;
+    let (wide, shown) = window(count, active, area.width as usize - 4);
+    let mut x = area.x;
+    if shown.len() < count {
+        let words = if shown.start > 0 { format!("‹{}", shown.start) } else { String::new() };
+        put(frame, x, vec![span(&format!("{words:<4}"), Role::Muted)], if shown.start > 0 { Action::SwitchTab(shown.start - 1) } else { Action::None });
+        x += 4;
     }
-    let hidden = app.tabs.tabs.len() - shown.len();
-    if hidden > 0 { put(face.right().saturating_sub(5), vec![span(&format!("›{hidden}"), Role::Muted)], Action::StepTab(1)); }
-    put(face.right().saturating_sub(1), vec![span("+", Role::Muted)], Action::New);
+    for index in shown.clone() {
+        let (tab, open) = (&app.tabs.tabs[index], index == active);
+        let rect = Rect::new(x, area.y, wide as u16, 1);
+        let (mark, role) = state(app, tab).filter(|_| !open).map_or_else(|| ((index + 1).to_string(), if open { Role::Accent } else { Role::Muted }), |(mark, role)| (mark.to_owned(), role));
+        let lead = format!(" {mark} ");
+        let name = clip(&title(tab), wide.saturating_sub(cells(&lead) + if open { 4 } else { 1 }));
+        let words = [span(&lead, role), if open { bold(&name, Role::Text) } else { span(&name, Role::Muted) }];
+        crate::frame::fill(frame, rect, if open { app.theme.raised } else { app.theme.prompt });
+        frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &words)), rect);
+        app.hits.borrow_mut().push((rect, Action::SwitchTab(index)));
+        if open {
+            let close = Rect::new(rect.right() - 3, area.y, 3, 1);
+            frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(" x ", Role::Muted)])), close);
+            app.hits.borrow_mut().push((close, Action::CloseTab));
+        }
+        x += wide as u16 + 1;
+    }
+    if shown.end < count { put(frame, x, vec![span(&format!("{}›", count - shown.end), Role::Muted)], Action::SwitchTab(shown.end)); x += 4; }
+    put(frame, x - 1, vec![span(" + ", Role::Muted)], Action::New);
 }
 
 pub fn close(state: &TabState) -> TabState { close_tab(state, state.active) }
@@ -163,10 +174,12 @@ mod hit_tests {
     use super::*;
     #[test]
     fn a_crowded_row_keeps_the_open_tab_and_counts_the_rest() {
-        assert_eq!(window(&[20, 20, 20], 1, 100), 0..3);
-        assert_eq!(window(&[20, 20, 20, 20, 20], 4, 50), 3..5);
-        assert_eq!(window(&[20, 20, 20, 20, 20], 1, 50), 1..3);
-        assert_eq!(window(&[], 0, 50), 0..0);
+        assert_eq!(window(1, 0, 124), (28, 0..1), "one tab is not the whole row");
+        assert_eq!(window(5, 1, 124), (24, 0..5), "tabs share the row equally");
+        assert_eq!(window(12, 0, 124), (15, 0..7));
+        assert_eq!(window(12, 11, 124), (15, 5..12), "the last page is a full one");
+        assert_eq!(window(9, 4, 40), (15, 4..6));
+        assert_eq!(window(0, 0, 50), (0, 0..0));
     }
 }
 
@@ -230,6 +243,35 @@ mod tests {
         app.close_tab();
         assert!(app.session.is_none());
         assert_eq!(app.tabs.active, -1);
+    }
+
+    #[test]
+    fn the_strip_says_what_a_tab_wants_and_the_middle_button_closes_one() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mut app = crate::app::App::recorded(serde_json::json!({"status":"idle","items":[]}));
+        app.tabs = awui_view::tabs::no_tabs();
+        app.live.clear();
+        let mut asking = crate::app::fixture_session_id("asking");
+        asking.value["pending"] = serde_json::json!([{"id":"r"}]);
+        app.set_session_in_tab(asking, true);
+        app.set_session_in_tab(crate::app::fixture_session_id("done"), true);
+        app.set_session_in_tab(crate::app::fixture_session_id("shown"), true);
+        app.tabs.tabs[1].unread = Some(true);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 1)).unwrap();
+        let mut strip = |app: &crate::app::App| {
+            app.hits.borrow_mut().clear();
+            terminal.draw(|frame| draw(frame, app, frame.area())).unwrap();
+            terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect::<String>()
+        };
+        let row = strip(&app);
+        assert!(row.starts_with(" ? ") && row.contains(&format!(" {} ", app.icons.mark(crate::icons::Mark::Unread))) && row.contains(" 3 ") && row.trim_end().ends_with('+'), "{row}");
+        let middle = |column| MouseEvent { kind: MouseEventKind::Down(MouseButton::Middle), column, row: 0, modifiers: KeyModifiers::NONE };
+        crate::events::mouse(&mut app, &middle(2), 0);
+        assert_eq!((app.tabs.tabs.len(), app.tabs.active, app.live.len()), (2, 1, 1));
+        assert_eq!(app.session.as_ref().unwrap().chat_id, "shown", "closing another tab leaves the chat on screen");
+        strip(&app);
+        crate::events::mouse(&mut app, &middle(31), 0);
+        assert_eq!(app.session.as_ref().unwrap().chat_id, "done");
     }
 
     #[test]

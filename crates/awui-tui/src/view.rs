@@ -11,7 +11,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-/// Every rectangle of one frame. `tabs` through `footer` share the band's columns.
+/// Every rectangle of one frame. `body` through `footer` share the band's columns; the tabs run over the whole chat.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub tabs: Rect, pub body: Rect, pub dock: Rect, pub request: Rect, pub composer: Rect, pub footer: Rect }
 
@@ -32,12 +32,12 @@ pub fn areas(screen: Rect, wants: Wants, choice: ChatWidth) -> Areas {
     let composer = if wants.composer { take(if screen.height < 8 { 1 } else if tall { (wants.draft + crate::composer::Inset::FULL).min(screen.height / 3) } else { (wants.draft + 1).clamp(2, 3) }) } else { 0 };
     let request = take((wants.request + if tall && wants.request > 0 { 2 } else { 0 }).min(screen.height / 2));
     let dock = take(if screen.height < 10 { 0 } else { wants.dock.min(if tall { 3 } else { 1 }) });
-    let tabs = take(u16::from(wants.tabs >= 2 && screen.height >= 8));
+    let tabs = take(u16::from(if tall { wants.tabs >= 1 } else { wants.tabs >= 2 && screen.height >= 8 }));
     let air = take(u16::from(tall));
     let gap = take(u16::from(tall));
     let mut y = screen.y;
     let mut row = |height: u16| { let area = Rect::new(band.x, y, band.width, height); y += height; area };
-    let tabs = row(tabs);
+    let tabs = Rect { x: chat.x, width: chat.width, ..row(tabs) };
     row(air);
     let body = row(room);
     row(gap);
@@ -278,7 +278,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         left.push(span(&format!("  {}", awui_view::git_words::branch_words(git.branch.as_deref(), git.head.as_deref())), Role::Text));
         if !git.files.is_empty() { left.push(span(&format!(" +{}", git.files.len()), Role::Warn)); }
     }
-    if let Some(title) = value.and_then(|value| value.get("title")).and_then(serde_json::Value::as_str).filter(|title| !title.is_empty() && app.tabs.tabs.len() < 2) { left.push(span(&format!(" · {title}"), Role::Muted)); }
+    if let Some(title) = value.and_then(|value| value.get("title")).and_then(serde_json::Value::as_str).filter(|title| !title.is_empty() && app.tabs.tabs.len() < 2 && frame.area().height < 24) { left.push(span(&format!(" · {title}"), Role::Muted)); }
     if room > 0 { frame.render_widget(Paragraph::new(line(&app.theme, &split(left, "", Role::Muted, room))), text); }
     let x = text.right().saturating_sub(used as u16).max(text.x);
     frame.render_widget(Paragraph::new(line(&app.theme, &right)), Rect::new(x, text.y, text.right() - x, 1));

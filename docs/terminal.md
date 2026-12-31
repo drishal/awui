@@ -18,7 +18,8 @@ It starts in the current folder's project (one inside `WORKSPACE_ROOTS`) with an
 ### The screen
 
 - **One column.** The transcript, the work above the input, the input and the footer share one centred column, and every line of text starts at the same place. Nothing is boxed: the input, a request, and a list are flat faces with a thin stroke at the left while they have the focus. **C-x l** makes the column wider.
-- **Sessions** stand at the left from 110 columns up, two lines each: the title and its age, then the project and harness. The row under the search switches between three views: **Sessions** (the chats you work in here, with settled and snoozed ones folded below, as in the web's unified sidebar), **Recent** (every session by date, the default) and **Projects** (grouped by folder). Click one, press **v** while the list has the focus, or choose it from the palette; the client remembers it. In a narrower window **C-x b** or **Tab** opens the list over the chat. A click on another project opens its newest session, or a new chat when it has none. A chat opened while the input holds an unsent draft gets a tab of its own, and the draft stays in the first one.
+- **Sessions** stand at the left from 110 columns up, two lines each: the title and its age, then the project and harness. The row under the search switches between three views: **Sessions** (the chats you work in here, with settled and snoozed ones folded below, as in the web's unified sidebar), **Recent** (every session by date, the default) and **Projects** (grouped by folder). Click one, press **v** while the list has the focus, or choose it from the palette; the client remembers it. In a narrower window **C-x b** or **Tab** opens the list over the chat. A click on another project opens its newest session, or a new chat when it has none.
+- **Tabs** run along the top of the chat. Every chat you open or start gets one; only a new chat you have not typed in gives its tab to the next. A click shows a tab, the middle button or the open tab's **x** closes it, and **+** starts a chat. In place of its number, a tab you are not looking at shows **?** when its agent waits for an answer, a spinner while it works, and a dot when it finished something you have not seen. When there are too many to fit, **‹3** and **3›** count the rest. Closing a tab never stops a run. Tabs are not remembered after you quit.
 - **A turn** is your prompt in a block of its own, with the same bar down its left side as the input, then its work as a tree, then the answer. Each call is one row with its kind, what it touched and how it ended (`Edit src/server.ts · +3 −2`). A script's own calls, a plan's tasks and an agent's children hang under the row that ran them. A run of reads and searches shares one row. An edit shows its first changed lines, and a failed call shows why.
 - **Thoughts** are shown by default, in grey, between the calls where they happened. **C-t** or **C-x o** hides or shows them all.
 - **Opening things.** **Tab** moves to the last turn's work, ↑/↓ choose a row and **Space** or **Enter** opens it: the whole command, its output, the full diff, or a script's calls, console and source. A click does the same. **C-x e** folds or opens every turn's work.
@@ -41,7 +42,7 @@ A page is a picture of the page, taken by the server's browser in this client's 
 
 | Keys | What they do |
 |---|---|
-| `C-x n`, `C-x a`, `C-x w` | New chat, in a new tab, close the tab |
+| `C-x n`, `C-x w` | New chat in a tab of its own, close the tab |
 | `C-x [`, `C-x ]`, `M-1`…`M-9` | Move between tabs |
 | `C-x s`, `C-r` | Sessions by project; search every session |
 | `C-s`, then `M-n` and `M-p` | Find in this chat |

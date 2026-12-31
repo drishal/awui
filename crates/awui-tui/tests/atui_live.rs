@@ -99,10 +99,22 @@ fn live_chat_answer_and_settings_width_updates_render_in_real_frames() {
     let config=temporary.path.join("config/awui/config.yml");
     wait_for(||std::fs::read_to_string(&config).is_ok_and(|text|text.contains("wide")),"saved wide");
     assert!(ui.app.chat_width==Some(awui_view::chat_width::ChatWidth::Wide));
-    ui.leader('a');
-    assert!(ui.app.tabs.tabs.len()>=1);
+    let first=ui.app.session.as_ref().unwrap().value["sessionId"].as_str().expect("session").to_owned();
+    ui.leader('n');
+    assert_eq!(ui.app.tabs.tabs.len(),2,"a new chat keeps the one on screen: {}",ui.app.notice);
     uialt(1,&mut ui);
     assert!(ui.app.session.is_some());
+    // A chat already open is shown where it is; a new one nobody typed in gives its tab to the next; a used one keeps its own.
+    ui.leader('w');
+    if ui.app.tabs.tabs[0].session_id.as_deref()==Some(first.as_str()) {ui.leader('n');ui.app.close_tab_at(0);}
+    assert!(ui.app.blank() && ui.app.tabs.tabs.len()==1);
+    wait_for(||{ui.app.tick();ui.app.view_overview().sessions.iter().any(|row|row.id==first)},"the first chat is listed");
+    ui.app.open_session_by_id(&first,false);
+    assert_eq!((ui.app.tabs.tabs.len(),ui.app.blank()),(1,false),"{}",ui.app.notice);
+    ui.app.open_external("fake",&ui.app.workspace_id.clone().unwrap(),&first,None).expect("shown again");
+    assert_eq!(ui.app.tabs.tabs.len(),1);
+    ui.leader('n');
+    assert_eq!(ui.app.tabs.tabs.len(),2);
 }
 
 #[test]

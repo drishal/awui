@@ -38,6 +38,10 @@ pub fn mouse(app: &mut App, event: &MouseEvent, sidebar_width: u16) {
         else { app.action(Action::Scroll(step * 3), viewport); }
         return;
     }
+    if matches!(event.kind, MouseEventKind::Down(MouseButton::Middle)) {
+        match hit(app, event.column, event.row) { Some(Action::SwitchTab(index)) => app.close_tab_at(index), Some(Action::CloseTab) => app.close_tab(), _ => {} }
+        return;
+    }
     if !matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) { return; }
     if let Some(action) = hit(app, event.column, event.row) {
         if app.leader { app.action(Action::CloseOverlay, viewport); }

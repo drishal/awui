@@ -73,7 +73,7 @@ fn delegated_key(app: &mut App, event: &crossterm::event::KeyEvent) {
             if let Some(child) = child {
                 app.pane = None;
                 match awui_view::session::Session::open(&app.base, &child) {
-                    Ok(session) => app.set_session_in_tab(session, false),
+                    Ok(session) => { let beside = !app.blank(); app.set_session_in_tab(session, beside) },
                     Err(error) => app.notice = format!("Could not open the worker's chat: {error}"),
                 }
             } else { app.notice = "This worker has no chat of its own yet.".into(); }

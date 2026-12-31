@@ -86,7 +86,7 @@ impl State {
             // A run, a job or a question is in this chat, behind the page.
             WorkTarget::Chat(id) if id == here => None,
             WorkTarget::Chat(id) => match awui_view::session::Session::open(&app.base, &id) {
-                Ok(session) => { app.set_session_in_tab(session, false); None }
+                Ok(session) => { { let beside = !app.blank(); app.set_session_in_tab(session, beside) }; None }
                 Err(error) => { app.notice = format!("Could not open that chat: {error}"); Some(self) }
             },
             WorkTarget::Task(_) => { app.notice = "This worker has no chat of its own yet.".into(); Some(self) }

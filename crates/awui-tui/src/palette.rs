@@ -14,7 +14,7 @@ pub const UNAVAILABLE: &str = "That command needs a surface this Rust client doe
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
-    New, NewTab, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
+    New, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
     Stop, Compact, Picker(PickerKind), PickModel(String), PickThinking(String), PickHarness(String),
     Find, ClearFind, BrowseSessions, ToggleSidebar, ToggleWork, ToggleStyle, ToggleThoughts, ToggleIcons, Quit,
     /// The palette again, with every command listed by section.
@@ -107,7 +107,7 @@ fn rank(entries: &[Entry], query: &str, limit: usize) -> Vec<Entry> {
 /// Every C-x key, by the group the which-key sheet draws it in.
 pub const LEADER_GROUPS: &[&str] = &["Chat", "Go", "View", "Project"];
 pub const LEADER_KEYS: &[(&str, &str, &str)] = &[
-    ("Chat", "n", "New chat"), ("Chat", "m", "Model"), ("Chat", "a", "New tab"), ("Chat", "t", "Effort"),
+    ("Chat", "n", "New chat"), ("Chat", "m", "Model"), ("Chat", "t", "Effort"),
     ("Chat", "h", "Hand off"), ("Chat", "c", "Compact"), ("Chat", "w", "Close tab"), ("Chat", "!", "Deny note"),
     ("Go", "b", "Sidebar"), ("Go", "s", "Sessions"), ("Go", "r", "History"), ("Go", "R", "Read turns"),
     ("Go", "[", "Prev tab"), ("Go", "]", "Next tab"), ("Go", "P", "Prev tab"), ("Go", "N", "Next tab"),
@@ -131,7 +131,7 @@ pub fn leader_action(key: char) -> PaletteAction {
         'b' => PaletteAction::ToggleSidebar, 's' => PaletteAction::BrowseSessions,
         'r' => PaletteAction::History,
         'i' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Info),
-        'n' => PaletteAction::New, 'a' => PaletteAction::NewTab,
+        'n' | 'a' => PaletteAction::New,
         ']' => PaletteAction::StepTab(1), '[' => PaletteAction::StepTab(-1), 'w' => PaletteAction::CloseTab,
         'm' => PaletteAction::Picker(PickerKind::Model),
         'o' => PaletteAction::ToggleThoughts,
@@ -164,7 +164,7 @@ pub fn leader_bindings() -> Vec<KeyBinding> {
 
 fn group(id: &str) -> &'static str {
     match id {
-        "dictate" | "read-aloud" | "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "open-page" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" | "search-chats" => "Chats",
+        "dictate" | "read-aloud" | "new" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "open-page" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" | "search-chats" => "Chats",
         "stop" | "review" | "board" | "rooms" | "team" | "delegated" | "active-work" | "run" | "compact" | "model" | "thinking" | "permission" | "refresh-models" | "handoff" | "harness" | "presets" => "Agent",
         "sidebar" | "panel" | "work" | "thoughts" | "keybinds" | "glass" | "icons" => "View",
         "git" | "github" | "usage" | "compare" | "race" | "open-file" | "refresh" => "Project",
@@ -212,7 +212,6 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     let last = app.folded.as_ref().is_some_and(|folded| folded.turns.iter().any(|turn| !turn.prompt.is_empty() && !turn.running));
     let caps = |key: &str| chat.and_then(|chat| chat.get("capabilities")).and_then(|caps| caps.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(false);
     command(&mut items, "new", "New chat", "C-x n", PaletteAction::New, None);
-    command(&mut items, "new-tab", "New chat in a new tab", "C-x a", PaletteAction::NewTab, None);
     command(&mut items, "dictate", "Dictate", "M-d", PaletteAction::Dictate, crate::voice::availability(app));
     // Offered only when the server can speak (bootstrap's voiceSpeak and the chat.write grant).
     if crate::voice::speaks(app) {
@@ -638,10 +637,9 @@ pub fn execute(app: &mut App, action: PaletteAction) {
         PaletteAction::Handoff => crate::handoff::open(app),
         PaletteAction::Dictate => crate::voice::press(app),
         PaletteAction::ReadAloud => crate::voice::toggle_read(app),
-        PaletteAction::New => app.make_chat(false, None),
+        PaletteAction::New => app.make_chat(None),
         PaletteAction::OpenSession(id) => app.open_session_by_id(&id, false),
         PaletteAction::WorkPane(kind) => app.open_work_pane(kind),
-        PaletteAction::NewTab => app.make_chat(true, None),
         PaletteAction::SwitchTab(index) => app.switch_tab(index),
         PaletteAction::StepTab(step) => app.step_tab(step),
         PaletteAction::CloseTab => app.close_tab(),
@@ -654,7 +652,7 @@ pub fn execute(app: &mut App, action: PaletteAction) {
         PaletteAction::Picker(kind) => app.open_picker(kind),
         PaletteAction::PickModel(model) => app.pick_model(&model),
         PaletteAction::PickThinking(level) => app.patch_choice(serde_json::json!({"thinkingLevel": level}), "Thinking level changed"),
-        PaletteAction::PickHarness(harness) => app.make_chat(true, Some(&harness)),
+        PaletteAction::PickHarness(harness) => app.make_chat(Some(&harness)),
         PaletteAction::Find => crate::find::open(app),
         PaletteAction::ClearFind => crate::find::clear(app),
         PaletteAction::History => open_history(app),

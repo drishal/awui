@@ -325,7 +325,7 @@ mod tests {
         dark.push('\n');
         let light = run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: true, keys: String::new(), live: None, icons: crate::icons::Set::Unicode, theme: None }).expect("light frame");
         let light: Value = serde_json::from_str(&light).expect("light JSON");
-        assert_eq!(light.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#f2f3f6"));
+        assert_eq!(light.pointer("/cells/1/0/style/bg").and_then(Value::as_str), Some("#f2f3f6"));
         assert_eq!(light["appearance"], json!("light"));
         assert!(run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: false, keys: "nonsense".into(), live: None, icons: crate::icons::Set::Unicode, theme: None }).is_err());
     }

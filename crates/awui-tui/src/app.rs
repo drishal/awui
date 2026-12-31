@@ -210,9 +210,10 @@ impl App {
 
     /// Open a real session by id, including a Team thread outside the scoped sidebar.
     pub fn open_external(&mut self, harness: &str, workspace: &str, session: &str, live: Option<&str>) -> Result<(), String> {
+        let beside = !self.blank();
         self.stash_tab();
         let result = live.map_or_else(|| Session::resume(&self.base, harness, workspace, session), |chat| Session::open(&self.base, chat));
-        match result { Ok(session) => { self.set_session_in_tab(session, false); Ok(()) }, Err(error) => { if self.session.is_none() { self.restore_tab(); } Err(error) } }
+        match result { Ok(session) => { self.set_session_in_tab(session, beside); Ok(()) }, Err(error) => { if self.session.is_none() { self.restore_tab(); } Err(error) } }
     }
 
     pub fn open_row_by_id(&mut self, id: &str, new_tab: bool) { self.open_session_by_id(id, new_tab); }
@@ -1165,9 +1166,14 @@ impl App {
         let workspace = self.rows.get(self.selected).and_then(|row| match row { SidebarRow::Session { s, .. } => Some(s.workspace_id.clone()), SidebarRow::Project { workspace, .. } => Some(workspace.id.clone()), _ => None }).or_else(|| self.workspace_id.clone());
         let Some(workspace) = workspace else { self.notice = "The server lists no project for a new chat.".into(); return };
         match Session::create(&self.base, &workspace) {
-            Ok(session) => { self.selected_session = None; self.set_session_in_tab(session, false); },
+            Ok(session) => { self.selected_session = None; self.set_session_in_tab(session, true); },
             Err(error) => self.notice = format!("Could not start a chat: {error}"),
         }
+    }
+
+    /// A new chat nobody has typed in: the one tab another chat may take over. Every other chat keeps its own.
+    pub fn blank(&self) -> bool {
+        self.composer.draft.text.trim().is_empty() && self.session.as_ref().is_none_or(|session| session.value.get("items").and_then(serde_json::Value::as_array).is_none_or(Vec::is_empty))
     }
 
     pub fn set_session(&mut self, session: Session) { self.set_session_in_tab(session, false); }
@@ -1259,14 +1265,22 @@ impl App {
         self.restore_tab();
     }
 
+    /// Close a tab wherever it stands; the chat on screen stays unless it is the one.
+    pub fn close_tab_at(&mut self, index: usize) {
+        if index as i64 == self.tabs.active { self.close_tab(); return; }
+        let Some(tab) = self.tabs.tabs.get(index) else { return };
+        self.live.remove(&tab.key);
+        self.tabs = awui_view::tabs::close_tab(&self.tabs, index as i64);
+    }
+
     pub fn move_tab(&mut self, step: i32) { self.tabs = crate::tabs::reorder(&self.tabs, step); }
 
-    pub fn make_chat(&mut self, new_tab: bool, harness: Option<&str>) {
+    pub fn make_chat(&mut self, harness: Option<&str>) {
         let workspace = self.workspace_id.clone().or_else(|| self.session.as_ref().and_then(|session| session.value.pointer("/workspace/id").and_then(serde_json::Value::as_str).map(str::to_string)));
         let Some(workspace) = workspace else { self.notice = "The server lists no project for a new chat.".into(); return };
         self.stash_tab();
         let result = match harness { Some(harness) => self.client.create_chat(harness, &workspace).map_err(|error| error.to_string()).and_then(|chat| Session::open(&self.base, &chat.chat_id)), None => Session::create(&self.base, &workspace) };
-        match result { Ok(session) => { self.selected_session = None; if self.session.is_none() { self.restore_tab(); } self.set_session_in_tab(session, new_tab); }, Err(error) => { if self.session.is_none() { self.restore_tab(); } self.notice = format!("Could not start a chat: {error}"); } }
+        match result { Ok(session) => { self.selected_session = None; if self.session.is_none() { self.restore_tab(); } self.set_session_in_tab(session, true); }, Err(error) => { if self.session.is_none() { self.restore_tab(); } self.notice = format!("Could not start a chat: {error}"); } }
     }
 
     pub fn open_session_by_id(&mut self, id: &str, new_tab: bool) { self.pane = None; self.pane_delegated = None; self.board = None; self.rooms = None; self.team = None; self.undo = None;
@@ -1277,6 +1291,7 @@ impl App {
     fn open_row(&mut self, row: awui_view::session_groups::ProjectSession, new_tab: bool) {
         if let Some(index) = self.tabs.tabs.iter().position(|tab| tab.session_id.as_deref() == Some(row.id.as_str()) || (row.live_chat_id.is_some() && tab.chat_id == row.live_chat_id)) { self.switch_tab(index); return; }
         let workspace = if row.workspace_id.is_empty() { self.notice = "This session names no project; it cannot be resumed here.".into(); return } else { row.workspace_id.as_str() };
+        let new_tab = new_tab || !self.blank();
         self.stash_tab();
         let result = if let Some(chat) = row.live_chat_id.as_deref() { Session::open(&self.base, chat) } else { Session::resume(&self.base, &row.harness_id, workspace, &row.id) };
         match result { Ok(session) => self.set_session_in_tab(session, new_tab), Err(error) => { if self.session.is_none() { self.restore_tab(); } self.notice = format!("Could not open the chat: {error}"); } }
