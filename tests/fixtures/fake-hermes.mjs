@@ -401,6 +401,8 @@ rl.on("line", (line) => {
           return ok(id, { status: "queued" });
         }
       }
+      // The whole turn, then the answer to the submit: what a client sees whose reader is ahead of its sender.
+      if (/\blateanswer\b/.test(String(params.text ?? ""))) return void runPrompt(String(params.text)).then(() => ok(id, { status: "streaming" }));
       ok(id, { status: "streaming" });
       void runPrompt(String(params.text ?? ""));
       return;

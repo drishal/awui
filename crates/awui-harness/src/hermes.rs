@@ -742,13 +742,8 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 refs.push(json!({"type":"image","id":id,"mimeType":mime}));
             }
         }
-        match self.submit_turn(json!({ "session_id": id, "text": text })) {
-            Ok(_) => self.emit(HarnessEvent::UserMessage { text, image_count: Some(refs.len() as u32), images: refs, source, interjected: false }),
-            Err(error) => {
-                self.notice(NoticeLevel::Error, error.message);
-                self.emit(HarnessEvent::Settled);
-            }
-        }
+        self.emit(HarnessEvent::UserMessage { text: text.clone(), image_count: Some(refs.len() as u32), images: refs, source, interjected: false });
+        if let Err(error) = self.submit_turn(json!({ "session_id": id, "text": text })) { self.fail_prompt(error.message); }
     }
 
 
@@ -1227,6 +1222,8 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
     // ---- prompts and commands ------------------------------------------------------------------
 
     /// Submit a prompt that opens a turn now. A follow-up can be listed before that turn's start is read, and must not be taken by it.
+    /// The caller emits the prompt's row first: the answer to this request and the turn's own events come in on another
+    /// thread, and a quick turn could settle before a row emitted afterwards, which then showed the prompt a second time.
     fn submit_turn(&self, params: Value) -> Result<Value, RpcError> {
         if let Ok(mut core) = self.core.lock() { core.own_start = !core.running && core.queue.1.is_empty() }
         let result = self.request("prompt.submit", params);
@@ -1290,11 +1287,11 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
         let kind = str_of(result.get("type"));
         let message = str_of(result.get("message"));
         if (kind != "send" && kind != "skill") || message.is_empty() { return false }
+        self.emit(HarnessEvent::UserMessage { text: message.clone(), image_count: None, images: Vec::new(), source: None, interjected: false });
         if let Err(error) = self.submit_turn(json!({ "session_id": id, "text": message })) {
             self.fail_prompt(error.message);
             return true;
         }
-        self.emit(HarnessEvent::UserMessage { text: message, image_count: None, images: Vec::new(), source: None, interjected: false });
         let notice = str_of(result.get("notice"));
         if !notice.is_empty() { self.notice(NoticeLevel::Info, notice) }
         true
@@ -1373,13 +1370,8 @@ impl LiveChat for HermesChat {
             self.slash(&id, text.trim());
             return;
         }
-        match self.submit_turn(json!({ "session_id": id, "text": text })) {
-            Ok(_) => self.emit(HarnessEvent::UserMessage { text, image_count: None, images: Vec::new(), source: None, interjected: false }),
-            Err(error) => {
-                self.notice(NoticeLevel::Error, error.message);
-                self.emit(HarnessEvent::Settled);
-            }
-        }
+        self.emit(HarnessEvent::UserMessage { text: text.clone(), image_count: None, images: Vec::new(), source: None, interjected: false });
+        if let Err(error) = self.submit_turn(json!({ "session_id": id, "text": text })) { self.fail_prompt(error.message); }
     }
 
     fn stop(&self) {
@@ -2464,13 +2456,8 @@ impl LiveChat for ChatHolder {
             chat.slash(&id, text.trim());
             return;
         }
-        match chat.submit_turn(json!({ "session_id": id, "text": text })) {
-            Ok(_) => chat.emit(HarnessEvent::UserMessage { text, image_count: None, images: Vec::new(), source, interjected: false }),
-            Err(error) => {
-                chat.notice(NoticeLevel::Error, error.message);
-                chat.emit(HarnessEvent::Settled);
-            }
-        }
+        chat.emit(HarnessEvent::UserMessage { text: text.clone(), image_count: None, images: Vec::new(), source, interjected: false });
+        if let Err(error) = chat.submit_turn(json!({ "session_id": id, "text": text })) { chat.fail_prompt(error.message); }
     }
     fn prompt_with_images(&self, text: String, source: Option<&'static str>, images: Vec<Value>) {
         // A bare "/" command is routed by prompt(), which asks slash.exec; only attachments need the upload path.
@@ -2970,6 +2957,22 @@ mod tests {
         let chat = open_chat(&adapter, &scratch, None);
         crate::testing::run_background_job(&chat, true).await;
         crate::testing::expect_ended_job(&chat.live().unwrap().history(), true);
+        chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_ends_before_its_submit_is_answered_shows_the_prompt_once() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-lateanswer");
+        scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        chat.send("lateanswer one");
+        crate::testing::until("the first turn", || chat.status() == crate::chats::Status::Idle && chat.items().len() >= 2).await;
+        // A second turn, so a late row of the first has had its time to arrive.
+        chat.send("hello two");
+        crate::testing::until("the second turn", || chat.status() == crate::chats::Status::Idle && chat.items().iter().any(|item| item["text"] == "hermes says hello two")).await;
+        let rows = chat.items().iter().map(|item| format!("{}: {}", str_of(item.get("kind")), str_of(item.get("text")))).collect::<Vec<_>>();
+        assert_eq!(rows, ["user: lateanswer one", "assistant: hermes says lateanswer one", "user: hello two", "assistant: hermes says hello two"]);
         chat.dispose("test");
     }
 
