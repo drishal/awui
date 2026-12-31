@@ -89,7 +89,8 @@ impl Renderer {
         match tag {
             Tag::Paragraph => {
                 self.finish_line();
-                if std::mem::take(&mut self.paragraph_pending) && self.lists.is_empty() && !self.rows.is_empty() { self.rows.push(Vec::new()); }
+                // Inside a quote the blank keeps the quote's bar.
+                if std::mem::take(&mut self.paragraph_pending) && self.lists.is_empty() { self.rows.push(vec![span("│ ", Role::Muted); self.quotes]); }
             }
             Tag::HtmlBlock => self.block(),
             Tag::Heading { .. } => {
@@ -97,7 +98,7 @@ impl Renderer {
                 self.heading = true;
             }
             Tag::BlockQuote(_) => {
-                self.finish_line();
+                self.block();
                 self.quotes += 1;
             }
             Tag::CodeBlock(kind) => {
@@ -151,7 +152,7 @@ impl Renderer {
         match tag {
             TagEnd::Paragraph | TagEnd::HtmlBlock => {
                 self.finish_line();
-                if self.lists.is_empty() && self.tables.is_empty() { self.break_before_block = true; }
+                if self.lists.is_empty() && self.tables.is_empty() { self.spaced(); }
             }
             TagEnd::Heading(_) => {
                 self.finish_line();
@@ -161,21 +162,23 @@ impl Renderer {
             TagEnd::BlockQuote(_) => {
                 self.finish_line();
                 self.quotes = self.quotes.saturating_sub(1);
+                self.spaced();
             }
             TagEnd::CodeBlock => {
                 if let Some(code) = self.code.take() { self.code_rows(code); }
-                self.break_before_block = true;
+                self.spaced();
             }
             TagEnd::List(_) => {
                 self.finish_line();
                 self.lists.pop();
                 self.list_indents.pop();
+                if self.lists.is_empty() { self.spaced(); }
             }
             TagEnd::Item => self.finish_line(),
             TagEnd::FootnoteDefinition => self.finish_line(),
             TagEnd::Table => {
                 if let Some(table) = self.tables.pop() { self.table_rows(table); }
-                self.break_before_block = true;
+                self.spaced();
             }
             TagEnd::TableHead | TagEnd::TableRow => {
                 if let Some(table) = self.tables.last_mut() {
@@ -215,6 +218,14 @@ impl Renderer {
         self.finish_line();
         if self.break_before_block && !self.rows.is_empty() { self.rows.push(Vec::new()); }
         self.break_before_block = false;
+        self.paragraph_pending = false;
+    }
+
+    /// One blank before whatever block or paragraph comes next. A heading sets only `break_before_block`, so its own
+    /// paragraph stays under it, and a list stays under the sentence that introduces it.
+    fn spaced(&mut self) {
+        self.break_before_block = true;
+        self.paragraph_pending = true;
     }
 
     fn prefix(&mut self) {
@@ -437,7 +448,13 @@ mod tests {
     #[test]
     fn wrapped_rows_keep_every_word_and_stand_under_their_text() {
         let wrapped = text(&rows("A plain answer that runs past the edge.\n\n- `code` first and then more words\n\n> a quote that also wraps here", 20, Role::Text));
-        assert_eq!(wrapped, "A plain answer that\nruns past the edge.\n• code first and\n  then more words\n│ a quote that also\n│ wraps here");
+        assert_eq!(wrapped, "A plain answer that\nruns past the edge.\n• code first and\n  then more words\n\n│ a quote that also\n│ wraps here");
+    }
+
+    #[test]
+    fn one_blank_sets_paragraphs_and_blocks_apart() {
+        let text = text(&rows("## Title\nOne.\n\nTwo:\n\n- a\n- b\n\nThree.\n\n| H |\n|---|\n| x |\n\nFour.\n\n```\ncode\n```\nFive.\n\n> q\n>\n> r\n\nSix.\n\n- c\n\n## Next", 40, Role::Text));
+        assert_eq!(text, "Title\nOne.\n\nTwo:\n• a\n• b\n\nThree.\n\nH\nx\n\nFour.\n\n  code\n\nFive.\n\n│ q\n│ \n│ r\n\nSix.\n• c\n\nNext");
     }
 
     #[test]
