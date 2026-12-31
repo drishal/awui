@@ -77,8 +77,9 @@ jobs:
       - run: npm run build
       - run: cargo test --workspace --locked --no-fail-fast
 
-  # The files a release has, built from this commit and stamped with it. The server's package is started, and its
-  # page fetched, before it is written.
+  # The files a release has, built from this commit. On main they carry package.json's version, for a release to publish;
+  # anywhere else they are stamped with the commit. The server's package is started, and its page fetched, before it is
+  # written.
   package:
     name: Package / ${{ matrix.part }}
     needs: changes
@@ -107,7 +108,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
-      - run: node scripts/set-version.mjs --edge "$GITHUB_SHA"
+      - if: github.ref != 'refs/heads/main'
+        run: node scripts/set-version.mjs --edge "$GITHUB_SHA"
       - run: ${{ matrix.build }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -138,7 +140,8 @@ jobs:
           # It saves a new copy after every run, which would push the other caches out.
           use-cache: false
       - run: rustup default 1.99.1-x86_64-pc-windows-msvc
-      - run: node scripts/set-version.mjs --edge $env:GITHUB_SHA
+      - if: github.ref != 'refs/heads/main'
+        run: node scripts/set-version.mjs --edge $env:GITHUB_SHA
       - run: npm.cmd ci --no-audit --no-fund
       - run: npm.cmd run build:binary
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
