@@ -5,3 +5,6 @@ git-fetch-with-cli = true
 [env]
 # A whole-window layout runs deeper than the 2 MiB a test thread gets (the app draws on the 8 MiB main thread).
 RUST_MIN_STACK = "8388608"
+# As in the repository's own config, for this workspace's target folder: git must not answer the terminal engine's build
+# with awui's tag.
+GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
