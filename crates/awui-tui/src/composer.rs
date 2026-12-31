@@ -76,7 +76,8 @@ pub struct Composer {
 }
 
 impl Composer {
-    pub fn clear(&mut self) { *self = Self::default(); }
+    /// Empty the box. The chat's slash commands stay: they are read once, when its tab is shown.
+    pub fn clear(&mut self) { *self = Self { commands: std::mem::take(&mut self.commands), ..Self::default() }; }
     pub fn insert(&mut self, character: char) {
         self.draft.insert(character);
         self.changed();
@@ -575,6 +576,9 @@ mod tests {
     fn slash_matches_show_their_rest_and_complete_on_tab() {
         let mut composer = Composer::default();
         composer.set_commands(vec![SlashCommand::new("review", "Review", "builtin")]);
+        composer.paste("sent");
+        composer.clear();
+        assert_eq!(composer.draft.text, "");
         composer.paste("/rev");
         assert_eq!(composer.ghost(), "iew");
         assert!(composer.complete_command(true));
