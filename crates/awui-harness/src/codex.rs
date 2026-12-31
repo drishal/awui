@@ -1438,7 +1438,12 @@ impl Adapter for CodexAdapter {
         // answers oddly) is no ownership proof. Read-only: never a takeover, never a removal.
         let path = self.agent_home().join("thread-writer-locks").join(format!("{native_id}.lock"));
         let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path) else { return Ok(false); };
-        Ok(matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
+        if !matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)) { return Ok(false); }
+        // The managed daemon keeps a thread loaded, and its writer locked, long after its last client left: awui's own
+        // chats after a restart. A chat resumed there attaches to that same writer, so only a lock another process holds counts.
+        if crate::codex_socket::control_socket(&self.agent_home()).is_none() { return Ok(true); }
+        let loaded = self.probe_call("thread/loaded/list", json!({})).unwrap_or(Value::Null);
+        Ok(!loaded.get("data").and_then(Value::as_array).into_iter().flatten().any(|id| id.as_str() == Some(native_id)))
     }
     fn usage_limits(&self) -> Option<Value> {
         if let Some((_, account)) = self.limits_cache.lock().ok()?.clone().filter(|(at, _)| now_ms() - *at < USAGE_CACHE_MS) { return Some(account) }
@@ -2176,6 +2181,7 @@ server.on('upgrade', (req, socket) => {
       else if (frame.method === 'thread/start') reply(frame.id, { thread: { id: 'managed-thread-1', path: null, name: 'managed' } });
       else if (frame.method === 'thread/resume') reply(frame.id, { thread: { id: frame.params.threadId, path: null, name: 'managed resume' } });
       else if (frame.method === 'thread/unsubscribe') reply(frame.id, null);
+      else if (frame.method === 'thread/loaded/list') reply(frame.id, { data: ['managed-thread-1'], nextCursor: null });
       else if (frame.method === 'currentTime/read') reply(frame.id, { currentTimeAt: Math.floor(Date.now() / 1000) });
       else if (frame.id !== undefined) reply(frame.id, null);
     }
@@ -2240,6 +2246,18 @@ setTimeout(() => process.exit(0), 30000);
             assert!(std::time::Instant::now() < deadline, "the chat never started");
         }
         assert_eq!(chat.native_id(), "managed-thread-1");
+        // The daemon holds the writer of every thread it has loaded, and goes on holding it once awui has left. That is
+        // the writer a resume attaches to; a lock on a thread it has not loaded is another process's.
+        let locks = scratch.path.join(".codex").join("thread-writer-locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let held: Vec<_> = ["managed-thread-1", "another-codex"].iter().map(|id| {
+            let file = std::fs::File::create(locks.join(format!("{id}.lock"))).unwrap();
+            file.lock().unwrap();
+            file
+        }).collect();
+        assert_eq!(adapter.held_elsewhere("managed-thread-1"), Ok(false), "awui reopens a chat its own daemon still has");
+        assert_eq!(adapter.held_elsewhere("another-codex"), Ok(true));
+        drop(held);
         // A plain chat carries no config: the daemon keeps every server the user's own config
         // holds. The record is the daemon's own log, not shared state.
         let calls = std::fs::read_to_string(scratch.path.join("managed-calls.jsonl")).unwrap_or_default();
