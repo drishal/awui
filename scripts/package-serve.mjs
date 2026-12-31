@@ -424,14 +424,17 @@ if (appImageTool && (wantAppImage || !nixOnly)) {
   // The scalable slot takes the largest PNG when no SVG exists: .desktop Icon=
   // names resolve through the theme, and a PNG there is legal.
   if (icons.written.length > 0) copyFileSync(icons.written.at(-1)[1], path.join(appDir, "usr", "share", "icons", "hicolor", "scalable", "apps", "awui-serve.png"));
+  // The AppImage's own icon is made from the one at the top level.
+  if (icons.written.length > 0) copyFileSync(icons.written.at(-1)[1], path.join(appDir, "awui-serve.png"));
   writeFileSync(path.join(appDir, "awui-serve.desktop"), desktopFile("usr/bin/awui-serve --port 4783"));
 
   // AppRun execs the binary with its own folder on PATH so a person can also run
   // it by name from a terminal while the AppImage is mounted.
+  // It adds no --port: one before the arguments would hide a command (`tui`), and the port in config.yml.
   const apprun = `#!/bin/sh
 HERE=$(dirname "$(readlink -f "$0")")
 export PATH="$HERE/usr/bin:$PATH"
-exec "$HERE/usr/bin/awui-serve" --port 4783 "$@"
+exec "$HERE/usr/bin/awui-serve" "$@"
 `;
   writeFileSync(path.join(appDir, "AppRun"), apprun, { mode: 0o755 });
 
@@ -440,7 +443,7 @@ exec "$HERE/usr/bin/awui-serve" --port 4783 "$@"
   // appimagetool from needing a root-owned mksquashfs.
   const appImage = path.join(outDir, `${name}.AppImage`);
   rmSync(appImage, { force: true });
-  const toolArgs = ["--comp", "gzip", "-g", appDir, appImage];
+  const toolArgs = ["--comp", "zstd", "-g", appDir, appImage];
   if (extractAndRun) toolArgs.unshift("--appimage-extract-and-run");
   execFileSync(appImageTool, toolArgs, { stdio: "inherit" });
   appImagePath = appImage;
@@ -522,7 +525,7 @@ try {
       mkdirSync(appImageRun, { recursive: true });
       copyFileSync(appImagePath, path.join(appImageRun, path.basename(appImagePath)));
       chmodSync(path.join(appImageRun, path.basename(appImagePath)), 0o755);
-      const cmd = `${extractAndRun ? "--appimage-extract-and-run " : ""}${path.basename(appImagePath)}`;
+      const cmd = `./${path.basename(appImagePath)}${extractAndRun ? " --appimage-extract-and-run" : ""}`;
       runs.push(["AppImage", cmd, appImageRun, await verifyBinary("AppImage", cmd, appImageRun)]);
     }
 
