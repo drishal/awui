@@ -121,7 +121,9 @@ pub(crate) fn parsed_times(rows: &[SidebarRow]) -> Vec<Option<i64>> {
 pub fn scroll_for(app: &App, selected: usize, scroll: u16, height: u16) -> u16 {
     let room = height.saturating_sub(HEADER + FOOTER).max(1);
     let Some(at) = lines(app).iter().position(|line| *line == Line::Row(selected)).map(|at| at as u16) else { return 0 };
-    if selected == 0 { 0 } else { scroll.clamp((at + 2).saturating_sub(room), at.saturating_sub(1)) }
+    // A window with no room for the rows beside it shows the selected one.
+    let last = at.saturating_sub(1);
+    if selected == 0 { 0 } else { scroll.clamp((at + 2).saturating_sub(room).min(last), last) }
 }
 
 pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
@@ -271,6 +273,8 @@ mod tests {
         let scroll = scroll_for(&app, last, 0, 10);
         assert!(lines(&app).iter().skip(scroll as usize).take(5).any(|line| *line == Line::Row(last)));
         assert_eq!(scroll_for(&app, 0, scroll, 10), 0);
+        // A window too short for any row still has somewhere to scroll to.
+        for height in 0..10 { assert!(scroll_for(&app, last, 0, height) > 0); }
     }
 
     #[test]

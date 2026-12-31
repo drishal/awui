@@ -1324,20 +1324,19 @@ impl App {
         if self.session.is_none() {
             self.stash_tab();
             self.new_chat();
-            self.composer.draft.text = text;
+            self.composer.set_text(text.clone());
         }
         crate::voice::stop_reading(self);
         // A chat that could not be made leaves the draft where it was.
-        let Some(session) = &self.session else { self.composer.draft.cursor = self.composer.draft.text.len(); return };
-        let text = std::mem::take(&mut self.composer.draft.text);
+        let Some(session) = &self.session else { return };
         if text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }
         if let Some(title) = text.trim().strip_prefix("/rename ") {
-            match session.rename(title.trim()) { Ok(_) => { self.composer.clear(); self.notice = "Chat renamed".into(); }, Err(error) => { self.composer.set_text(text); self.notice = format!("Could not rename: {error}"); } }
+            match session.rename(title.trim()) { Ok(_) => { self.composer.clear(); self.notice = "Chat renamed".into(); }, Err(error) => self.notice = format!("Could not rename: {error}"), }
             return;
         }
         match session.send(&text) {
             Ok(()) => { self.composer.clear(); self.notice.clear(); },
-            Err(error) => { self.composer.draft.cursor = text.len(); self.composer.draft.text = text; self.notice = format!("Could not send: {error}"); },
+            Err(error) => self.notice = format!("Could not send: {error}"),
         }
     }
 
@@ -1524,6 +1523,15 @@ mod tests {
         let mut app = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"hi","at":1000},{"kind":"tool","id":"t","name":"read","category":"read","status":"done","args":"{}","output":"x"},{"kind":"assistant","id":"a","text":"done","thinking":"","streaming":false,"at":2000,"endedAt":3000}]}));
         app.dirty = false;
         app
+    }
+
+    #[test]
+    fn a_draft_of_spaces_that_was_not_sent_can_still_be_typed_into() {
+        let mut app = idle_app();
+        app.composer.paste("   ");
+        app.send();
+        app.composer.insert('x');
+        assert_eq!(app.composer.draft.text, "   x");
     }
 
     #[test]
