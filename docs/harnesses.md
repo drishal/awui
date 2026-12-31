@@ -212,6 +212,9 @@ and every Pi/omp extension or MCP bridge call forwards to `POST /api/render/call
 server validates the shared schemas, stores the page and builds the marker line; the files in
 `extensions/` only forward calls. A child reaches them by the transport its harness has:
 
+The native server runs both stdio servers itself, as `awui render` and `awui mcp` (`tool_launch.rs`), so no chat needs Node
+for awui's tools. The `.mjs` files named below are the Node reference server's.
+
 | Transport | Harnesses | What awui adds to the spawn |
 |---|---|---|
 | `-e` extension | Pi, omp (and the awui harness: `eval_python` beside `render_html` as standard, plus the orchestration tools, narrowed to the read-only allowlist) | `orchestrateExtensionArgs(toolEnv)` / `renderHtmlExtensionArgs()`, resolved by `harness/render-extension.ts` (the binary's materialized copy, else the repo's `extensions/` file) |

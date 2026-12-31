@@ -40,6 +40,10 @@ struct Server {
 
 impl Server {
     fn start(binary: &Path, temporary: &Temporary) -> Self {
+        Self::with_harness(binary, temporary, "fake")
+    }
+
+    fn with_harness(binary: &Path, temporary: &Temporary, harness: &str) -> Self {
         let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
         let project = temporary.path.join("project");
         let log = temporary.path.join("server.log");
@@ -47,7 +51,7 @@ impl Server {
         let child = isolated(&mut Command::new(binary), temporary)
             .current_dir(&project)
             .env("PORT", port.to_string())
-            .env("AWUI_HARNESSES", "fake")
+            .env("AWUI_HARNESSES", harness)
             .env("AWUI_FAKE_DELAY_MS", "0")
             .stdout(output.try_clone().unwrap())
             .stderr(output)
@@ -177,6 +181,35 @@ fn chats_run_send_inspect_logs_and_attach_work_against_the_real_binary() {
     assert_eq!(failure["error"], "Fake failure");
     let bad = cli(Path::new(binary), &temporary, &["run", "--unknown"]);
     assert_eq!(bad.code, Some(2));
+}
+
+/// The page tool from end to end: the agent starts the program its launch names (this very binary), that posts to this
+/// server, and the answer comes back as the page on the chat's row. Each part passed its own test while the whole failed.
+#[test]
+fn a_claude_chat_shows_the_page_its_own_awui_render_published() {
+    let binary = env!("CARGO_BIN_EXE_awui-serve");
+    let temporary = Temporary::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-claude.mjs");
+    let config = serde_json::json!({"harnesses": {"claude": {"command": fixture, "env": {
+        "CLAUDE_CONFIG_DIR": temporary.path.join("home/.claude"), "FAKE_CLAUDE_STATE": temporary.path.join("claude.json"),
+    }}}});
+    std::fs::write(temporary.path.join("config/awui/config.yml"), config.to_string()).unwrap();
+    let server = Server::with_harness(Path::new(binary), &temporary, "claude");
+    let client = awui_client::Client::new(&server.base).unwrap();
+    let workspace = client.open_workspace(&temporary.path.join("project").display().to_string()).unwrap();
+    let chat = client.create_chat("claude", &workspace.id).unwrap().chat_id;
+    client.send_message(&chat, "render please").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let tool = loop {
+        let items = client.get_chat(&chat).unwrap().items;
+        let settled = items.into_iter().find_map(|item| match item { awui_api::ChatItem::Tool(tool) if tool.ended_at.is_some() => Some(tool), _ => None });
+        if let Some(tool) = settled { break tool; }
+        assert!(Instant::now() < deadline, "the render call never settled");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let page = tool.html_render.unwrap_or_else(|| panic!("no page on the row: {}", tool.output));
+    assert_eq!(page["title"], "Fake chart");
+    assert!(temporary.path.join("state/html-render").join(format!("{}.html", page["id"].as_str().unwrap())).is_file());
 }
 
 #[test]

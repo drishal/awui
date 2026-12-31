@@ -1127,9 +1127,7 @@ impl CodexAdapter {
         // when the native thread config is not used, and through `thread/start`'s `config`
         // otherwise: one per-chat token pair, never the parent process's variables.
         if let (Some(url), Some(token)) = (value("AWUI_RENDER_URL"), value("AWUI_RENDER_TOKEN")) {
-            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/render-html-mcp.mjs").to_string_lossy().to_string();
-            let node = std::env::var("NODE").unwrap_or_else(|_| "node".to_string());
-            for (key, value) in [("command".to_string(), json!(node)), ("args".to_string(), json!([script])), ("env.AWUI_RENDER_URL".to_string(), json!(url)), ("env.AWUI_RENDER_TOKEN".to_string(), json!(token))] {
+            for (key, value) in [("command".to_string(), json!(crate::tool_launch::awui_program())), ("args".to_string(), json!(["render"])), ("env.AWUI_RENDER_URL".to_string(), json!(url)), ("env.AWUI_RENDER_TOKEN".to_string(), json!(token))] {
                 args.extend(["-c".to_string(), format!("mcp_servers.awui.{key}={value}")]);
             }
         }
@@ -1147,8 +1145,7 @@ impl CodexAdapter {
         let mut servers = serde_json::Map::new();
         let value = |key: &str| options.tool_env.as_ref().into_iter().flatten().find(|(name, _)| name == key).map(|(_, value)| value.clone()).filter(|value| !value.is_empty());
         if let (Some(url), Some(token)) = (value("AWUI_RENDER_URL"), value("AWUI_RENDER_TOKEN")) {
-            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/render-html-mcp.mjs").to_string_lossy().to_string();
-            servers.insert("awui".to_string(), json!({ "command": std::env::var("NODE").unwrap_or_else(|_| "node".to_string()), "args": [script.to_string()], "env": { "AWUI_RENDER_URL": url, "AWUI_RENDER_TOKEN": token } }));
+            servers.insert("awui".to_string(), json!({ "command": crate::tool_launch::awui_program(), "args": ["render"], "env": { "AWUI_RENDER_URL": url, "AWUI_RENDER_TOKEN": token } }));
         }
         if let Some(tools) = crate::tool_launch::Tools::from_env(options.tool_env.as_deref().unwrap_or_default()) {
             servers.insert("awui-orchestrate".to_string(), json!({
@@ -1388,8 +1385,7 @@ impl Adapter for CodexAdapter {
         status
     }
     fn capabilities(&self) -> Capabilities {
-        let supports_html_render = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/render-html-mcp.mjs").is_file();
-        Capabilities { supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true, supports_extensions: false, supports_interactive_requests: true, supports_rename: true, supports_model_selection: true, supports_fork: true, supports_branches: false, supports_read_only_open: true, read_only_harness: false, supports_account_selection: false, supports_handoff: false, supports_rewind: false, supports_html_render, supports_queue_edit: true, read_only_steering: true, supports_permission_mode: true, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: true, supports_project_folders: true, web_only: false, jobs_survive_restart: false }
+        Capabilities { supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true, supports_extensions: false, supports_interactive_requests: true, supports_rename: true, supports_model_selection: true, supports_fork: true, supports_branches: false, supports_read_only_open: true, read_only_harness: false, supports_account_selection: false, supports_handoff: false, supports_rewind: false, supports_html_render: true, supports_queue_edit: true, read_only_steering: true, supports_permission_mode: true, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: true, supports_project_folders: true, web_only: false, jobs_survive_restart: false }
     }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         let at = std::time::Instant::now();
@@ -2272,6 +2268,8 @@ setTimeout(() => process.exit(0), 30000);
         let servers = &tooled_start["params"]["config"]["mcp_servers"];
         assert!(servers.is_object(), "start carries this chat's mcp_servers config: {tooled_start}");
         assert_eq!(servers["awui"]["env"]["AWUI_RENDER_TOKEN"], "r0ken");
+        assert_eq!(servers["awui"]["command"], json!(crate::tool_launch::awui_program()), "a downloaded awui has no script and no Node to run it with");
+        assert_eq!(servers["awui"]["args"], json!(["render"]));
         // The one inverse: the wire carries the unsubscribe before the client's socket closes.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {

@@ -109,22 +109,18 @@ pub fn permission_args(extra: &[String], read_only: bool) -> Vec<String> {
 
 /// The `--mcp-config`/`--allowedTools` pair for a chat with tool credentials, or nothing.
 ///
-/// render_html is a stdio child directory of this install; the orchestration tools come over HTTP
-/// and their header names the token by reference, so no credential appears in `ps`.
+/// Both servers are this executable over stdio (`awui render`, `awui mcp`), so a downloaded awui needs no Node.
 fn tools_mcp_args(tool_env: Option<&Vec<(String, String)>>) -> Vec<String> {
     let value = |key: &str| tool_env.into_iter().flatten().find(|(name, _)| name == key).map(|(_, value)| value.clone()).filter(|value| !value.is_empty());
-    let node = std::env::var("NODE").unwrap_or_else(|_| "node".to_string());
     let mut servers = serde_json::Map::new();
     let mut allowed: Vec<String> = Vec::new();
-    if let Some(script) = render_html_mcp_server() {
-        if let (Some(url), Some(token)) = (value("AWUI_RENDER_URL"), value("AWUI_RENDER_TOKEN")) {
-            servers.insert(
-                "awui".to_string(),
-                json!({"type": "stdio", "command": node, "args": [script], "env": {"AWUI_RENDER_URL": url, "AWUI_RENDER_TOKEN": token}}),
-            );
-            allowed.push("mcp__awui__render_html".to_string());
-            allowed.push("mcp__awui__browser_action".to_string());
-        }
+    if let (Some(url), Some(token)) = (value("AWUI_RENDER_URL"), value("AWUI_RENDER_TOKEN")) {
+        servers.insert(
+            "awui".to_string(),
+            json!({"type": "stdio", "command": crate::tool_launch::awui_program(), "args": ["render"], "env": {"AWUI_RENDER_URL": url, "AWUI_RENDER_TOKEN": token}}),
+        );
+        allowed.push("mcp__awui__render_html".to_string());
+        allowed.push("mcp__awui__browser_action".to_string());
     }
     // The orchestration tools reach the chat through the `awui mcp` stdio bridge, the one transport every harness shares.
     if let (Some(url), Some(token)) = (value("AWUI_ORCH_URL"), value("AWUI_ORCH_TOKEN")) {
@@ -139,18 +135,6 @@ fn tools_mcp_args(tool_env: Option<&Vec<(String, String)>>) -> Vec<String> {
     }
     allowed.push(TOOL_SEARCH_TOOL.to_string());
     vec!["--mcp-config".to_string(), json!({"mcpServers": servers}).to_string(), "--allowedTools".to_string(), allowed.join(",")]
-}
-
-/// The render server's script in the repository, or the binary's extracted copy.
-fn render_html_mcp_server() -> Option<String> {
-    if let Ok(dir) = std::env::var("AWUI_EXTENSIONS_DIR") {
-        let file = PathBuf::from(dir).join("render-html-mcp.mjs");
-        if file.is_file() {
-            return Some(file.to_string_lossy().to_string());
-        }
-    }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent)?.join("extensions/render-html-mcp.mjs");
-    workspace.is_file().then(|| workspace.to_string_lossy().to_string())
 }
 
 fn str_of(value: Option<&Value>) -> String {
@@ -726,6 +710,7 @@ impl Fold {
             let content = block.get("content").cloned().unwrap_or(Value::Null);
             let (output, marked) = crate::render_token::split_render_marker(&if let Value::String(text) = &content { text.clone() } else { text_of(Some(&content)) });
             let structured = marked
+                .map(|page| json!({ "htmlRender": page }))
                 .or_else(|| if blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")).count() == 1 { frame.get("tool_use_result").cloned() } else { None });
             let id = str_of(block.get("tool_use_id"));
             let call = self.state.lock().ok().and_then(|mut state| state.calls.remove(&id));
@@ -1131,7 +1116,7 @@ impl Adapter for ClaudeAdapter {
             supports_account_selection: false,
             supports_handoff: false,
             supports_rewind: false,
-            supports_html_render: render_html_mcp_server().is_some(),
+            supports_html_render: true,
             supports_queue_edit: true,
             read_only_steering: false,
             supports_permission_mode: true,
@@ -2952,6 +2937,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         let servers: Vec<&str> = config.get("mcpServers").and_then(Value::as_object).into_iter().flatten().map(|(name, _)| name.as_str()).collect();
         assert_eq!(servers, vec!["awui", "awui-orchestrate"]);
         assert_eq!(config["mcpServers"]["awui"]["type"], "stdio");
+        assert_eq!(config["mcpServers"]["awui"]["command"], json!(crate::tool_launch::awui_program()), "a downloaded awui has no script and no Node to run it with");
+        assert_eq!(config["mcpServers"]["awui"]["args"], json!(["render"]));
         assert_eq!(config["mcpServers"]["awui-orchestrate"]["type"], "stdio");
         assert_eq!(config["mcpServers"]["awui-orchestrate"]["args"][0], "mcp");
         assert_eq!(config["mcpServers"]["awui-orchestrate"]["env"]["AWUI_ORCH_TOKEN"], "t0ken");
