@@ -229,40 +229,36 @@ pub fn match_text(text: &str, words: &[String]) -> Option<(String, Vec<(usize, u
     if words.is_empty() {
         return None;
     }
+    // Nearly every message misses, so look for the words before building anything.
     let lower = text.to_lowercase();
-    // Byte offsets in the lowered text do not line up with the original once a character changes
-    // length; index by characters so a snippet and its marks agree with what is shown.
-    let haystack: Vec<char> = lower.chars().collect();
-    let source: Vec<char> = text.chars().collect();
-    let mut first = usize::MAX;
+    let mut at = usize::MAX;
     for word in words {
-        let needle: Vec<char> = word.chars().collect();
-        let at = find_chars(&haystack, &needle, 0)?;
-        first = first.min(at);
+        at = at.min(lower.find(word.as_str())?);
     }
-    let mut from = first.saturating_sub(CONTEXT);
-    if from > 0 {
-        // Cut at a space where one is near, so the snippet does not open mid-word.
-        if let Some(space) = find_char(&source, ' ', from) {
-            if space < first {
-                from = space + 1;
-            }
-        }
+    // Byte offsets in the lowered text do not line up with the original once a character changes
+    // length; count characters so a snippet and its marks agree with what is shown.
+    let first = lower[..at].chars().count();
+    let start = first.saturating_sub(CONTEXT);
+    let hit = first - start;
+    let span = hit + CONTEXT * 2;
+    let mut window: Vec<char> = text.chars().skip(start).take(span + 1).collect();
+    let more = window.len() > span;
+    window.truncate(span);
+    // Cut at a space where one is near, so the snippet does not open or close mid-word.
+    let mut from = 0;
+    if start > 0 {
+        from = window.iter().take(hit).position(|c| *c == ' ').map_or(0, |space| space + 1);
     }
-    let mut to = (first + CONTEXT * 2).min(source.len());
-    if to < source.len() {
-        if let Some(space) = rfind_char(&source, ' ', to) {
-            if space > first {
-                to = space;
-            }
-        }
+    let mut to = window.len();
+    if more {
+        to = window.iter().rposition(|c| *c == ' ').filter(|space| *space > hit).unwrap_or(to);
     }
     let mut snippet = String::new();
-    if from > 0 {
+    if start > 0 {
         snippet.push('…');
     }
-    snippet.extend(source[from..to].iter());
-    if to < source.len() {
+    snippet.extend(&window[from..to]);
+    if more {
         snippet.push('…');
     }
     // Marks are found in the snippet as it is shown, so they land on the visible words.
@@ -288,14 +284,6 @@ fn find_chars(haystack: &[char], needle: &[char], from: usize) -> Option<usize> 
         return None;
     }
     (from..=haystack.len().saturating_sub(needle.len())).find(|start| haystack[*start..].starts_with(needle))
-}
-
-fn find_char(haystack: &[char], needle: char, from: usize) -> Option<usize> {
-    (from..haystack.len()).find(|at| haystack[*at] == needle)
-}
-
-fn rfind_char(haystack: &[char], needle: char, before: usize) -> Option<usize> {
-    (0..before.min(haystack.len())).rev().find(|at| haystack[*at] == needle)
 }
 
 /// A session's hits: its title first, then its entries in order.
@@ -370,6 +358,13 @@ mod tests {
         assert!(snippet.starts_with('…') && snippet.ends_with('…'));
         assert!(!snippet.trim_matches('…').starts_with(' '));
         assert!(snippet.contains("needle"));
+    }
+
+    #[test]
+    fn a_text_that_grows_when_lowercased_is_still_searched() {
+        // "İ" lowercases to two characters, so the match sits past the original's end.
+        let text = format!("{} needle", "İ".repeat(200));
+        assert!(match_text(&text, &words("needle")).is_some());
     }
 
     #[test]
