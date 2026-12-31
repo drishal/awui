@@ -1,83 +1,103 @@
-# awui
+<h1 align="center">awui</h1>
 
-awui is a local, private web UI for the coding agents you already use: **Pi**, **omp**, **Hermes**, **Claude Code**, **Codex**, **OpenCode**, **Grok Build**, and **DeepSeek Harness** — plus any other [ACP](https://agentclientprotocol.com) agent (Gemini CLI, Qwen Code, Goose, Cline, …) from a few lines in `config.yml`.
+<p align="center">A private, local interface for the coding agents you already use.</p>
 
-Each agent keeps its own models, logins, settings, tools, and session files. awui gives it one window — on your desktop, on your phone over Tailscale, or in a terminal with the native `awui-tui` (also installed as `atui`) and `awui tern` — and adds what a terminal does not have: tabs, checkpoints, search across chats, review comments, usage, and notifications.
+<p align="center">
+  <a href="https://github.com/drishal/awui/releases"><strong>Download</strong></a> ·
+  <a href="docs/install.md">Install guide</a> ·
+  <a href="docs/usage.md">User guide</a> ·
+  <a href="docs/screenshots">Screenshots</a> ·
+  <a href="docs/awui.mp4">One-minute tour</a>
+</p>
 
-[![A one-minute tour of awui](docs/awui-poster.jpg)](docs/awui.mp4)
+[![A chat in awui: the prompt, the agent's steps folded into a list, and its answer](docs/awui-poster.jpg)](docs/awui.mp4)
 
-▶ [Watch the one-minute tour](docs/awui.mp4) (1080p, with sound).
+awui runs the coding agents installed on your computer and keeps their chats in one place. Start a task at your desk, check on it from your phone, and review the changes when it is done. Use awui in a browser or terminal, or install the desktop app on Linux.
+
+Your agents stay as they are. Each one keeps its own login, models, settings and session files, and awui never edits an existing session file.
+
+## Features
+
+- **Chats:** tabs, split views and search across your chats. Ask a side question with `/btw` without interrupting the main conversation. Agents keep working after you close the browser.
+- **Review:** read each change as a diff, comment on lines, and send your comments back as one prompt. In Git repositories, you can restore files to their state before a prompt.
+- **Agent collaboration:** continue a conversation with another agent, or let agents assign tasks to each other.
+- **Other devices:** use awui on your phone over Tailscale, or [link computers](docs/computers.md) and work with their chats, files and terminals from one place.
+- **Status:** see what is running, what needs your answer and how many tokens you have used. Turn on notifications to hear when an agent finishes or needs you.
+- **Scripts:** start and follow chats from the shell with the [headless CLI](docs/usage.md#the-headless-cli).
+
+## Supported agents
+
+awui has built-in support for Claude Code, Codex, OpenCode, Pi, omp (oh-my-pi), Hermes, Grok Build and DeepSeek Harness. Available features vary by agent.
+
+Other agents that speak the [Agent Client Protocol](https://agentclientprotocol.com), such as Gemini CLI, Qwen Code, Goose and Cline, can be added under **Settings → ACP agents** or in the [configuration file](docs/harnesses.md#any-acp-agent-from-config).
+
+Install and sign in to each agent separately. awui shows the ones it cannot find as unavailable.
 
 ## Install
 
-### From a release (beta)
+| Platform | Package |
+|---|---|
+| Linux x64 with glibc 2.28 or later (Debian 10, Ubuntu 20.04, Fedora, Arch and newer) | tarball, AppImage or `.deb` |
+| Windows x64 | `.zip` (unsigned, so Windows asks before running it) |
+| macOS, Linux on arm64 | no package yet; [try a build from source](docs/install.md#macos-and-linux-on-arm64-not-tested) |
 
-Download the native `awui-serve` package for your platform from the [releases page](https://github.com/drishal/awui/releases): the tarball, the AppImage, or the `.deb` (Linux with glibc 2.28 or later: Debian 10, Ubuntu 20.04, Fedora, Arch, and newer), or the Windows `.zip`. Both are x64 only. macOS and Linux on arm64 are not tested and have no package; [you can help by building it there](docs/install.md#macos-and-linux-on-arm64-not-tested). The native `awui-tui` terminal client is staged beside the server and embedded in the packaged binary; the `awui-rune` desktop client is a separate package. No Node or Bun is needed for either.
+Download a package from the [releases page](https://github.com/drishal/awui/releases). It includes the server, the web UI and the terminal client, and needs neither Node nor Bun. With the Linux tarball:
 
 ```bash
-tar xzf awui-serve-<version>-<triple>.tar.gz
-./awui-serve            # web UI + API on http://127.0.0.1:4783
-./awui-serve tui        # the native terminal client
+tar xzf awui-serve-*-linux-gnu.tar.gz
+./awui-serve
 ```
 
-Open http://127.0.0.1:4783. Windows builds are unsigned, so the system will ask you to allow them; checksums are on the release page.
+On Windows, extract the `.zip` and run `awui-serve.exe`.
 
-### From source
+Then open http://127.0.0.1:4783, pick an agent and a project folder, and send your first prompt.
 
-You need git, curl, a C compiler, Node 22.19 or later with npm, Rust 1.96 or later, and Zig 0.17. Nix is not needed. On Arch that is one line:
+On Linux, you can also run the commands below. Stop the running server with Ctrl+C before you install the service.
+
+```bash
+./awui-serve install service    # start awui when you log in, and add the `awui` command
+./awui-serve install desktop    # download the desktop app (about 50 MB)
+./awui-serve tui                # open the terminal client (awui must be running)
+./awui-serve doctor             # check your setup and agents
+```
+
+The install guide covers [Windows](docs/install.md#windows), [autostart](docs/install.md#autostart-systemd-user-service) and the [desktop app](docs/install.md#desktop-client-optional) in detail.
+
+### Update
+
+On Linux, `awui update` installs the latest release and `awui update edge` installs the newest commit that passed every check. In a checkout, run `./setup.sh --update`. [More about updating](docs/install.md#updating).
+
+### Build from source
+
+You need Git, curl, a C compiler, Node.js 22.19 or later with npm, Rust 1.96 or later, and Zig 0.17. On Arch:
 
 ```bash
 sudo pacman -S --needed git curl base-devel nodejs npm rust zig
-```
-
-Debian and Ubuntu are a few lines more: see [the install guide](docs/install.md#from-source). Then:
-
-```bash
 git clone https://github.com/drishal/awui.git
 cd awui
-./setup.sh                # builds awui, links ~/.local/bin/awui, and starts it as a user service
+./setup.sh
 ```
 
-It names anything that is missing before it builds. To build by hand, run `npm ci && npm run build:binary`, then `./target/release/awui-serve`; the package is under `dist/packages`. To work on awui, `npm run dev` runs the Node reference server and Vite on http://127.0.0.1:5173.
+The script checks for missing tools, builds awui and starts it as a user service. See the install guide for [Debian and Ubuntu](docs/install.md#from-source).
 
-The agent CLIs you use are installed and logged in separately; a missing one shows as unavailable instead of breaking the app.
+## Privacy and security
 
-### Updating
+By default, awui accepts connections only from your computer. Anyone using that computer can open awui without signing in. Other devices must sign in. Your agents manage their own credentials and connect to their usual model providers.
 
-`awui update` installs the latest release, `awui update edge` the latest commit that passed its checks, and `./setup.sh --update` builds a checkout's newest commit. On Linux you can go from any of them to another: see [the install guide](docs/install.md#updating).
+Before you open awui to your network, read the [security guide](docs/security.md). It also explains how to connect a phone through [Tailscale](docs/security.md#tailscale).
 
-### Desktop client (optional)
+## Documentation
 
-The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune`; it is a client of the same server. `awui install desktop` downloads it on Linux, and `./setup.sh --rune` builds it from a checkout. The packaged `awui-serve`'s `awui desktop` launches it. Electron and `apps/desktop` have retired.
+**Using awui:** [Install](docs/install.md) · [User guide](docs/usage.md) · [Configuration](docs/configuration.md) · [Terminal clients](docs/terminal.md) · [Linked computers](docs/computers.md) · [Themes](docs/theme.md) · [Security](docs/security.md)
 
-## First chat
+**Working on awui:** [Architecture](docs/architecture.md) · [Adding an agent](docs/harnesses.md) · [Agents delegating to agents](docs/orchestration.md) · [Web UI map](docs/ui.md) · [Design language](DESIGN.md) · [Testing](docs/testing.md)
 
-1. Pick an agent and a project folder.
-2. Type, or paste a screenshot.
-3. Steer it, queue a follow-up, or stop it while it works.
-4. Close the browser if you like — the run keeps going on the server.
-5. Comment on any line the agent changed, and send the open comments back to it — or to another chat — as one prompt.
+## Contributing
 
-## Docs
+Report bugs and suggest features in [GitHub issues](https://github.com/drishal/awui/issues). For a bug, include the output of `awui doctor`.
 
-| | |
-|---|---|
-| [Install, native clients, service, Windows](docs/install.md) | the long install guide and autostart |
-| [Configuration](docs/configuration.md) | `config.yml`, environment, herdr |
-| [Using awui](docs/usage.md) | the interface, turn by turn |
-| [Headless CLI](docs/usage.md#the-headless-cli) | `awui run`, `send`, `wait`, `chats` from a script |
-| [In a terminal](docs/terminal.md) | `awui-tui` (atui) and `awui tern` |
-| [Harnesses](docs/harnesses.md) | adding or fixing a harness |
-| [Agents delegating to agents](docs/orchestration.md) | the orchestration tools, their limits, and the council/advisor/handoff skills |
-| [Architecture](docs/architecture.md) | how each agent is driven, adapters, approvals |
-| [Security](docs/security.md) | LAN, Tailscale, the threat model |
-| [Linked computers](docs/computers.md) | one awui linked to another's over TLS: sessions, agents, files, terminals, pairing, a NixOS module |
-| [Theme](docs/theme.md) | colours, base16, stylix |
-| [Testing](docs/testing.md) | unit, e2e, smoke |
-| [Credits](docs/credits.md) | design credits, what is not included |
-| [UI map](docs/ui.md) | which component draws what |
-| [Screenshots](docs/screenshots) | every screen |
+To work on the code, start with [AGENTS.md](AGENTS.md). It explains how the repository is organized, which conventions to follow and how to test your changes.
 
 ## License
 
-MIT.
+awui is released under the [MIT License](LICENSE). See the [credits](docs/credits.md) for the projects it builds on.
