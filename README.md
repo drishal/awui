@@ -10,7 +10,7 @@
   <a href="docs/awui.mp4">One-minute tour</a>
 </p>
 
-[![A chat in awui: the prompt, the agent's steps folded into a list, and its answer](docs/awui-poster.jpg)](docs/awui.mp4)
+[![A chat in awui: the prompt, the agent's steps folded into a list, and its answer](docs/screenshots/turn.png)](docs/screenshots)
 
 awui runs the coding agents installed on your computer and keeps their chats in one place. Start a task at your desk, check on it from your phone, and review the changes when it is done. Use awui in a browser or terminal, or install the desktop app on Linux.
 
