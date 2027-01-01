@@ -45,11 +45,15 @@ function AgentRow({ row, on, first, lastOn, busy, onToggle, onAct }: { row: Setu
           </span>
           <span className="agent-line" role={action === "cancel" ? "status" : undefined} title={row.caution ? row.line : undefined}>{row.line}</span>
         </span>
-        {action === "cancel" ? <Spinner size={14} /> : null}
-        {action === "cancel" && page ? <a className="btn btn-small" href={page} target="_blank" rel="noreferrer">Open the page</a> : null}
+        {action === "cancel" ? (
+          <span className="setup-wait">
+            <Spinner size={14} />
+            {page ? <a className="btn btn-small" href={page} target="_blank" rel="noreferrer">Open the page</a> : null}
+            <button type="button" className="btn btn-small btn-ghost" aria-label={`Cancel signing in to ${name}`} disabled={busy} onClick={onAct}>Cancel</button>
+          </span>
+        ) : null}
         {action === "install" && page ? <a className="btn btn-small" href={page} target="_blank" rel="noreferrer" aria-label={`Get ${name}`}>Get it</a> : null}
         {action === "sign-in" ? <button type="button" className="btn btn-small" aria-label={`Sign in to ${name}`} disabled={busy} onClick={onAct}>Sign in</button> : null}
-        {action === "cancel" ? <button type="button" className="btn btn-small btn-ghost" aria-label={`Cancel signing in to ${name}`} disabled={busy} onClick={onAct}>Cancel</button> : null}
         {action === "check" ? <button type="button" className="btn btn-small" aria-label={`Try ${name} again`} disabled={busy} onClick={onAct}>Try again</button> : null}
         {row.ready ? (
           <span className="agent-switch" title={lastOn ? "One agent always stays on: a new chat needs one to start in" : undefined}>

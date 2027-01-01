@@ -103,6 +103,13 @@ test("an agent signs in through its own page, and a broken one says why", async 
 
   await setup.getByRole("button", { name: /^Sign in to / }).click();
   await expect(setup.getByText("Finish signing in in your browser")).toBeVisible();
+  // A phone has no room for the buttons beside the words: they go under them, and the words stay whole.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 780 });
+  const [words, cancel] = [await setup.getByText("Finish signing in in your browser").boundingBox(), await setup.getByRole("button", { name: /^Cancel signing in/ }).boundingBox()];
+  expect(cancel!.y).toBeGreaterThanOrEqual(words!.y + words!.height);
+  if (process.env.SETUP_SHOT) await page.screenshot({ path: process.env.SETUP_SHOT });
+  await page.setViewportSize(size);
   await expect(setup.getByRole("link", { name: "Open the page" })).toHaveAttribute("href", "https://example.com/login");
   await setup.getByRole("button", { name: /^Cancel signing in/ }).click();
   await setup.getByRole("button", { name: /^Sign in to / }).click();

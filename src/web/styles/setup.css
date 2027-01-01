@@ -103,6 +103,11 @@
   overflow-wrap: anywhere;
 }
 
+/* A waiting sign-in's buttons sit in the row; on a phone they take a line of their own under the words. */
+.setup-wait {
+  display: contents;
+}
+
 .setup a.btn {
   text-decoration: none;
 }
@@ -301,4 +306,7 @@
 @media (max-width: 480px) {
   .setup-choices { gap: 8px; }
   .setup-choice { padding: 8px; }
+  .setup-row:has(.setup-wait) .agent-row-head { flex-wrap: wrap; row-gap: 4px; }
+  .setup-wait { display: flex; order: 1; flex: 1 0 100%; align-items: center; gap: 10px; padding-left: 28px; }
+  .setup-wait > :first-child { order: 1; }
 }
