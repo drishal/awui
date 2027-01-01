@@ -38,7 +38,7 @@ Install and sign in to each agent separately. awui shows the ones it cannot find
 | Platform | Package |
 |---|---|
 | Linux x64 with glibc 2.28 or later (Debian 10, Ubuntu 20.04, Fedora, Arch and newer) | tarball, AppImage or `.deb` |
-| Windows x64 | `.zip` (unsigned, so Windows asks before running it) |
+| Windows x64 | installer (`-setup.exe`) or `.zip` (both unsigned, so Windows asks before running them) |
 | macOS, Linux on arm64 | no package yet; [try a build from source](docs/install.md#macos-and-linux-on-arm64-not-tested) |
 
 Download a package from the [releases page](https://github.com/drishal/awui/releases). It includes the server, the web UI and the terminal client, and needs neither Node nor Bun. With the Linux tarball:
@@ -48,9 +48,9 @@ tar xzf awui-serve-*-linux-gnu.tar.gz
 ./awui-serve
 ```
 
-On Windows, extract the `.zip` and run `awui-serve.exe`.
+Then open http://127.0.0.1:4783. The first time, awui shows which agents it found and asks which to use; then pick a project folder and send your first prompt. On a server with no browser, run `./awui-serve setup` to answer the same questions in the terminal.
 
-Then open http://127.0.0.1:4783, pick an agent and a project folder, and send your first prompt.
+On Windows, run the installer. It adds the desktop app to the Start menu and opens it, with no terminal needed.
 
 On Linux, you can also run the commands below. Stop the running server with Ctrl+C before you install the service.
 

@@ -4,7 +4,7 @@
 
 The packaged product is the native Rust server **awui-serve**: the web bundle, harness extensions, and orchestration skills are embedded, and the native terminal client `awui-tui` is staged beside it (and embedded when packaging builds it). Take the tarball, AppImage, or `.deb` from the [releases page](https://github.com/drishal/awui/releases), or build it from a checkout ([what that needs](#from-source)).
 
-The Linux packages run on any distribution with **glibc 2.28 or later** (Debian 10, Ubuntu 20.04, Fedora, Arch, and newer; `ldd --version` prints yours). They need nothing else installed. Alpine and other musl systems build from source. There is a `.zip` for Windows x64. macOS and Linux on arm64 have no package ([building it there](#macos-and-linux-on-arm64-not-tested)).
+The Linux packages run on any distribution with **glibc 2.28 or later** (Debian 10, Ubuntu 20.04, Fedora, Arch, and newer; `ldd --version` prints yours). They need nothing else installed. Alpine and other musl systems build from source. On Windows x64, take the [installer](#windows). macOS and Linux on arm64 have no package ([building it there](#macos-and-linux-on-arm64-not-tested)).
 
 `./setup.sh` in a checkout asks, builds with the pinned toolchain, links `~/.local/bin/awui` to the native server, and enables the user service. If `awui` is already on your PATH it stops and points you at `./setup.sh --update`, which asks before it starts whether to restart the service afterwards (defaulting to no when chats are live), so you can step away while it pulls, rebuilds, relinks, and restarts; it also rebuilds `awui-rune` and relinks `~/.local/bin/awui-rune` when the desktop client is installed. Add `--rune` to install the desktop client too (`./setup.sh --rune` on a machine that already has awui builds and links only `awui-rune`). Where devenv is installed it builds inside `devenv shell`; anywhere else, or with `--no-devenv`, it uses the tools on your PATH, and says what is missing or too old before it builds anything. Both build the release profile (the desktop client uses thin LTO by default); pass `--debug` to either mode to build the debug profile instead, or `--fast` to build `awui-rune` with the fast release-codegen profile (no cross-crate LTO, more codegen units, incremental). By hand:
 
@@ -181,13 +181,24 @@ Rules
 
 ### Windows
 
-awui runs natively on Windows (x64): the server, the web UI, the terminal client (`awui-tui`), and every harness it drives (Pi, omp, Hermes, Claude Code, Codex, OpenCode, Grok Build, DeepSeek Harness, the Awui chat harness, and ACP agents). A Windows computer can also be [linked](computers.md) with a Linux one, in either direction.
+Download `awui-<version>-windows-x64-setup.exe` from the [releases page](https://github.com/drishal/awui/releases) and open it. It needs no administrator and no other software, has one page, and opens awui when it is done; awui then asks [which agents you use and how it should look](usage.md#the-first-run). Nothing needs a terminal.
+
+- **Windows protected your PC**: the installer is not signed with a certificate yet, so SmartScreen shows this. The SHA-256 beside the download tells you the file is the one released (`Get-FileHash` in PowerShell prints yours). **More info → Run anyway** goes on.
+- **Start awui when I sign in to Windows** is off unless you tick it.
+- **Command-line tools only, without the app**, under Advanced, is for a computer you reach another way. Open a new terminal afterwards: `awui` starts the server, and the web UI on `http://127.0.0.1:4783` asks the same questions. `awui setup` asks them in the terminal instead.
+
+The app holds the whole of awui, the server and the web UI with it, and its window can be closed: awui stays in the tray until you quit it there, so agents go on working. Everything goes to `%LOCALAPPDATA%\Programs\awui`, and `awui` works in any new terminal. To update, run a newer installer: it asks before it closes an awui that is open, and keeps your answers. Uninstall it from Windows's own Settings → Apps. Your settings and chats stay either way.
+
+The `.zip` beside it has the server and the terminal client alone, for running awui from a folder without installing it.
+
+awui runs natively on Windows (x64): the server, the web UI, the desktop app (`awui-rune`), the terminal client (`awui-tui`), and every harness it drives (Pi, omp, Hermes, Claude Code, Codex, OpenCode, Grok Build, DeepSeek Harness, the Awui chat harness, and ACP agents). A Windows computer can also be [linked](computers.md) with a Linux one, in either direction.
 
 **Building it** needs only the standard Windows tools, not Nix or devenv: [Git](https://git-scm.com/download/win), [Node](https://nodejs.org) 24 LTS, [Rust](https://rustup.rs) (the MSVC toolchain), the Visual Studio Build Tools with the "Desktop development with C++" workload, and [Zig](https://ziglang.org/download/) 0.17.1 on `PATH` (it builds the terminal client's terminal engine). Then, in a new shell:
 
 ```powershell
 npm.cmd ci
 npm.cmd run build:binary     # native package under dist\packages
+npm.cmd run build:installer  # the installer beside it (adds the desktop app; needs Inno Setup 7)
 ```
 
 Unpack the `.zip` it writes there and run `awui-serve.exe`; the web UI and API come up on `http://127.0.0.1:4783`. Two things to know while building:
@@ -206,8 +217,8 @@ Differences from a POSIX host:
 - Settings default to `%APPDATA%\awui` and state to `%LOCALAPPDATA%\awui` (an explicit `XDG_CONFIG_HOME`/`XDG_STATE_HOME` still wins).
 - Windows has no SIGTERM, so a stopping harness is ended with its whole process tree at once.
 - The terminal opens the shell `%ComSpec%` names, which is `cmd.exe` unless you change it.
-- `awui-serve install service`, `install tui`, `install desktop` and `update` are not available yet. Start `awui-serve` from a shell or a Scheduled Task, and run the terminal client as `awui-serve tui`.
-- herdr and Codex's shared socket are POSIX only, and the desktop client (`awui-rune`) has not been built on Windows yet.
+- `awui install service`, `install tui`, `install desktop` and `update` are for Linux. Here the installer brings the app and the terminal client (`awui tui`), and a newer installer is the update.
+- herdr and Codex's shared socket are POSIX only.
 
 Open http://127.0.0.1:4783/ on this machine. No token and no sign-in: local use is open.
 
@@ -235,6 +246,7 @@ then restart. Other devices get a sign-in form; this machine still opens directl
 | `npm run build` / `npm start` | Build and run the reference Node web UI + API from source |
 | `npm run build:binary` | Build and package the native `awui-serve` and `awui-tui` under `dist/packages`, with the tools listed under [From source](#from-source) |
 | `npm run build:release` | The same for a release: a Linux package that runs on glibc 2.28 and later (needs cargo-zigbuild) |
+| `npm run build:installer` | Windows: the installer, `awui-<version>-windows-x64-setup.exe` and its `.sha256`, from the programs `build:binary` wrote and the desktop app it builds |
 | `npm run build:release:desktop` | The desktop client as `awui install desktop` downloads it: `awui-rune-<version>-<triple>.zst` and its `.sha256`, for glibc 2.28 and later. Upload both to the release tagged `v<version>` |
 | `scripts/check-linux.sh` | Builds from source on plain Arch or Debian, or starts a package on six distributions, in containers |
 | `npm run tern` | The Tern client from a checkout, under Bun with `--conditions=browser` |
