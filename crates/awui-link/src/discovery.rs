@@ -97,6 +97,9 @@ impl CommandRunner for TokioCommandRunner {
         Box::pin(async move {
             // argv-only execution never invokes a shell. stderr stays out of error text because it can contain host or account details.
             let mut command = Command::new(&program);
+            // CREATE_NO_WINDOW: the desktop app has no console, and Windows would open one for this child.
+            #[cfg(windows)]
+            command.creation_flags(0x0800_0000);
             let mut child = command.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|source| DiscoveryError::Spawn { program: program.clone(), source })?;
             match tokio::time::timeout(timeout, read_process(&mut child, output_cap)).await {
                 Ok(result) => result,

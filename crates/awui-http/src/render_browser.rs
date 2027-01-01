@@ -417,6 +417,7 @@ async fn launch_browser(launch_limit: Duration) -> Result<BrowserHandle, DriverE
     let executable = discover_browser()?;
     let profile = make_profile()?;
     let mut command = Command::new(&executable);
+    awui_core::process::hide_async_window(&mut command);
     command
         .args(chromium_args(&profile))
         // Not the profile: Chromium's cwd would pin the directory and defeat teardown.

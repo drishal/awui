@@ -318,7 +318,9 @@ fn wav_for_whisper(pcm: Vec<u8>) -> Result<Vec<u8>, VoiceError> {
 }
 
 async fn audio_command(path: &Path, args: &[&str], audio: &[u8], limit: usize) -> Result<Vec<u8>, VoiceError> {
-    let mut child = tokio::process::Command::new(path).args(args).kill_on_drop(true)
+    let mut command = tokio::process::Command::new(path);
+    awui_core::process::hide_async_window(&mut command);
+    let mut child = command.args(args).kill_on_drop(true)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| FAILED)?;
     let mut stdin = child.stdin.take().ok_or(FAILED)?;
     let mut stdout = child.stdout.take().ok_or(FAILED)?.take((limit + 1) as u64);

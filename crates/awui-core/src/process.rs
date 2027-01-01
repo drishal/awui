@@ -85,6 +85,9 @@ pub fn hide_window(command: &mut Command) {
     let _ = command;
 }
 
+/// `hide_window` for a command the async runtime starts.
+pub fn hide_async_window(command: &mut tokio::process::Command) { hide_window(command.as_std_mut()); }
+
 /// A raw child output, with the same 256 KiB cap per stream on success and failure.
 pub fn bounded(program: &Path, args: &[String], timeout: Duration) -> Result<Output, String> {
     bounded_with_environment(program, args, timeout, crate::platform::environment())
