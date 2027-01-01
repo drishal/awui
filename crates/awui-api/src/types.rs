@@ -345,6 +345,37 @@ pub struct HarnessStatus {
     #[serde(default)]
     pub icon: Option<String>,
 }
+
+/// What setup knows of one agent: no credential, only what the agent's own CLI says of itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupAgent {
+    /// The page that says how to install it.
+    #[serde(default)]
+    pub install_page: Option<String>,
+    /// Its program is on the computer, whether or not it starts.
+    #[serde(default)]
+    pub installed: bool,
+    /// `in`, `out` or `waiting`; absent where the agent gives no answer worth trusting.
+    #[serde(default)]
+    pub sign_in: Option<String>,
+    /// The page a waiting login opened, for a browser that did not open by itself.
+    #[serde(default)]
+    pub sign_in_page: Option<String>,
+    #[serde(default)]
+    pub sign_in_failed: bool,
+}
+
+/// `GET /api/setup`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupInfo {
+    #[serde(default)]
+    pub pending: bool,
+    #[serde(default)]
+    pub agents: BTreeMap<String, SetupAgent>,
+}
+
 /// The sign-in URLs another device signs in at (bootstrap's `pairing`). Empty while other devices are off.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

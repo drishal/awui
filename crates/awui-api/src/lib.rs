@@ -42,7 +42,7 @@ pub use stream::{HEARTBEAT_DEAD_MS, Reconnect, StreamEvent, StreamRequest};
 pub use types::{
     AgentInfo, AssistantItem, Bootstrap, BootstrapAuth, BootstrapPairing, ChatConfig, ChatEvent, ChatItem, ChatSearch, ChatSearchHit, ChatSearchResult, ChatSnapshot, ChatStatus,
     ContextCategory, ContextPoint, ContextUsage, DiffLine, DiffStat, FileList, FileUpload, FileView, GithubCheck, GithubCheckState, GithubChecks, GithubPrResponse,
-    GithubStatus, HarnessCapabilities, HarnessStatus, Health, ImageRef, InteractionAnswer, InteractionRequest, ModelInfo, ModelScore, ModelScoresResponse, NoticeItem,
+    GithubStatus, HarnessCapabilities, HarnessStatus, SetupAgent, SetupInfo, Health, ImageRef, InteractionAnswer, InteractionRequest, ModelInfo, ModelScore, ModelScoresResponse, NoticeItem,
     PermissionMode, PrCreateRequest, PrCreateResult, ProjectSearch, ProjectSearchMatch, PullRequestRef, PullRequestState, QueueState, RequestItem, ResumeCommand, ResumeOptions, ServerTheme,
     SessionMarkChange, SessionMarkState, SessionPreview, SessionSummary, SessionUsage, SessionsOverview, Timestamp, TodoItem, ToolDiff, ToolItem, ToolResultFacts, ToolStatus, UserItem, Workspace,
 };

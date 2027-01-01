@@ -137,6 +137,7 @@ pub mod settings_search;
 pub mod header_identity;
 pub mod header_order;
 pub mod agent_order;
+pub mod setup;
 pub mod turn_spy;
 pub mod turn_time;
 pub mod turns;

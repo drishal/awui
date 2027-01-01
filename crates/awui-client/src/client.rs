@@ -258,6 +258,21 @@ impl Client {
         self.decode(self.execute(api::endpoints::harness_check(harness_id)?, None))
     }
 
+    /// Where the first-run setup stands and what each agent still needs; `fresh` asks the agents again.
+    pub fn setup(&self, fresh: bool) -> Result<api::SetupInfo, ClientError> {
+        self.decode(self.execute(api::endpoints::setup(fresh), None))
+    }
+
+    /// Record setup as `completed`, `skipped` or `pending`.
+    pub fn save_setup(&self, status: &str) -> Result<api::SetupInfo, ClientError> {
+        self.decode(self.execute(api::endpoints::setup_save(status)?, None))
+    }
+
+    /// Start an agent's own login, or give up on the one that waits.
+    pub fn setup_sign_in(&self, harness_id: &str, start: bool) -> Result<api::SetupInfo, ClientError> {
+        self.decode(self.execute(api::endpoints::setup_sign_in(harness_id, start)?, None))
+    }
+
     /// The Awui harness's isolated provider settings. Provider keys are never in the answer.
     pub fn awui_settings(&self) -> Result<api::AwuiSettingsSnapshot, ClientError> {
         self.decode(self.execute(api::endpoints::awui_settings_get(), None))

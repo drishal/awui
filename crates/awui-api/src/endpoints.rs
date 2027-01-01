@@ -95,6 +95,14 @@ pub fn speak_voice(text: &str, format: Option<crate::SpeakFormat>) -> Result<Req
 pub fn normalizer_test() -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/normalizer/test", &json!({})) }
 /// Ask one harness again now (Settings → Agents' Check again): POST, no body.
 pub fn harness_check(harness_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/harnesses/{}/check", path_segment(harness_id)), &json!({})) }
+/// The first-run setup: what each agent still needs. `fresh` asks the agents themselves whether they are signed in.
+pub fn setup(fresh: bool) -> Req { Req::get(if fresh { "/api/setup?fresh=1" } else { "/api/setup" }) }
+/// Setup was finished (`completed`), passed over (`skipped`), or is wanted again (`pending`).
+pub fn setup_save(status: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/setup", &json!({ "status": status })) }
+/// Start an agent's own login on the server's computer, or give up on one that waits.
+pub fn setup_sign_in(harness_id: &str, start: bool) -> Result<Req, ApiError> {
+    Req::json(if start { Method::Post } else { Method::Delete }, format!("/api/setup/agents/{}/sign-in", path_segment(harness_id)), &json!({}))
+}
 /// The Awui harness's isolated provider settings; keys are redacted to a flag by the server.
 pub fn awui_settings_get() -> Req { Req::get("/api/awui/settings") }
 /// Replace the Awui providers and, when present, apply the share-login toggle.
@@ -955,6 +963,11 @@ mod tests {
         let check = harness_check("fake/b").unwrap();
         assert_eq!((check.method, check.path.as_str()), (Method::Post, "/api/harnesses/fake%2Fb/check"));
         assert_eq!(check.body.as_deref(), Some("{}"));
+        assert_eq!((setup(false).path.as_str(), setup(true).path.as_str()), ("/api/setup", "/api/setup?fresh=1"));
+        assert_eq!(setup_save("skipped").unwrap().body.as_deref(), Some(r#"{"status":"skipped"}"#));
+        let (start, stop) = (setup_sign_in("codex", true).unwrap(), setup_sign_in("codex", false).unwrap());
+        assert_eq!((start.method, start.path.as_str()), (Method::Post, "/api/setup/agents/codex/sign-in"));
+        assert_eq!((stop.method, stop.path.as_str()), (Method::Delete, "/api/setup/agents/codex/sign-in"));
         assert_eq!((awui_settings_get().method, awui_settings_get().path.as_str()), (Method::Get, "/api/awui/settings"));
         let save = awui_settings_save(&json!({"providers":{"litellm":{"baseUrl":"http://h:1/v1","api":"openai-completions","apiKey":"k"}}})).unwrap();
         assert_eq!((save.method, save.path.as_str()), (Method::Put, "/api/awui/settings"));
