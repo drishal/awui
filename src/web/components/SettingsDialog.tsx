@@ -609,6 +609,7 @@ export function SettingsDialog({
   onAgentsChanged,
   onHarnessMark,
   onOpenMemory,
+  onRunSetup,
   onHarnessesSaved,
   onPair,
   signedInAs,
@@ -646,6 +647,8 @@ export function SettingsDialog({
   onAgentsChanged?: () => void;
   /** Open the book only once the saved settings say it is on; closing Settings happens in App. */
   onOpenMemory: () => void;
+  /** The first-run screens again, over the page; closing Settings happens in App. */
+  onRunSetup: () => void;
   /** A custom agent's stored mark changed: selectors follow the server's small PNG. */
   onHarnessMark: (id: string, src: string | null) => void;
   /** The agent list was saved: every harness's status as the server now has it (order, on or off). */
@@ -1605,6 +1608,9 @@ export function SettingsDialog({
                     </button>
                   ) : null}
                 </div>
+                <FormRow row="setup" hidden={!shows("agents", "setup")} label="Run setup again" desc="The screens awui opened with: which agents it found here, signing in to them, the sidebar and the theme.">
+                  <button type="button" className="btn btn-small" disabled={!editable} onClick={onRunSetup}>Open setup</button>
+                </FormRow>
                 <div className="form-row is-stack" data-settings-row="instances" hidden={!shows("agents", "instances")}>
                   <span className="form-row-text">
                     <span className="form-label">Instances</span>

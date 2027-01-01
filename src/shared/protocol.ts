@@ -1778,6 +1778,8 @@ export interface Bootstrap {
    */
   startHarness?: string | null;
   limits: { maxMessageChars: number };
+  /** This is a new install nobody has set up, and this page is on its machine: the first-run screens open. */
+  setup?: "pending";
   /** Present when the server can transcribe audio. */
   voiceMode?: VoiceMode;
   /** Present when the server can read answers aloud. */
@@ -1787,6 +1789,25 @@ export interface Bootstrap {
    * an old server: the terminal clients then hide the commands it would refuse.
    */
   features?: { sideChats?: true; /** A new side chat may name its harness, model and level. */ sideChatPick?: true; /** A side question may carry images and pastes; an older native server drops the pastes unsaid. */ sideChatAttachments?: true };
+}
+
+/** What the first-run screens know of one agent beyond its HarnessStatus. Never a credential, or whose account it is. */
+export interface SetupAgent {
+  /** Its program is on this computer (it may still fail to start). */
+  installed: boolean;
+  /** Where its makers say how to install it. */
+  installPage?: string;
+  /** Said only by an agent that can be asked; "waiting" while its own login is open in a browser. Absent: unknown. */
+  signIn?: "in" | "out" | "waiting";
+  /** The page that login opened, for a browser that did not open by itself. */
+  signInPage?: string;
+  signInFailed?: true;
+}
+
+/** `GET /api/setup` (the native server; this machine only). */
+export interface SetupInfo {
+  pending: boolean;
+  agents: Record<string, SetupAgent>;
 }
 
 export const VOICE_MAX_SECONDS = 300;
@@ -2814,6 +2835,8 @@ export interface ServerSettingsValues {
   /** null is cards. */
   toolStyle: ToolStyle | null;
   /** null is auto. */
+  /** A device's own "Unified sessions" switch wins over it. */
+  sidebarLayout: SidebarLayout | null;
   statusPlace: StatusPlace | null;
   /** While the agent works, Enter steers (null) or queues for after this run. */
   followupMode: FollowupMode | null;
@@ -2835,8 +2858,6 @@ export interface ServerSettingsValues {
   /** Full `harness/model` glob lists for agent orchestration. Empty allowedModels means no allowlist. */
   orchestrationAllowedModels: string[];
   orchestrationDeniedModels: string[];
-  /** A device's own "Unified sessions" switch wins over it. */
-  sidebarLayout: SidebarLayout | null;
   /** Named execution defaults under `orchestration.roles`. */
   orchestrationRoles: DelegationRoleSettings[];
   /** The desktop app: closing its window hides it to the tray (notes keep coming) instead of quitting. */
@@ -3281,6 +3302,7 @@ export const settingsPatchSchema = z
     density: densitySchema.nullable().optional(),
     sidebarStyle: sidebarStyleSchema.nullable().optional(),
     toolStyle: toolStyleSchema.nullable().optional(),
+    sidebarLayout: sidebarLayoutSchema.nullable().optional(),
     statusPlace: statusPlaceSchema.nullable().optional(),
     followupMode: followupModeSchema.nullable().optional(),
     autoResume: z.boolean().optional(),
@@ -3302,7 +3324,6 @@ export const settingsPatchSchema = z
     harnessLaunch: z.array(harnessLaunchPatchSchema).max(24).optional(),
     /** The whole list, in order: what is missing is removed, with its launch. */
     harnessInstances: z.array(harnessInstancePatchSchema).max(16).optional(),
-    sidebarLayout: sidebarLayoutSchema.nullable().optional(),
     /** One harness's model prefs, replaced whole (the model picker's star, hide, and custom models); empty lists remove its block. */
     modelPrefs: modelPrefsSchema.extend({ harness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/) }).optional(),
     /** The whole list, in order: what is missing is removed. */

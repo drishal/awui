@@ -150,6 +150,7 @@ import { CommandPalette, ProjectSearch, ShortcutSheet, SidePane, WorkspacePicker
 
 // Heavy auxiliary panels load on first use, keeping the chat/streaming hot path small.
 const SettingsDialog = lazy(() => import("./components/SettingsDialog.js").then((m) => ({ default: m.SettingsDialog })));
+const SetupScreen = lazy(() => import("./components/SetupScreen.js").then((m) => ({ default: m.SetupScreen })));
 const UsageDialog = lazy(() => import("./components/UsageDialog.js").then((m) => ({ default: m.UsageDialog })));
 const TimelineDialog = lazy(() => import("./components/TimelineDialog.js").then((m) => ({ default: m.TimelineDialog })));
 const RoutinesDialog = lazy(() => import("./components/RoutinesDialog.js").then((m) => ({ default: m.RoutinesDialog })));
@@ -414,6 +415,8 @@ export function App() {
   const [discardSide, setDiscardSide] = useState<ChatState | null>(null);
   const [pairOpen, setPairOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** The first-run screens, asked for again (Settings, or the page with no agent to start). */
+  const [setupAgain, setSetupAgain] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   /** The section a `?settings=<id>` link asked for; undefined opens the one this browser used last. */
   const [settingsSection, setSettingsSection] = useState<string | undefined>(undefined);
@@ -705,12 +708,12 @@ export function App() {
   // The tool-call skin is an attribute too (tool-card.css flattens the card under it); the rows that
   // say different words read the same choice from ToolStyleContext.
   const toolStyle = boot?.ui.toolStyle ?? "cards";
-  // Where the composer's status pills sit (config.yml's `status_place`): the composer and the context panel both read it.
-  const statusPlace = boot?.ui.statusPlace ?? null;
-  useLayoutEffect(() => setStatusPlace(statusPlace), [statusPlace]);
   // The sidebar a browser starts with, before its own switch is touched: set ahead of the first drawn sidebar.
   const sidebarLayout = boot?.ui.sidebarLayout ?? null;
   useLayoutEffect(() => setSidebarLayout(sidebarLayout), [sidebarLayout]);
+  // Where the composer's status pills sit (config.yml's `status_place`): the composer and the context panel both read it.
+  const statusPlace = boot?.ui.statusPlace ?? null;
+  useLayoutEffect(() => setStatusPlace(statusPlace), [statusPlace]);
   useEffect(() => {
     if (toolStyle === "lines" || toolStyle === "zen") document.documentElement.setAttribute("data-tool-style", toolStyle);
     else document.documentElement.removeAttribute("data-tool-style");
@@ -2688,6 +2691,24 @@ export function App() {
     }
   };
 
+  /** The first-run screens closed: what they saved (nothing when skipped) is what the page shows from here. */
+  const setupDone = async (saved: ServerSettings | null) => {
+    setSetupAgain(false);
+    setBoot((b) => (b ? { ...b, setup: undefined, ...(saved ? { ui: { ...b.ui, theme: saved.values.theme, sidebarLayout: saved.values.sidebarLayout } } : {}) } : b));
+    if (!saved) return;
+    // The answer is the one this browser follows too, over a switch it may have kept from before.
+    followSidebarLayout();
+    try {
+      const fresh = await api<Bootstrap>("/api/bootstrap");
+      setBoot((b) => (b ? { ...b, harnesses: fresh.harnesses, startHarness: fresh.startHarness } : b));
+      const current = fresh.harnesses.find((h) => h.id === harnessId);
+      const first = fresh.harnesses.find((h) => h.enabled !== false && h.available);
+      if (first && (!current?.available || current.enabled === false)) chooseHarness(first.id);
+    } catch (e) {
+      fail(e);
+    }
+  };
+
   /** Settings at Appearance, where the theme library is managed. */
   const openThemeSettings = () => {
     surfaceSwap(() => {
@@ -3300,6 +3321,19 @@ export function App() {
       />
       </CrashGuard>
       {routinesOpen && boot ? <GuardedSuspense what="Routines" fallback={<Loader label="Opening routines…" overlay />}><RoutinesDialog harnesses={available} workspaces={overview.workspaces} bots={botsList ?? []} rooms={roomsList ?? []} onClose={() => { setRoutinesOpen(false); void refreshRoutines(); }} onOpenChat={(id) => void openChatById(id)} /></GuardedSuspense> : null}
+      {setupAgain || boot.setup === "pending" ? (
+        <GuardedSuspense what="Setup" fallback={null}>
+          <SetupScreen
+            harnesses={boot.harnesses}
+            themeInfo={themeInfo}
+            theme={boot.ui.theme}
+            sidebarLayout={boot.ui.sidebarLayout ?? "agents"}
+            again={boot.setup !== "pending"}
+            onHarness={(row) => setBoot((b) => (b ? { ...b, harnesses: b.harnesses.map((h) => (h.id === row.id ? row : h)) } : b))}
+            onDone={(saved) => void setupDone(saved)}
+          />
+        </GuardedSuspense>
+      ) : null}
       {settingsOpen ? (
         <GuardedSuspense what="Settings" fallback={<Loader label="Opening settings…" overlay />}>
         <SettingsDialog
@@ -3314,6 +3348,7 @@ export function App() {
           onAgentsChanged={() => void refreshBots()}
           onHarnessMark={(id, src) => setBoot((b) => (b ? { ...b, harnesses: b.harnesses.map((h) => (h.id === id ? { ...h, icon: src ?? undefined } : h)) } : b))}
           onOpenMemory={() => { setSettingsOpen(false); setMemoryOpen(true); }}
+          onRunSetup={() => { setSettingsOpen(false); setSetupAgain(true); }}
           onHarnessesSaved={(harnesses) => {
             setBoot((b) => (b ? { ...b, harnesses } : b));
             // The shown harness was turned off: the page moves to the first one still on, as a fresh page would.
@@ -3892,8 +3927,9 @@ export function App() {
               </>
             ) : available.length === 0 ? (
               <div className="empty empty-main">
-                <h2>No harness installed</h2>
-                <p className="muted">Install Pi or omp, run it once in a terminal, and log in.</p>
+                <h2>No agent is ready yet</h2>
+                <p className="muted">awui works with the coding agents on this computer. See which ones it found, and where to get another.</p>
+                <button type="button" className="btn btn-primary" onClick={() => setSetupAgain(true)}>Set up agents</button>
               </div>
             ) : (
               <CrashGuard what="The new chat screen">
