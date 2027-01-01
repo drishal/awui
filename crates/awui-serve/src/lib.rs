@@ -258,7 +258,9 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     let probe_adapters = adapters.clone();
     let status_cache_dir = config.state_dir.clone();
     let spawned = std::thread::Builder::new().name("awui-harness-probe".to_string()).spawn(move || {
-        let rows = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness_rows(&probe_ids, &probe_adapters))) {
+        let rows = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            harness_rows(&probe_ids, &probe_adapters, PROBE_PATIENCE, |rows| if !has_saved_harnesses { probe_state.set_harnesses(rows) })
+        })) {
             Ok(rows) => {
                 save_harness_status_cache(&status_cache_dir, &rows, &status_identity);
                 rows
@@ -472,31 +474,45 @@ fn provisional_harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Ve
     }).collect()
 }
 
-/// The harness rows in the person's configured order. Probes each harness's CLI, one
-/// thread per adapter so a slow CLI does not stall the others; the caller runs this
-/// behind the listener and replaces the provisional rows when it returns.
-fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessStatus> {
+/// How long a page that has nothing saved to show waits for every harness's own answer.
+const PROBE_PATIENCE: Duration = Duration::from_secs(3);
+
+/// The harness rows in the person's configured order, each asked of its own CLI on a thread of its own; the caller runs
+/// this behind the listener. A CLI can take a minute over its first `--version` on a new account (Hermes installs itself
+/// then), and no page should wait for that: when some are still silent after `patience`, `early` gets the rows so far,
+/// with those harnesses as they look before anybody asked. The rows returned are everybody's own answers.
+fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>], patience: Duration, early: impl FnOnce(Vec<HarnessStatus>)) -> Vec<HarnessStatus> {
     let probes: Vec<Option<&Arc<dyn Adapter>>> = ids.iter().map(|id| adapters.iter().find(|adapter| adapter.id() == id.as_str())).collect();
-    let mut statuses: Vec<Option<HarnessStatus>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = probes.iter().map(|probe| {
-            let probe = *probe;
-            std::thread::Builder::new().spawn_scoped(scope, move || probe.map(|adapter| adapter.discover())).ok()
-        }).collect();
-        handles.into_iter().zip(&probes).map(|(handle, probe)| match handle {
-            Some(handle) => handle.join().unwrap_or_else(|_| probe.map(|adapter| adapter.discover())),
-            None => probe.map(|adapter| adapter.discover()),
+    let rows = |answers: &[Option<HarnessStatus>]| -> Vec<HarnessStatus> {
+        ids.iter().enumerate().map(|(index, id)| match probes[index] {
+            Some(adapter) => styled_harness_row(answers[index].clone().unwrap_or_else(|| adapter.provisional_status()), adapter, index),
+            None => unported_harness_row(id, index),
         }).collect()
-    });
-    let mut rows = Vec::new();
-    for (index, id) in ids.iter().enumerate() {
-        if let Some(status) = statuses[index].take() {
-            let adapter = probes[index].expect("a status belongs to a probed adapter");
-            rows.push(styled_harness_row(status, adapter, index));
-            continue;
-        }
-        rows.push(unported_harness_row(id, index));
+    };
+    let mut answers: Vec<Option<HarnessStatus>> = vec![None; ids.len()];
+    let (send, answered) = std::sync::mpsc::channel();
+    for (index, adapter) in probes.iter().enumerate().filter_map(|(index, probe)| probe.map(|adapter| (index, adapter))) {
+        let (asked, send) = (adapter.clone(), send.clone());
+        let spawned = std::thread::Builder::new().spawn(move || { let _ = send.send((index, asked.discover())); });
+        if spawned.is_err() { answers[index] = Some(adapter.discover()); }
     }
-    rows
+    // The channel closes when the last probe has answered, or panicked.
+    drop(send);
+    let deadline = std::time::Instant::now() + patience;
+    loop {
+        match answered.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok((index, status)) => answers[index] = Some(status),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                early(rows(&answers));
+                for (index, status) in answered.iter() { answers[index] = Some(status); }
+                break;
+            }
+        }
+    }
+    // One whose probe panicked is asked once more here, where a second panic is the caller's to catch.
+    for (answer, probe) in answers.iter_mut().zip(&probes) { if answer.is_none() { *answer = probe.map(|adapter| adapter.discover()); } }
+    rows(&answers)
 }
 
 
