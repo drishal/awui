@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "awui-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "awui-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-api",
  "awui-client",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "awui-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-api",
  "rand 0.10.5",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "awui-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-api",
  "awui-orchestrate",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "awui-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-client",
  "awui-core",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "awui-harness"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-core",
  "awui-orchestrate",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "awui-http"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-api",
  "awui-cli",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "awui-link"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "dunce",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "awui-orchestrate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dunce",
  "rand 0.10.5",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "awui-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "awui-serve"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-api",
  "awui-cli",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "awui-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-client",
  "awui-core",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "awui-view"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "awui-api",
  "awui-client",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "awui-vt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libghostty-vt",
 ]

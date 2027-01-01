@@ -2,7 +2,7 @@
 
 [package]
 name = "awui-rune"
-version = "0.1.0"
+version = "0.1.1"
 rust-version = "1.96"
 edition = "2024"
 license = "MIT"

@@ -4,7 +4,7 @@ members = ["crates/awui-proto", "crates/awui-api", "crates/awui-client", "crates
 exclude = ["crates/spike-rune", "crates/spike-gpui", "crates/awui-rune"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # The oldest Rust that builds this (libghostty-vt's own floor). setup.sh reads this line.
 rust-version = "1.96"
