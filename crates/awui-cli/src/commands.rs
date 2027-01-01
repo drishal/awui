@@ -34,7 +34,8 @@ pub fn run_command(
         "computer" => crate::computer::run(&args[1..], env, out, err)?,
         "peer" => crate::computer::retired_peer(out)?,
         "doctor" => crate::doctor::run(&args[1..], env, out, err),
-        "setup" => crate::mcp_setup::run(&args[1..], env, context.current_exe, out, err),
+        "setup" if args.get(1).is_some_and(|word| word == "mcp") => crate::mcp_setup::run(&args[1..], env, context.current_exe, out, err),
+        "setup" => crate::setup::run(&args[1..], env, context.options, context.current_exe, out, err),
         "desktop" => crate::desktop::run(&args[1..], env, context.current_exe, out, err),
         "jobwatch" => crate::jobwatch::run(&args[1..], env, context.working_dir, out, err),
         "tui" | "tern" | "--tern" => {

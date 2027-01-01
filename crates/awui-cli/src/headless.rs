@@ -344,7 +344,7 @@ pub fn is_health(body: &str) -> bool {
     })
 }
 
-fn is_awui(base: &str) -> bool {
+pub(crate) fn is_awui(base: &str) -> bool {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(PROBE)).http_status_as_error(false).proxy(None).max_redirects(0).build().into();
     let Ok(mut response) = agent.get(&format!("{base}/api/health")).call() else { return false };
     response.status().is_success()

@@ -53,6 +53,14 @@ pub fn installed(program: &str, env: &[(String, String)]) -> bool {
     std::env::split_paths(path).filter(|dir| dir.is_absolute()).any(|dir| dir.join(&file).is_file())
 }
 
+/// An agent's own program and the variables its chats are started with, over `base` (this process's own).
+pub fn launch_of(config: &crate::config::ServerConfig, id: &str, base: impl IntoIterator<Item = (String, String)>) -> (String, Vec<(String, String)>) {
+    let launch = config.launch.iter().find(|(name, _)| name == id).map(|(_, launch)| launch.clone()).unwrap_or_default();
+    let mut environment: Vec<(String, String)> = base.into_iter().filter(|(name, _)| !launch.env.iter().any(|(own, _)| own == name)).collect();
+    environment.extend(launch.env.0);
+    (launch.command.unwrap_or_else(|| id.to_string()), environment)
+}
+
 /// The page that says how to install an agent, for one that is not here yet.
 pub fn install_page(harness: &str) -> Option<&'static str> {
     Some(match harness {

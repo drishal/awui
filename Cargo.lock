@@ -178,6 +178,7 @@ dependencies = [
  "awui-link",
  "awui-proto",
  "awui-serve",
+ "awui-view",
  "base64 0.23.1",
  "rand 0.10.5",
  "serde",

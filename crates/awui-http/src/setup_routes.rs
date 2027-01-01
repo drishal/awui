@@ -45,10 +45,7 @@ fn refusal(state: &AppState, req: &Request) -> Option<Response> {
 
 /// An agent's own program and the variables its chats are started with.
 fn launch_of(state: &AppState, id: &str) -> (String, Vec<(String, String)>) {
-    let launch = state.config().launch.iter().find(|(name, _)| name == id).map(|(_, launch)| launch.clone()).unwrap_or_default();
-    let mut environment: Vec<(String, String)> = awui_core::platform::environment().filter(|(name, _)| !launch.env.iter().any(|(own, _)| own == name)).collect();
-    environment.extend(launch.env.0);
-    (launch.command.unwrap_or_else(|| id.to_string()), environment)
+    setup::launch_of(state.config(), id, awui_core::platform::environment())
 }
 
 async fn ask(state: &AppState, id: String) {

@@ -18,10 +18,36 @@ npm run build:binary       # builds target/release/awui-serve, and packages it u
 ./target/release/awui-serve install tui      # puts `atui` on PATH
 ./target/release/awui-serve install service  # systemd user unit (Linux)
 ./target/release/awui-serve doctor
+./target/release/awui-serve setup      # which agents, the sidebar, the theme
 ./target/release/awui-serve setup mcp
 ```
 
 `awui tern` draws awui in a [Tern](https://stencil.so/tern) pane. The binary carries that client, and it needs Bun, or Node 22.19 or later, on the PATH (see [terminal.md](terminal.md)). The Node server remains the reference implementation: `npm run dev` runs it with Vite, `npm run build && npm start` runs the built copy, and `npm run service -- install` installs it from a checkout. It never starts the native clients.
+
+## Setting up
+
+The first page awui opens asks which agents to use, how the sidebar lists chats, and the theme ([the first run](usage.md#the-first-run)). On a server, or anywhere a terminal is easier, `awui setup` asks the same and then offers to keep awui running in the background and to install the desktop app:
+
+```console
+$ awui setup
+Which agents do you use?
+
+  1 [x] Claude Code  2.1.5 · Signed in
+  2 [x] Codex        Installed, not signed in: run `codex login`
+
+Numbers to switch on or off, or Enter to go on:
+```
+
+It prints plain lines, so it works over SSH and in a serial console. Enter keeps the answer shown, nothing is saved before the last question, and running it again starts from what is saved. Over SSH it ends with the `ssh -L` command that opens awui on your own computer, and with `loginctl enable-linger`, which keeps the background service up after you log out.
+
+A script answers with options instead:
+
+```bash
+awui setup --yes --agents claude,codex --sidebar inbox --theme dark --service
+awui setup --json        # what it found and what would be saved; changes nothing
+```
+
+`--yes` keeps every answer no option names. Without a terminal and without `--yes` nothing is saved and the exit code is 1. If awui is already running, the answers go through it and take effect at once.
 
 ## From source
 

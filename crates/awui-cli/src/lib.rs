@@ -13,6 +13,7 @@ mod mcp;
 pub mod mcp_inventory;
 mod mcp_setup;
 mod service;
+mod setup;
 mod system;
 mod update;
 

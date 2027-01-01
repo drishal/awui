@@ -17,6 +17,8 @@ awui-core = { workspace = true }
 awui-api = { workspace = true }
 awui-harness = { workspace = true }
 awui-link = { workspace = true }
+# The first-run rows `awui setup` prints are the screens' own.
+awui-view = { workspace = true }
 base64.workspace = true
 awui-proto = { workspace = true }
 rand = "0.10"
