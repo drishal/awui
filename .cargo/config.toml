@@ -12,3 +12,8 @@ ZIG_DEBUG_CMD = "1"
 # The terminal engine's build asks git for the tag on its commit. Its source is unpacked under target/, so git would walk
 # up and answer with awui's own tag (`edge`, `v0.1.0`), which the engine refuses. Git stops at this folder instead.
 GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
+
+# A Windows program carries its own C runtime: a fresh Windows has no VCRUNTIME140.dll, and a program that needs it
+# stops at a dialog before it starts.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

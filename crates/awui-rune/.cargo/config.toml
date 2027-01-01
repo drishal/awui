@@ -8,3 +8,8 @@ RUST_MIN_STACK = "8388608"
 # As in the repository's own config, for this workspace's target folder: git must not answer the terminal engine's build
 # with awui's tag.
 GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
+
+# A Windows program carries its own C runtime: a fresh Windows has no VCRUNTIME140.dll, and a program that needs it
+# stops at a dialog before it starts.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
