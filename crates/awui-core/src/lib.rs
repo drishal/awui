@@ -26,6 +26,7 @@ pub mod orchestration_store;
 pub mod project_config;
 pub mod saved_prompts;
 pub mod settings_edit;
+pub mod setup;
 pub mod state;
 pub mod theme;
 pub mod theme_library;

@@ -115,6 +115,8 @@ struct Inner {
     harnesses_replaced: std::sync::RwLock<Option<std::time::Instant>>,
     /// When each harness was last asked again on its own; held through the asking, so callers share one answer.
     harness_asked: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    /// Agents being signed in to from the setup screens, and what each last said about it.
+    setup_logins: crate::setup_routes::Logins,
     agent_statuses: crate::agent_status::AgentStatuses,
     review_threads: crate::review_threads::ReviewThreads,
     /// Saved review guides: navigation reads only the current PR head.
@@ -365,6 +367,7 @@ impl AppState {
                 harness_ready,
                 harnesses_replaced: Default::default(),
                 harness_asked: Default::default(),
+                setup_logins: Default::default(),
                 normalizer,
             orchestration: crate::orchestration::ChatCredentials::new(orchestration),
                 terminals,
@@ -976,6 +979,8 @@ impl AppState {
         self.recheck_harness(id, false).await
     }
 
+    pub(crate) fn setup_logins(&self) -> &crate::setup_routes::Logins { &self.inner.setup_logins }
+
     /// Ask one harness again and keep its answer. Unforced, at most every five seconds, so a broken one is not
     /// spawned per request.
     async fn recheck_harness(&self, id: &str, force: bool) -> Option<HarnessStatus> {
@@ -1231,6 +1236,7 @@ pub fn build_app(
         .route("/api/model-scores", get(model_scores))
         .route("/api/harnesses/{id}/sessions", get(crate::session_discovery::harness_sessions))
         .route("/api/harnesses/{id}/check", post(harness_check))
+        .merge(crate::setup_routes::routes())
         .merge(crate::harness_marks::routes())
         .merge(crate::harness_marks::acp_routes())
         .route("/api/awui/settings", get(awui_settings).put(awui_settings))
@@ -2025,6 +2031,10 @@ async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
         "features": { "sideChats": true, "sideChatPick": true, "sideChatAttachments": true },
     });
     let mut body = body;
+    // Only while it is still to be done, and only for the person at this machine: the screens change it.
+    if on_this_machine(Some(&trusted)) && awui_core::setup::pending(&state.config().state_dir) {
+        body["setup"] = json!("pending");
+    }
     if let Some(mode) = crate::voice::voice_mode(crate::voice::config(&state).as_ref()) {
         body["voiceMode"] = json!(mode);
     }
@@ -2049,6 +2059,7 @@ fn ui_json(config: Option<&UserConfig>) -> serde_json::Value {
         "tuiIcons": c.tui_icons.as_deref().unwrap_or("nerd"),
         "density": c.density,
         "sidebarStyle": c.sidebar_style,
+        "sidebarLayout": c.sidebar_layout,
         "toolStyle": c.tool_style,
         "statusPlace": c.status_place,
         "followupMode": c.followup_mode,
@@ -2059,7 +2070,6 @@ fn ui_json(config: Option<&UserConfig>) -> serde_json::Value {
     })
 }
 
-        "sidebarLayout": c.sidebar_layout,
 fn herdr_enabled(config: &UserConfig) -> bool {
     if let Some(value) = std::env::var("AWUI_HERDR")
         .ok()
@@ -2317,6 +2327,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "tuiIcons": c.tui_icons.as_deref().unwrap_or("nerd"),
         "density": c.density,
         "sidebarStyle": c.sidebar_style,
+        "sidebarLayout": c.sidebar_layout,
         "toolStyle": c.tool_style,
         "statusPlace": c.status_place,
         "followupMode": c.followup_mode,
@@ -2327,7 +2338,6 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "autocollapseSidebar": c.autocollapse_sidebar.unwrap_or(true),
         "showStatusBar": c.show_status_bar.unwrap_or(false),
         "herdr": herdr_enabled(&c),
-        "sidebarLayout": c.sidebar_layout,
         "desktopBackground": c.desktop_background.unwrap_or(true),
         "orchestrationEnabled": c.orchestration.as_ref().and_then(|o| o.enabled).unwrap_or(true),
         "orchestrationAllowedModels": c.orchestration.as_ref().and_then(|o| o.allowed_models.clone()).unwrap_or_default(),
