@@ -1731,6 +1731,9 @@ export type Density = z.infer<typeof densitySchema>;
 /** How the sidebar's session rows are drawn: today's separated rows, or the tight rows older versions had. */
 export const sidebarStyleSchema = z.enum(["separated", "compact"]);
 export type SidebarStyle = z.infer<typeof sidebarStyleSchema>;
+/** The sidebar a device starts with: each agent's own sessions, or one inbox across every agent. */
+export const sidebarLayoutSchema = z.enum(["agents", "inbox"]);
+export type SidebarLayout = z.infer<typeof sidebarLayoutSchema>;
 /** How a turn's work is drawn: the card that groups a run's calls as one tile, or the flat line list older versions drew. */
 export const toolStyleSchema = z.enum(["cards", "lines", "zen"]);
 export type ToolStyle = z.infer<typeof toolStyleSchema>;
@@ -1761,7 +1764,7 @@ export interface Bootstrap {
   home: string;
   theme: { active: string; problem?: string };
   /** From config.yml: the shared look (theme null lets theme.yml decide, scale null is 100%). Re-read on every page load. */
-  ui: { theme: ThemeChoice | null; themeScheme: string | null; textScale: number | null; chatWidth: ChatWidth | null; density: Density | null; sidebarStyle: SidebarStyle | null; toolStyle: ToolStyle | null; statusPlace: StatusPlace | null; followupMode: FollowupMode | null; font: UiFont | null; autocollapseSidebar: boolean; showStatusBar: boolean; herdr: boolean };
+  ui: { theme: ThemeChoice | null; themeScheme: string | null; textScale: number | null; chatWidth: ChatWidth | null; density: Density | null; sidebarStyle: SidebarStyle | null; sidebarLayout: SidebarLayout | null; toolStyle: ToolStyle | null; statusPlace: StatusPlace | null; followupMode: FollowupMode | null; font: UiFont | null; autocollapseSidebar: boolean; showStatusBar: boolean; herdr: boolean };
   pairing: { urls: string[] };
   /** From config.yml's `breakdown:`: which changed paths a card counts as tests and as generated output (shared/breakdown.ts holds the defaults). */
   breakdown: BreakdownRules;
@@ -2832,6 +2835,8 @@ export interface ServerSettingsValues {
   /** Full `harness/model` glob lists for agent orchestration. Empty allowedModels means no allowlist. */
   orchestrationAllowedModels: string[];
   orchestrationDeniedModels: string[];
+  /** A device's own "Unified sessions" switch wins over it. */
+  sidebarLayout: SidebarLayout | null;
   /** Named execution defaults under `orchestration.roles`. */
   orchestrationRoles: DelegationRoleSettings[];
   /** The desktop app: closing its window hides it to the tray (notes keep coming) instead of quitting. */
@@ -3297,6 +3302,7 @@ export const settingsPatchSchema = z
     harnessLaunch: z.array(harnessLaunchPatchSchema).max(24).optional(),
     /** The whole list, in order: what is missing is removed, with its launch. */
     harnessInstances: z.array(harnessInstancePatchSchema).max(16).optional(),
+    sidebarLayout: sidebarLayoutSchema.nullable().optional(),
     /** One harness's model prefs, replaced whole (the model picker's star, hide, and custom models); empty lists remove its block. */
     modelPrefs: modelPrefsSchema.extend({ harness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/) }).optional(),
     /** The whole list, in order: what is missing is removed. */

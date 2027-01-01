@@ -255,6 +255,9 @@ pub struct SettingsValues {
     pub chat_width: Option<ChatWidth>,
     pub density: Option<Density>,
     pub sidebar_style: Option<SidebarStyle>,
+    /// `agents` or `inbox`: the sidebar a device starts with, until its own switch is touched.
+    #[serde(default)]
+    pub sidebar_layout: Option<String>,
     pub tool_style: Option<ToolStyle>,
     pub status_place: Option<StatusPlace>,
     #[serde(default)]
@@ -533,7 +536,7 @@ mod tests {
                 "port": 4800, "host": "0.0.0.0", "username": "me", "hasPassword": true,
                 "workspaceRoots": ["/home/me/code"], "allowedHosts": ["box.tail.ts.net"], "allowedTailscaleUsers": ["Me@Example.com"],
                 "theme": "base16", "themeScheme": "ocean", "textScale": 1.22, "chatWidth": "wide", "density": "compact",
-                "sidebarStyle": "separated", "toolStyle": "lines", "statusPlace": "panel", "followupMode": "queue", "font": "system",
+                "sidebarStyle": "separated", "sidebarLayout": "inbox", "toolStyle": "lines", "statusPlace": "panel", "followupMode": "queue", "font": "system",
                 "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
                 "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
                 "orchestrationRoles": [{"id":"explorer","route":"Read paths.","access":"read-only","isolation":"none","harness":"pi","model":"acme/good","maxDepth":0}],

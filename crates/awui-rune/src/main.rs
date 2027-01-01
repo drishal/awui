@@ -645,6 +645,8 @@ struct State {
     /// The tray's menu picks (`desktop::TRAY_ACTS`), taken on the first poll: the tray starts after the state.
     tray_acts: Option<std::sync::mpsc::Receiver<desktop::TrayAct>>,
     pub window_focused: bool,
+    /// config.yml's `sidebar_layout: inbox`: one sidebar for every agent, until this device's own switch is touched.
+    pub inbox_by_default: bool,
     /// config.yml's `status_place` (the bootstrap's `ui.statusPlace`, then whatever Settings saves): where the status stack sits.
     pub status_place: awui_api::StatusPlace,
     /// What Enter and the running send do while the agent works (else Steer).
@@ -1270,6 +1272,7 @@ impl State {
             activations: desktop::ACTIVATIONS.lock().ok().and_then(|mut slot| slot.take()),
             tray_acts: None,
             window_focused: true,
+            inbox_by_default: false,
             status_place: awui_api::StatusPlace::Auto,
             followup_mode: None,
             breakdown_rules: None,
@@ -4060,12 +4063,12 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         while let Ok(act) = rx.try_recv() {
             match act {
                 desktop::TrayAct::NewChat => new_chat = true,
-            }
-        }
-        if new_chat {
                 desktop::TrayAct::OpenWeb => {
                     if let Some(Err(error)) = live_base().map(|base| tx.open_url(&base)) { eprintln!("awui: could not open the browser: {error}"); }
                 }
+            }
+        }
+        if new_chat {
             s.show_start();
             changed = true;
         }
@@ -6567,13 +6570,13 @@ fn scene_tabs_drag(s: &mut State) {
 }
 
 fn main() {
+    awui_desktop::native::prepare();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `awui install desktop` asks this of a fresh download: an answer means every library it links is here.
     if args.first().is_some_and(|arg| arg == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    awui_desktop::native::prepare();
     let no_stream = args.iter().any(|a| a == "--no-stream");
     // `--live <url>` reads the sidebar from a running server instead of the invented inbox.
     let live_base = args
@@ -8626,13 +8629,13 @@ fn main() {
         desktop::tray(app.handle());
     }
     if popout::is_child() { popout::follow(app.handle()); }
+    awui_desktop::native::settle_window();
     app.run();
     desktop::drop_tray();
     // The window is gone: an owned server stops and the instance socket is removed (an adopted server keeps running).
     drop(shell);
 }
 
-    awui_desktop::native::settle_window();
 /// The bundled faces (`assets/fonts`; see the licence files beside them): the web's Inter and
 /// JetBrains Mono, plus Symbols Nerd Font Mono for private-use glyphs.
 static FONTS: &[&[u8]] = &[
@@ -8706,6 +8709,7 @@ fn start_state() -> State {
                     s.voice.speak = s.voice.can_write && boot.voice_speak == Some(true);
                     let place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place.clone());
                     s.place_status(place);
+                    s.inbox_by_default = boot.extra.get("ui").and_then(|ui| ui.get("sidebarLayout")).and_then(serde_json::Value::as_str) == Some("inbox");
                     s.followup_mode = boot.extra.get("ui").and_then(|ui| ui.get("followupMode")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::FollowupMode>>(v).ok()).flatten().or(s.followup_mode.take());
                     if let Some(rules) = boot.extra.get("breakdown").and_then(|v| serde_json::from_value(v.clone()).ok()) { s.breakdown_rules = Some(rules); }
                     let saved = s.prefs.value(session_nav::HARNESS_KEY).as_str().or_else(|| boot.start_harness.as_deref()).unwrap_or("");

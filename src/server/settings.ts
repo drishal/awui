@@ -113,6 +113,7 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
     density: c.density ?? null,
     sidebarStyle: c.sidebar_style ?? null,
     toolStyle: c.tool_style ?? null,
+    sidebarLayout: c.sidebar_layout ?? null,
     statusPlace: c.status_place ?? null,
     followupMode: c.followup_mode ?? null,
     autoResume: c.auto_resume ?? true,
@@ -371,6 +372,7 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   if (patch.density !== undefined) set(["density"], patch.density);
   if (patch.sidebarStyle !== undefined) set(["sidebar_style"], patch.sidebarStyle);
   if (patch.toolStyle !== undefined) set(["tool_style"], patch.toolStyle);
+  if (patch.sidebarLayout !== undefined) set(["sidebar_layout"], patch.sidebarLayout);
   if (patch.statusPlace !== undefined) set(["status_place"], patch.statusPlace);
   if (patch.followupMode !== undefined) set(["followup_mode"], patch.followupMode);
   if (patch.autoResume !== undefined) set(["auto_resume"], patch.autoResume);

@@ -16,7 +16,10 @@ pub(crate) const DONE_PAGE: usize = 12;
 pub(crate) const DONE_STEP: usize = awui_view::recent_view::SHOW_MORE;
 const POINTER_HOLD_SECONDS: f64 = 0.65;
 
-pub(crate) fn enabled(s: &State) -> bool { s.prefs.value("unifiedNavigation").as_bool().unwrap_or_else(|| s.prefs.flag("unifiedSessions")) }
+/// This device's own choice, else the server's `sidebar_layout`.
+pub(crate) fn enabled(s: &State) -> bool {
+    s.prefs.value("unifiedNavigation").as_bool().or_else(|| s.prefs.value("unifiedSessions").as_bool()).unwrap_or(s.inbox_by_default)
+}
 pub(crate) fn grouped(s: &State) -> bool { s.prefs.flag("inboxGrouped") }
 
 fn active_inputs(s: &State) -> (Option<&str>, bool) {

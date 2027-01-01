@@ -524,6 +524,8 @@ pub struct UserConfig {
     pub tui_icons: Option<String>,
     pub density: Option<String>,
     pub sidebar_style: Option<String>,
+    /// `agents` (a list per agent) or `inbox` (every agent in one list); each device may choose otherwise.
+    pub sidebar_layout: Option<String>,
     pub tool_style: Option<String>,
     pub status_place: Option<String>,
     /// `steer` during a run, or `queue` for after it; absent is Steer.
@@ -701,6 +703,8 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     if config.tui_icons.as_deref().is_some_and(|value| !matches!(value, "nerd" | "unicode")) { return Err(type_error(file, "tui_icons", "Expected 'nerd' or 'unicode'")); }
     config.density = optional_string(file, doc, "density")?;
     config.sidebar_style = optional_string(file, doc, "sidebar_style")?;
+    config.sidebar_layout = optional_string(file, doc, "sidebar_layout")?;
+    if config.sidebar_layout.as_deref().is_some_and(|value| !matches!(value, "agents" | "inbox")) { return Err(type_error(file, "sidebar_layout", "Expected 'agents' or 'inbox'")); }
     config.tool_style = optional_string(file, doc, "tool_style")?;
     config.status_place = optional_string(file, doc, "status_place")?;
     config.followup_mode = optional_string(file, doc, "followup_mode")?;

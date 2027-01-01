@@ -51,6 +51,7 @@ describe("settings", () => {
       density: null,
       sidebarStyle: null,
       toolStyle: null,
+      sidebarLayout: null,
       statusPlace: null,
       followupMode: null,
       autoResume: true,
@@ -172,6 +173,10 @@ describe("settings", () => {
     expect(readFileSync(file, "utf8")).not.toContain("model_scores");
     expect(writeSettings(ctx, { statusPlace: "panel" }).values.statusPlace).toBe("panel");
     expect(readFileSync(file, "utf8")).toContain("status_place: panel");
+    expect(writeSettings(ctx, { sidebarLayout: "inbox" }).values.sidebarLayout).toBe("inbox");
+    expect(readFileSync(file, "utf8")).toContain("sidebar_layout: inbox");
+    expect(writeSettings(ctx, { sidebarLayout: null }).values.sidebarLayout).toBeNull();
+    expect(settingsPatchSchema.safeParse({ sidebarLayout: "left" }).success).toBe(false);
     expect(writeSettings(ctx, { statusPlace: null }).values.statusPlace).toBeNull();
     expect(readFileSync(file, "utf8")).not.toContain("status_place");
     expect(settingsPatchSchema.safeParse({ statusPlace: "header" }).success).toBe(false);

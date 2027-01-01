@@ -15,6 +15,7 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "chatWidth" => "chat_width",
         "density" => "density",
         "sidebarStyle" => "sidebar_style",
+        "sidebarLayout" => "sidebar_layout",
         "toolStyle" => "tool_style",
         "statusPlace" => "status_place",
         "followupMode" => "followup_mode",
@@ -1601,6 +1602,7 @@ mod tests {
             "chatWidth": "wide",
             "density": "compact",
             "toolStyle": "zen",
+            "sidebarLayout": "inbox",
             "statusPlace": "panel",
             "followupMode": "queue",
             "username": "alice",
@@ -1610,7 +1612,7 @@ mod tests {
         assert_eq!(saved.tool_style.as_deref(), Some("zen"));
         assert_eq!(saved.followup_mode.as_deref(), Some("queue"));
         let text = std::fs::read_to_string(&file).unwrap();
-        for expected in ["theme: dark", "chat_width: wide", "density: compact", "tool_style: zen", "status_place: panel", "followup_mode: queue", "  username: alice", "    - key: local/llama-4\n"] {
+        for expected in ["theme: dark", "chat_width: wide", "density: compact", "tool_style: zen", "sidebar_layout: inbox", "status_place: panel", "followup_mode: queue", "  username: alice", "    - key: local/llama-4\n"] {
             assert!(text.contains(expected), "{expected:?} missing from {text}");
         }
         assert!(!text.contains("name: null"));

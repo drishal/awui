@@ -1,7 +1,7 @@
 # awui settings: copy to ~/.config/awui/config.yml.
 # Every key is optional. Restart the server after changing port, host, auth,
 # or the lists (systemctl --user restart awui); theme, text_scale, chat_width,
-# density, sidebar_style, tool_style, status_place, followup_mode, font, autocollapse_sidebar, and herdr apply on the next page load, and orchestration
+# density, sidebar_style, sidebar_layout, tool_style, status_place, followup_mode, font, autocollapse_sidebar, and herdr apply on the next page load, and orchestration
 # every couple of seconds. Environment
 # variables (PORT, HOST, AUTH_USERNAME, ...) win over this file.
 # The file can hold keys and a login, so keep it mode 0600 and never render it
@@ -40,7 +40,9 @@ auth:
 # density is comfortable or compact (tighter sidebar rows, turns, tool rows,
 # composer, and tab strip; phones keep their touch sizes); sidebar_style is
 # separated (a title with its project under it) or compact (one line per chat:
-# its title and its age, under days that fold); tool_style is cards
+# its title and its age, under days that fold); sidebar_layout is agents (each agent has
+# a sidebar of its own) or inbox (one list across every agent), until a device's own
+# "Unified sessions" switch is touched; tool_style is cards
 # (a run's calls grouped as one card), lines (the flat list older versions drew) or zen
 # (one quiet line per call, a chevron only under the pointer);
 # status_place is auto (the composer's status pills — git, direnv, the queue,
@@ -60,6 +62,7 @@ theme: system
 # chat_width: wide
 # density: compact
 # sidebar_style: compact
+# sidebar_layout: inbox
 # tool_style: lines
 # status_place: panel
 # followup_mode: queue

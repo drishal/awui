@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { BUILT_IN_HARNESS_IDS } from "../shared/acp-command.js";
 import { DEFAULT_BREAKDOWN_RULES, type BreakdownRules } from "../shared/breakdown.js";
-import { fallbacksSchema, chatWidthSchema, densitySchema, followupModeSchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type FollowupMode, type InstanceBaseId, type ModelPrefs, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
+import { fallbacksSchema, chatWidthSchema, densitySchema, followupModeSchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarLayoutSchema, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type FollowupMode, type InstanceBaseId, type ModelPrefs, type Density, type SidebarLayout, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
 import { VOICE_MODES, VOICE_PROVIDERS, voiceEndpointSchema, voiceKeySchema, voiceLanguageSchema } from "../shared/protocol.js";
 import { IS_WINDOWS, defaultConfigDir } from "./platform-win.js";
 
@@ -35,6 +35,8 @@ export interface UiSettings {
   density: Density | null;
   /** The sidebar's session rows (today's separated rows, or the tight rows older versions had); null: separated. */
   sidebarStyle: SidebarStyle | null;
+  /** The sidebar a device starts with; null: each agent's own. */
+  sidebarLayout: SidebarLayout | null;
   /** How a turn's work is drawn; null: cards. */
   toolStyle: ToolStyle | null;
   /** Where the composer's status pills sit; null: auto (the context sheet on a phone, above the composer elsewhere). */
@@ -316,6 +318,7 @@ const schema = z
     /** How a turn's work is drawn: the card (today's look), or the flat line list older versions drew. */
     tool_style: toolStyleSchema.optional(),
     /** Where the composer's status pills sit: auto (the context sheet on a phone), panel (the context panel everywhere), or composer. */
+    sidebar_layout: sidebarLayoutSchema.optional(),
     status_place: statusPlaceSchema.optional(),
     /** While the agent works, Enter steers now or queues for after this run. */
     followup_mode: followupModeSchema.optional(),
@@ -683,6 +686,7 @@ export function uiSettings(c: UserConfig | undefined, env: NodeJS.ProcessEnv = p
     chatWidth: c?.chat_width ?? null,
     density: c?.density ?? null,
     sidebarStyle: c?.sidebar_style ?? null,
+    sidebarLayout: c?.sidebar_layout ?? null,
     toolStyle: c?.tool_style ?? null,
     statusPlace: c?.status_place ?? null,
     followupMode: c?.followup_mode ?? null,

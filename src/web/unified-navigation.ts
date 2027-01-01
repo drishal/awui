@@ -3,14 +3,26 @@
 import { useSyncExternalStore } from "react";
 import { isModKey } from "./shortcuts.js";
 import { load, save } from "./storage.js";
-import type { ProjectSession, SessionsOverview } from "../shared/protocol.js";
+import type { ProjectSession, SessionsOverview, SidebarLayout } from "../shared/protocol.js";
 import { recency } from "./session-groups.js";
 
 const KEY = "unifiedNavigation";
 const GROUP_KEY = "inboxGrouped";
 const listeners = new Set<() => void>();
 const emit = () => { for (const listener of listeners) listener(); };
-function readFlag(): boolean { return load<boolean>(KEY, false); }
+/** config.yml's `sidebar_layout`, for a browser whose own switch was never touched. */
+let layout: SidebarLayout | null = null;
+export function setSidebarLayout(next: SidebarLayout | null): void {
+  if (next === layout) return;
+  layout = next;
+  emit();
+}
+/** Setup's answer is the server's: this browser's own switch is forgotten, so the two agree. */
+export function followSidebarLayout(): void {
+  save(KEY, null);
+  emit();
+}
+function readFlag(): boolean { return load<boolean | null>(KEY, null) ?? layout === "inbox"; }
 function readGrouped(): boolean { return load<boolean>(GROUP_KEY, false); }
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
@@ -19,7 +31,7 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener); window.removeEventListener("storage", onStorage); };
 }
 
-/** This browser's experimental unified sidebar. Off leaves every classic navigation decision intact. */
+/** This browser's unified sidebar: its own choice, else the server's. Off leaves every classic navigation decision intact. */
 export function useUnifiedNavigation(): [boolean, (enabled: boolean) => void] {
   const enabled = useSyncExternalStore(subscribe, readFlag, () => false);
   const set = (next: boolean) => { save(KEY, next); emit(); };

@@ -353,7 +353,7 @@ pub fn sample_draft_with(harnesses: usize) -> SettingsDraft {
             "port": 4783, "host": "127.0.0.1", "username": "", "hasPassword": false,
             "workspaceRoots": ["~/projects"], "allowedHosts": [], "allowedTailscaleUsers": [],
             "theme": null, "themeScheme": null, "textScale": null, "chatWidth": null, "density": "comfortable",
-            "sidebarStyle": null, "toolStyle": null, "statusPlace": null, "font": null,
+            "sidebarStyle": null, "sidebarLayout": null, "toolStyle": null, "statusPlace": null, "font": null,
             "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
             "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
             "orchestrationRoles": [{"id": "explorer", "route": "Find concrete evidence and cite file:line.", "prompt": "Read only; report unknowns.", "access": "read-only", "isolation": "none", "harness": "pi", "model": "acme/mini"}, {"id": "implementer", "route": "Make the change in its own worktree and run the tests.", "access": "write", "isolation": "worktree", "harness": "claude"}],
@@ -401,7 +401,7 @@ struct DeviceFlag(&'static str, &'static str, &'static str);
 
 const DEVICE: &[DeviceFlag] = &[
     DeviceFlag("notify", "Notifications", "When a run finishes, fails, or asks for an answer."),
-    DeviceFlag("unifiedNavigation", "Unified sessions", "An experimental, per-device list of sessions across every harness. Restore the classic navigation at any time."),
+    DeviceFlag("unifiedNavigation", "Unified sessions", "One list of sessions across every agent, on this device. Off gives each agent a sidebar of its own."),
     DeviceFlag("chime", "Sound", "A chime when a chat finishes out of sight or asks for an answer."),
     DeviceFlag("keepAwake", "Keep the window awake", "Stop the display sleeping while a run is going."),
 ];

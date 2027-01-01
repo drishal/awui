@@ -15,7 +15,7 @@ fn response(port: u16, pending: &[&str]) -> Value {
             "port": {port}, "host": "127.0.0.1", "username": "", "hasPassword": false,
             "workspaceRoots": [], "allowedHosts": [], "allowedTailscaleUsers": [],
             "theme": "base16", "themeScheme": null, "textScale": null, "chatWidth": null, "density": null,
-            "sidebarStyle": null, "toolStyle": null, "statusPlace": null, "font": null,
+            "sidebarStyle": null, "sidebarLayout": null, "toolStyle": null, "statusPlace": null, "font": null,
             "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
             "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
             "orchestrationRoles": [{{"id":"explorer","route":"Find paths.","prompt":"Read only.","access":"read-only","isolation":"none","harness":"pi","model":"acme/good","thinkingLevel":"low","fallbackHarness":null,"maxPerTask":3,"maxConcurrent":1,"maxPerSession":8,"maxDepth":0}}],

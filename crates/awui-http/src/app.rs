@@ -2059,6 +2059,7 @@ fn ui_json(config: Option<&UserConfig>) -> serde_json::Value {
     })
 }
 
+        "sidebarLayout": c.sidebar_layout,
 fn herdr_enabled(config: &UserConfig) -> bool {
     if let Some(value) = std::env::var("AWUI_HERDR")
         .ok()
@@ -2326,6 +2327,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "autocollapseSidebar": c.autocollapse_sidebar.unwrap_or(true),
         "showStatusBar": c.show_status_bar.unwrap_or(false),
         "herdr": herdr_enabled(&c),
+        "sidebarLayout": c.sidebar_layout,
         "desktopBackground": c.desktop_background.unwrap_or(true),
         "orchestrationEnabled": c.orchestration.as_ref().and_then(|o| o.enabled).unwrap_or(true),
         "orchestrationAllowedModels": c.orchestration.as_ref().and_then(|o| o.allowed_models.clone()).unwrap_or_default(),

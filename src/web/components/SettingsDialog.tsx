@@ -570,7 +570,7 @@ function CardReaderPicker({ harnesses, workspaceId, harness, model, disabled, on
 
 function UnifiedNavigationSetting() {
   const [enabled, setEnabled] = useUnifiedNavigation();
-  return <FormRow row="unified-navigation" label="Unified sessions" desc="An experimental, per-browser list of sessions across every harness. Restore the classic navigation at any time.">
+  return <FormRow row="unified-navigation" label="Unified sessions" desc="One list of sessions across every agent, in this browser. Off gives each agent a sidebar of its own.">
     <Switch label="Unified sessions" checked={enabled} onChange={setEnabled} />
   </FormRow>;
 }

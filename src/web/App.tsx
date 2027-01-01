@@ -142,6 +142,7 @@ import { ago, hasConversation } from "./turns.js";
 import { noticeText } from "./notice-name.js";
 import { ContextPanel } from "./components/lazy-context-panel.js";
 import { setStatusPlace, useDockContents, useDockSlot, useLiveIsland, useStatusInPanel } from "./status-place.js";
+import { followSidebarLayout, setSidebarLayout } from "./unified-navigation.js";
 import { contextSummary, summaryBadge, tokenCount } from "./context-panel.js";
 import { ContextRing } from "./components/ContextRing.js";
 import { FileViewer } from "./components/lazy-file-viewer.js";
@@ -707,6 +708,9 @@ export function App() {
   // Where the composer's status pills sit (config.yml's `status_place`): the composer and the context panel both read it.
   const statusPlace = boot?.ui.statusPlace ?? null;
   useLayoutEffect(() => setStatusPlace(statusPlace), [statusPlace]);
+  // The sidebar a browser starts with, before its own switch is touched: set ahead of the first drawn sidebar.
+  const sidebarLayout = boot?.ui.sidebarLayout ?? null;
+  useLayoutEffect(() => setSidebarLayout(sidebarLayout), [sidebarLayout]);
   useEffect(() => {
     if (toolStyle === "lines" || toolStyle === "zen") document.documentElement.setAttribute("data-tool-style", toolStyle);
     else document.documentElement.removeAttribute("data-tool-style");
