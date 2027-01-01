@@ -22,6 +22,34 @@ pub fn adopt_home() {
     }
 }
 
+/// Put the folders agents install themselves into at the end of `PATH`. A program started from a menu or a service often
+/// never saw them: a shell's startup file adds them, or the installer did after this session began. Listed whether or not
+/// they exist yet, so an agent installed while awui runs is found by its next check. The person's own order comes first.
+/// Called right after `adopt_home`, for the same reason.
+pub fn adopt_user_programs() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Some(longer) = with_user_programs(&path, &home_dir(), |name| std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from)) {
+        // SAFETY: called from the first lines of main, before any other thread exists.
+        unsafe { std::env::set_var("PATH", longer) };
+    }
+}
+
+fn with_user_programs(path: &std::ffi::OsStr, home: &Path, folder: impl Fn(&str) -> Option<PathBuf>) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let before = dirs.len();
+    let mut known = vec![home.join(".local").join("bin"), home.join(".bun").join("bin"), home.join(".opencode").join("bin")];
+    if cfg!(windows) {
+        known.extend(folder("APPDATA").map(|dir| dir.join("npm")));
+        known.extend(folder("LOCALAPPDATA").map(|dir| dir.join("Microsoft").join("WinGet").join("Links")));
+        // npm's own programs are scripts that ask for node.
+        known.extend(folder("ProgramFiles").map(|dir| dir.join("nodejs")));
+    } else {
+        known.push(home.join(".npm-global").join("bin"));
+    }
+    for dir in known { if dir.is_absolute() && !dirs.contains(&dir) { dirs.push(dir); } }
+    if dirs.len() == before { None } else { std::env::join_paths(dirs).ok() }
+}
+
 /// The process's variables. Windows compares names without case and spells this one `Path`; every map built from
 /// these compares exactly, so it gets the name the rest of the code asks for.
 pub fn environment() -> impl Iterator<Item = (String, String)> {
@@ -195,6 +223,18 @@ pub fn hermes_home(home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folders_agents_install_into_follow_the_persons_own_path() {
+        let home = std::env::temp_dir().join("awui-home");
+        let own = std::env::join_paths([home.join("first"), home.join(".bun").join("bin")]).unwrap();
+        let longer = with_user_programs(&own, &home, |_| None).unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&longer).collect();
+        assert_eq!(dirs[..2], [home.join("first"), home.join(".bun").join("bin")]);
+        assert!(dirs.contains(&home.join(".local").join("bin")));
+        assert_eq!(dirs.iter().filter(|dir| dir.ends_with(".bun/bin")).count(), 1);
+        assert!(with_user_programs(&longer, &home, |_| None).is_none(), "a second start adds nothing");
+    }
 
     #[test]
     fn a_path_that_leaves_the_project_is_told_from_one_that_stays() {
