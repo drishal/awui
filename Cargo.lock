@@ -230,6 +230,7 @@ dependencies = [
  "awui-serve",
  "rand 0.10.5",
  "tokio",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! This device's own choices (the web keeps them in browser storage through `storage.ts`): a "Don't ask again" and the
 //! like, which belong to the person at this machine rather than to the server's config. One small JSON object in the
-//! client's own state folder (`$XDG_STATE_HOME/awui-rune/prefs.json`, never the server's), written whole through a temp
+//! client's own state folder (`$XDG_STATE_HOME/awui-rune/prefs.json`, `%LOCALAPPDATA%` on Windows, never the server's), written whole through a temp
 //! file and a rename so a crash mid-write leaves the old file, at mode 0600. A missing or unreadable file is an empty
 //! one: a preference is a convenience, never a reason to refuse to start.
 //!
@@ -46,7 +46,8 @@ impl Prefs {
         // A scene, a still or the demo fills the client with invented tabs and drafts: saved, they would replace the person's own.
         if named.is_none() && (throwaway(std::env::args().skip(1)) || crate::DEMO.load(std::sync::atomic::Ordering::Relaxed)) { return Prefs::memory(); }
         let dir = named.or_else(|| {
-            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))).map(|state| state.join("awui-rune"))
+            let state = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+            state("XDG_STATE_HOME").or_else(|| if cfg!(windows) { state("LOCALAPPDATA") } else { None }).or_else(|| state("HOME").map(|home| home.join(".local/state"))).map(|state| state.join("awui-rune"))
         });
         dir.map_or_else(Prefs::memory, |dir| Prefs::at(dir.join("prefs.json")))
     }

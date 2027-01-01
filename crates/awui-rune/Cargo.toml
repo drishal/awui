@@ -42,6 +42,10 @@ awui-desktop = { path = "../awui-desktop" }
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.32", features = ["feature"] }
 
+# The program's icon and version, which Windows reads from the file itself.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 # Line tables keep backtraces useful without the 18-23 GB a full-debug Rune build took.
 [profile.dev]
 debug = "line-tables-only"

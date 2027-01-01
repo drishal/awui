@@ -22,7 +22,6 @@ pub fn command(title: &str, body: &str) -> Option<(String, Vec<String>)> {
     #[allow(unreachable_code)]
     {
         let _ = (title, body);
-        // TODO: use the Windows toast API or PowerShell with a literal argv binding.
         None
     }
 }
@@ -30,6 +29,9 @@ pub fn command(title: &str, body: &str) -> Option<(String, Vec<String>)> {
 /// Send one notification through the platform's executable. There is no shell to
 /// interpret quotation marks, substitutions, or other characters in either string.
 pub fn send(title: &str, body: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    return toast(title, body);
+    #[allow(unreachable_code)]
     let Some((program, args)) = command(title, body) else {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "native notifications are not ported to this platform"));
     };
@@ -39,6 +41,27 @@ pub fn send(title: &str, body: &str) -> io::Result<()> {
     } else {
         Err(io::Error::other(format!("notification command exited with {status}")))
     }
+}
+
+/// Windows' own notification, through the PowerShell every Windows has. The script is fixed: both texts reach it as
+/// variables and go into the notification as text nodes, so nothing in them is read as code or markup.
+#[cfg(windows)]
+fn toast(title: &str, body: &str) -> io::Result<()> {
+    const SCRIPT: &str = "$ErrorActionPreference='Stop';\
+        $kind=[Windows.UI.Notifications.ToastTemplateType,Windows.UI.Notifications,ContentType=WindowsRuntime]::ToastText02;\
+        $page=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]::GetTemplateContent($kind);\
+        $text=$page.GetElementsByTagName('text');\
+        [void]$text.Item(0).AppendChild($page.CreateTextNode($env:AWUI_TOAST_TITLE));\
+        [void]$text.Item(1).AppendChild($page.CreateTextNode($env:AWUI_TOAST_BODY));\
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:AWUI_TOAST_APP).Show([Windows.UI.Notifications.ToastNotification]::new($page))";
+    let status = awui_core::process::command("powershell.exe", &[])
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("AWUI_TOAST_TITLE", title.chars().take(120).collect::<String>())
+        .env("AWUI_TOAST_BODY", body.chars().take(400).collect::<String>())
+        .env("AWUI_TOAST_APP", crate::native::APP_ID)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .status()?;
+    if status.success() { Ok(()) } else { Err(io::Error::other(format!("the notification was refused ({status})"))) }
 }
 
 #[cfg(test)]

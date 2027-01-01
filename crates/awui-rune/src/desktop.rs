@@ -223,7 +223,8 @@ pub fn chime() {
     std::thread::spawn(|| {
         use std::io::Write;
         let wav = chime_wav();
-        for player in ["paplay", "aplay"] {
+        // Windows plays its own sound with the notification.
+        for player in if cfg!(windows) { &[][..] } else { &["paplay", "aplay"][..] } {
             let spawned = std::process::Command::new(player)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())

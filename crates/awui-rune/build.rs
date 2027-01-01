@@ -14,7 +14,20 @@
 //! `AWUI_RUNE_PORTABLE`: clearing LD_LIBRARY_PATH is not enough, because cargo sets it again for a build script.
 use std::path::Path;
 
+/// The icon Explorer, the taskbar and the installer show, and the name Task Manager does.
+#[cfg(windows)]
+fn windows_resources() {
+    println!("cargo:rerun-if-changed=assets/awui.ico");
+    let mut resources = winresource::WindowsResource::new();
+    resources.set_icon_with_id("assets/awui.ico", "1").set("FileDescription", "awui").set("ProductName", "awui");
+    resources.compile().expect("the icon and version resource");
+}
+
+#[cfg(not(windows))]
+fn windows_resources() {}
+
 fn main() {
+    windows_resources();
     println!("cargo:rerun-if-env-changed=LD_LIBRARY_PATH");
     println!("cargo:rerun-if-env-changed=AWUI_RUNE_PORTABLE");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") || std::env::var_os("AWUI_RUNE_PORTABLE").is_some() {

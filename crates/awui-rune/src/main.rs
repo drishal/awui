@@ -2,6 +2,8 @@
 //! of motion demos. See README.md for the inventory and the measured verdicts.
 
 #![forbid(unsafe_code)]
+// The app has no console of its own; run from a terminal with arguments it still answers there (`native::prepare`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 pub use awui_view::{fold, model, session};
 use awui_view::context_panel;
@@ -436,20 +438,11 @@ fn wall_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
 
-/// This machine's offset from UTC in milliseconds, read once from `date` (a "resets 5pm" is the person's own 5pm).
+/// This machine's offset from UTC in milliseconds, read once (a "resets 5pm" is the person's own 5pm).
 /// A daylight-saving change while the window is open is not followed; the card's time is a courtesy, the server's is exact.
 fn local_offset_ms() -> f64 {
     static OFFSET: OnceLock<f64> = OnceLock::new();
-    *OFFSET.get_or_init(|| {
-        let out = std::process::Command::new("date").arg("+%z").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
-        let z = out.trim();
-        if z.len() != 5 {
-            return 0.0;
-        }
-        let sign = if z.starts_with('-') { -1.0 } else { 1.0 };
-        let (h, m) = (z[1..3].parse::<f64>().unwrap_or(0.0), z[3..5].parse::<f64>().unwrap_or(0.0));
-        sign * (h * 60.0 + m) * 60_000.0
-    })
+    *OFFSET.get_or_init(|| awui_desktop::native::utc_offset_secs() as f64 * 1000.0)
 }
 
 /// A recorded chat whose last reply is a usage-limit error naming its reset, for the recovery card's stills.
@@ -6577,6 +6570,7 @@ fn main() {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    awui_desktop::native::prepare();
     let no_stream = args.iter().any(|a| a == "--no-stream");
     // `--live <url>` reads the sidebar from a running server instead of the invented inbox.
     let live_base = args
@@ -8614,7 +8608,7 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
         setup: Some(setup),
-        ..AppSpec::new("awui", if popout::is_child() { (960.0, 760.0) } else { (1280.0, 800.0) }, start_state, view)
+        ..AppSpec::new("awui", awui_desktop::native::window_size(if popout::is_child() { (960.0, 760.0) } else { (1280.0, 800.0) }), start_state, view)
     })
     .args(rune_args)
     .on_key_up_capture(crate::voice_ui::key_up)
@@ -8635,6 +8629,7 @@ fn main() {
     drop(shell);
 }
 
+    awui_desktop::native::settle_window();
 /// The bundled faces (`assets/fonts`; see the licence files beside them): the web's Inter and
 /// JetBrains Mono, plus Symbols Nerd Font Mono for private-use glyphs.
 static FONTS: &[&[u8]] = &[
@@ -8673,23 +8668,8 @@ static STARTUP_REASON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// The explicit server URL, never a harness's guessed address.
 pub(crate) fn live_base() -> Option<String> { LIVE.get().cloned().flatten() }
 
-/// This machine's offset from UTC now, for the clock a prompt wears: `date +%z` once (`+0530`), because this crate
-/// forbids `unsafe` and std has no time zone; zero where `date` is missing.
-fn local_utc_offset() -> i64 {
-    let Ok(out) = std::process::Command::new("date").arg("+%z").output() else { return 0 };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let text = text.trim();
-    let (sign, digits) = match text.split_at_checked(1) {
-        Some(("+", d)) => (1, d),
-        Some(("-", d)) => (-1, d),
-        _ => return 0,
-    };
-    let (Some(h), Some(m)) = (digits.get(0..2).and_then(|x| x.parse::<i64>().ok()), digits.get(2..4).and_then(|x| x.parse::<i64>().ok())) else { return 0 };
-    sign * (h * 3600 + m * 60)
-}
-
 fn start_state() -> State {
-    fold::UTC_OFFSET_SECS.store(local_utc_offset(), Ordering::Relaxed);
+    fold::UTC_OFFSET_SECS.store(awui_desktop::native::utc_offset_secs(), Ordering::Relaxed);
     let mut s = State::new();
     s.nav.quick = awui_view::sidebar_filter::as_quick_filter(s.prefs.value(session_nav::FILTER_KEY));
     s.nav.hide = awui_view::sidebar_filter::as_hide_groups(s.prefs.value(session_nav::HIDE_KEY));
