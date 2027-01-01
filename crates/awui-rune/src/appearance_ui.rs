@@ -284,7 +284,9 @@ pub fn ensure_library(s: &mut State) {
 
 pub fn apply(s: &mut State, tx: &mut rune::Tx) {
     let Some(values) = s.settings.draft.as_ref().map(|draft| draft.values.clone()) else { return; };
-    s.appearance.theme = values.theme.clone();
+    // Somebody who changes to System means this computer's own, whatever its window was switched to before.
+    let was = std::mem::replace(&mut s.appearance.theme, values.theme.clone());
+    if values.theme == Some(ThemeChoice::System) && was.is_some_and(|was| was != ThemeChoice::System) && s.prefs.has("lightTheme") { s.follow_device(); }
     s.appearance.theme_scheme = values.theme_scheme.clone();
     s.appearance.text_scale = values.text_scale.unwrap_or(1.0) as f32;
     s.appearance.sidebar_style = values.sidebar_style.clone();

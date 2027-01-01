@@ -306,10 +306,7 @@ fn run_command(s: &mut State, index: usize) {
                 s.tab_lifecycle.save(&mut s.prefs);
             }
             Act::Pair => crate::pair_phone_ui::open(s),
-            Act::Scheme => {
-                let light = !s.settings.light;
-                s.set_scheme(light);
-            }
+            Act::Scheme => s.switch_scheme(),
             Act::ManageThemes => s.open_settings(),
             Act::Zoom(zoom) => crate::zoom::apply(s, zoom),
         }

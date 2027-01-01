@@ -924,6 +924,10 @@ struct State {
     context_sweep: context_sweep::Sweep,
     /// The OS preference shared with the read-only view; F11 remains the app's local `reduced` flag.
     effective_reduced: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the OS is dark, as the read-only view last saw it.
+    device_dark: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether "System" is the OS's own light or dark here. A scene, `--light` and the palette's switch each say otherwise.
+    follows_device: bool,
     /// Whether the context/usage/timing modal is open.
     context_details_open: bool,
     /// On close prefer the ring that invoked the dialog, unless its owner left the layout.
@@ -1047,8 +1051,26 @@ fn kit_for(theme: &Theme) -> Kit {
 impl State {
     /// A device light/dark choice stays local to this window. The server Theme selector owns scheme state.
     fn set_scheme(&mut self, light: bool) {
-        self.settings.light = light;
+        self.follows_device = false;
         self.prefs.set_flag("lightTheme", light);
+        self.paint_scheme(light);
+    }
+
+    /// The palette's switch. Back at what the OS has, this window follows it again, so a switch there and back leaves no trace.
+    fn switch_scheme(&mut self) {
+        let light = !self.settings.light;
+        if light == self.device_dark.load(Ordering::Relaxed) { self.set_scheme(light); } else { self.follow_device(); }
+    }
+
+    /// Let "System" be the OS's light or dark again, now and as it changes.
+    fn follow_device(&mut self) {
+        self.follows_device = true;
+        self.prefs.forget("lightTheme");
+        self.paint_scheme(!self.device_dark.load(Ordering::Relaxed));
+    }
+
+    fn paint_scheme(&mut self, light: bool) {
+        self.settings.light = light;
         self.theme = appearance_ui::resolve_theme(self.appearance.theme.as_ref(), Some(&self.appearance.server_theme), light);
         self.kit = kit_for(&self.theme);
         self.chat_kit = self.kit.with_text_scale(self.appearance.text_scale);
@@ -1067,7 +1089,8 @@ impl State {
         let prefs = prefs::Prefs::load();
         let context_open = prefs.flag("context.open");
         let overlay = prefs.flag(performance::PREF);
-        let device_light = std::env::args().any(|a| a == "--light") || prefs::Prefs::load().flag("lightTheme");
+        let device_light = std::env::args().any(|a| a == "--light") || prefs.flag("lightTheme");
+        let follows_device = !device_light && !prefs.has("lightTheme") && LIVE.get().is_some_and(Option::is_some);
         let mut appearance = appearance_state::Appearance { text_scale: 1.0, ..Default::default() };
         let server_theme = LIVE.get().and_then(|base| base.as_ref()).and_then(|base| match awui_client::Client::new(base.as_str()).and_then(|client| client.theme()) {
             Ok(server) => Some(server),
@@ -1290,6 +1313,8 @@ impl State {
             context_data: None,
             context_sweep: context_sweep::Sweep::default(),
             effective_reduced: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            device_dark: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(!device_light)),
+            follows_device,
             context_details_open: false,
             context_details_header: false,
             context_details_close_focus: false,
@@ -3819,11 +3844,14 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.draft.text.len() < s.draft_text_seen { s.dock_shrink_seen = true; }
     else if s.draft.text.len() > s.draft_text_seen { s.dock_shrink_seen = false; }
     s.draft_text_seen = s.draft.text.len();
+    let light = !s.device_dark.load(Ordering::Relaxed);
+    let switched = s.follows_device && s.settings.light != light;
+    if switched { s.paint_scheme(light); }
     // Kept on every change, as the web does; the disk gets it within half a second, or as the window goes (`on_quit`).
     crate::composer_ui::save_draft_now(s);
     if let Some(left) = s.prefs.settle() { wake_again(tx, left); }
     crate::context_ui::sync_autopen(s);
-    let popped = popout::poll(s, tx);
+    let popped = popout::poll(s, tx) | switched;
     side_ui::follow_main(s);
     s.take_operations(tx);
     if let Some(rx) = &s.worker_plan.models_rx {
@@ -6412,6 +6440,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The system preference and F11 both turn motion off; hand-driven effects use the same published flag.
     let reduced = s.reduced || cx.system_reduced_motion();
     s.effective_reduced.store(cx.system_reduced_motion(), Ordering::Relaxed);
+    // The OS switched between light and dark: the next poll repaints, since a view changes nothing itself.
+    s.device_dark.store(cx.system_dark(), Ordering::Relaxed);
+    if s.follows_device && s.settings.light == cx.system_dark() { cx.wake_at_unix(wall_ms() as i64 + 1); }
     cx.reduced_motion(reduced);
     cx.zoom(zoom::factor(s) as f32);
     ripple::begin_frame(reduced);

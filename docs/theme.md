@@ -2,7 +2,7 @@
 
 Colours come from CSS custom properties; a base16 scheme can drive them all.
 
-The built-in light and dark themes follow your system. A base16 or base24 scheme in `~/.config/awui/theme.yml` is listed in the Settings theme menu as **base16** (its own name shows on hover) and among the schemes below; `theme: base16` in `config.yml` makes it the default everywhere.
+The built-in light and dark themes follow your system. The desktop app does too, and turns with it while it is open; its palette's **Themes** switches that window alone, and switching back follows the system again. A base16 or base24 scheme in `~/.config/awui/theme.yml` is listed in the Settings theme menu as **base16** (its own name shows on hover) and among the schemes below; `theme: base16` in `config.yml` makes it the default everywhere.
 
 - **Accepted formats:** tinted-theming (`system`, `name`, `variant`, nested `palette:`), the stylix-generated shape (`name` + `palette:`, hex without `#`), and legacy flat base16 (`scheme:` + top-level `base00`…).
 - **Validation:** only exact 6-digit hex is accepted, because colors become CSS custom properties applied through the CSSOM.

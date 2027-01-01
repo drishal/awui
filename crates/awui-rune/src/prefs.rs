@@ -72,6 +72,14 @@ impl Prefs {
         self.values.get(key).and_then(Value::as_bool).unwrap_or(default)
     }
 
+    /// Whether anything is remembered under this key.
+    pub fn has(&self, key: &str) -> bool { self.values.contains_key(key) }
+
+    /// Forget one choice, so what it overrode applies again.
+    pub fn forget(&mut self, key: &str) {
+        if self.values.remove(key).is_some() { let _ = self.save(); }
+    }
+
     /// Remember a flag. A failed write keeps the choice for this run and is not an error the person must handle.
     pub fn set_flag(&mut self, key: &str, on: bool) {
         self.values.insert(key.to_string(), Value::Bool(on));

@@ -1193,3 +1193,26 @@ fn base16_scenes_use_a_server_palette_without_changing_session_facts() {
     assert_eq!(context.context.window,10000.0);
     assert_eq!(context.context.tokens,Some(2400.0));
 }
+
+#[test]
+fn system_is_the_computers_own_light_or_dark_until_this_window_is_switched() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.appearance.theme = Some(awui_client::ThemeChoice::System);
+    s.follows_device = true;
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+    let bg = |light: bool| if light { crate::theme::Theme::light().bg } else { crate::theme::Theme::dark().bg };
+    let settle = |rt: &mut rune::Runtime<State>| { rt.frame(0.0); rt.update(|s, tx| { crate::poll(s, 0.016, tx); }); rt.frame(0.1); };
+    settle(&mut rt);
+    assert_eq!(rt.state.theme.bg, bg(true), "a light computer opens it light");
+    rt.set_system_dark(true);
+    settle(&mut rt);
+    assert_eq!(rt.state.theme.bg, bg(false), "and it turns dark with the computer");
+    // The palette's switch is this window's own, and back again it follows the computer.
+    rt.state.switch_scheme();
+    settle(&mut rt);
+    assert_eq!((rt.state.theme.bg, rt.state.prefs.has("lightTheme")), (bg(true), true));
+    rt.state.switch_scheme();
+    settle(&mut rt);
+    assert_eq!((rt.state.theme.bg, rt.state.prefs.has("lightTheme"), rt.state.follows_device), (bg(false), false, true));
+}
