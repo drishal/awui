@@ -1293,6 +1293,17 @@ body.is-resizing .session-active-bg {
   flex: none;
 }
 
+/* An agent's row in Settings, its card and the first run: the mask in the harness's ink. The PNGs are plain black, grey or
+   white, so the picture itself would vanish in one theme or the other. */
+.agent-mark:not(.is-custom, .is-fallback) {
+  background: var(--harness, var(--muted));
+}
+
+.agent-mark:not(.is-custom, .is-fallback) > img {
+  display: block;
+  opacity: 0;
+}
+
 .harness-mark.is-custom > img {
   width: 100%;
   height: 100%;
