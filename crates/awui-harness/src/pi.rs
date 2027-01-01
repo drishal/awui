@@ -721,6 +721,10 @@ impl Adapter for PiAdapter {
             supports_permission_mode: false, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: false, supports_project_folders: !self.is_awui(), web_only: self.is_awui(), jobs_survive_restart: false,
         }
     }
+    fn discover(&self) -> HarnessStatus {
+        let missing = if self.is_omp() { "The omp CLI is not installed. Install omp, run it once, and log in." } else { "The pi CLI is not installed. Install pi, run it once, and log in." };
+        crate::version::probe(self.status(), &self.program, &[], crate::launch::child_env(&self.env.0), missing)
+    }
     fn status(&self) -> HarnessStatus { let mut status = HarnessStatus { id:self.id.clone(),display_name:self.display_name.clone(),base_id:awui_core::user_config::instance_base_of(&self.id).map(str::to_string),available:true,version:None,version_detail:None,reason:None,warnings:Vec::new(),capabilities:self.capabilities(),overrides:serde_json::Map::new(),accent:"link".to_string() }; status.accent = if self.is_omp() || self.is_awui() { "thinking".to_string() } else { "link".to_string() }; status }
     fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> { self.hidden.lock().map(|hidden| hidden.clone()).unwrap_or_default() }
     fn hide_session(&self, native_id: &str) { if let Ok(mut hidden) = self.hidden.lock() { hidden.insert(native_id.to_string()); } }

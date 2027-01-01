@@ -817,7 +817,7 @@ impl Adapter for GrokAdapter {
         let Ok((ok, stdout, _)) = self.execute(&["--version".into()], PROBE) else { status.available = false; status.reason = Some(NOT_INSTALLED.into()); return status };
         let line = stdout.trim().lines().next().unwrap_or("").trim().to_string();
         if !ok || line.is_empty() { status.available = false; status.reason = Some(NOT_INSTALLED.into()); return status }
-        let version = line.strip_prefix("grok ").unwrap_or(&line).trim().to_string();
+        let version = crate::version::label(line.strip_prefix("grok ").unwrap_or(&line)).0;
         status.version = (!version.is_empty()).then_some(version);
         status.version_detail = Some(line);
         status

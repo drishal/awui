@@ -46,11 +46,11 @@ pub fn mark_first_run(state_dir: &Path, config_dir: Option<&Path>) {
 
 /// Whether an agent's program is on this computer at all, so one that will not start is not called missing.
 pub fn installed(program: &str, env: &[(String, String)]) -> bool {
-    let file = Path::new(program);
-    if file.components().count() > 1 { return file.is_file(); }
     let path = env.iter().find(|(name, _)| name == "PATH").map_or("", |(_, path)| path.as_str());
-    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    std::env::split_paths(path).filter(|dir| dir.is_absolute()).any(|dir| endings.iter().any(|ending| dir.join(format!("{program}{ending}")).is_file()))
+    // On Windows this is the file a chat would start, npm's `.cmd` among them; elsewhere the name as it was given.
+    let file = crate::process::program(program, Some(path));
+    if file.components().count() > 1 { return file.is_file(); }
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).any(|dir| dir.join(&file).is_file())
 }
 
 /// The page that says how to install an agent, for one that is not here yet.

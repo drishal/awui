@@ -480,11 +480,11 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
     let mut statuses: Vec<Option<HarnessStatus>> = std::thread::scope(|scope| {
         let handles: Vec<_> = probes.iter().map(|probe| {
             let probe = *probe;
-            std::thread::Builder::new().spawn_scoped(scope, move || probe.map(|adapter| adapter.status())).ok()
+            std::thread::Builder::new().spawn_scoped(scope, move || probe.map(|adapter| adapter.discover())).ok()
         }).collect();
         handles.into_iter().zip(&probes).map(|(handle, probe)| match handle {
-            Some(handle) => handle.join().unwrap_or_else(|_| probe.map(|adapter| adapter.status())),
-            None => probe.map(|adapter| adapter.status()),
+            Some(handle) => handle.join().unwrap_or_else(|_| probe.map(|adapter| adapter.discover())),
+            None => probe.map(|adapter| adapter.discover()),
         }).collect()
     });
     let mut rows = Vec::new();

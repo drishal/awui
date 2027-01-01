@@ -989,7 +989,7 @@ impl AppState {
         let row = self.harnesses().into_iter().find(|row| row.id == id)?;
         if !force && (row.available || asked.get(id).is_some_and(|at| at.elapsed() < RECHECK)) { return Some(row); }
         let Some(adapter) = self.adapter_for(id) else { return Some(row) };
-        let Ok(mut fresh) = tokio::task::spawn_blocking(move || adapter.status()).await else { return Some(row) };
+        let Ok(mut fresh) = tokio::task::spawn_blocking(move || adapter.discover()).await else { return Some(row) };
         asked.insert(id.to_string(), std::time::Instant::now());
         // The kept row carries the name and accent its place in the list gave it.
         fresh.display_name = row.display_name;

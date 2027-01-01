@@ -460,15 +460,22 @@ impl Adapter for OpenCodeAdapter {
             supports_project_folders:true, web_only:false,
         }
     }
-    /// A registered adapter is available: the server would not have started a chat with it
-    /// otherwise, and a menu that hides it would offer no way to reach the running server.
+    fn discover(&self) -> HarnessStatus {
+        let mut row = crate::version::probe(self.status(), &self.program, &[], crate::launch::child_env(&self.env.0), "The opencode CLI is not installed. Install OpenCode 2 and sign in to a provider with `opencode auth`.");
+        if let Some(version) = row.version.clone().filter(|version| version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major < 2)) {
+            row.available = false;
+            row.reason = Some(format!("awui drives OpenCode 2's HTTP API; this is {version}. Update OpenCode."));
+        }
+        row
+    }
+    /// Cheap, and asks nothing: `discover` says whether the CLI is here and its version.
     fn status(&self) -> HarnessStatus {
         HarnessStatus {
             id: self.id.clone(),
             display_name: self.display_name.clone(),
             base_id: None,
             available: true,
-            version: Some("opencode".to_string()),
+            version: None,
             version_detail: None,
             reason: None,
             warnings: Vec::new(),

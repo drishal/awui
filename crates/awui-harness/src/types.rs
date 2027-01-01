@@ -450,6 +450,9 @@ pub trait Adapter: Send + Sync {
             accent: "link".to_string(),
         }
     }
+    /// The row after asking the harness's CLI whether it is here and which version it is. Slow (it starts a child), so
+    /// only the harness list and a recheck ask; an adapter whose `status()` already asks needs nothing more.
+    fn discover(&self) -> HarnessStatus { self.status() }
     /// The cheap row routes may draw before the adapter's own discovery probe has
     /// run. It must not start a child process; the background probe replaces it with
     /// `status()` once it answers. Adapters that already know a refusal state it here.

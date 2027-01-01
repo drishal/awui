@@ -1093,6 +1093,9 @@ impl ClaudeAdapter {
 }
 
 impl Adapter for ClaudeAdapter {
+    fn discover(&self) -> crate::types::HarnessStatus {
+        crate::version::probe(self.status(), &self.program, &self.prefix, self.child_env(None), "The claude CLI is not installed. Install Claude Code, run `claude` once, and log in.")
+    }
     fn id(&self) -> &str {
         &self.id
     }

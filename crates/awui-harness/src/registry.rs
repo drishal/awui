@@ -19,19 +19,23 @@ use crate::types::{Adapter, HarnessEvent, LiveChat};
 
 /// Diagnostics read through the server's actual adapters, including Hermes gateway discovery.
 pub fn statuses(config: &ServerConfig, env: &Env, fake_awui: bool) -> Vec<crate::types::HarnessStatus> {
-    let mut rows = Vec::new();
+    let mut adapters: Vec<Arc<dyn Adapter>> = Vec::new();
     for id in &config.harnesses {
         if id == "fake-awui" {
-            if fake_awui { rows.push(crate::fake::FakeAdapter::new(Some("awui"), Some("Awui")).status()); }
-            else if let Some(adapter) = build("awui", config, env) { rows.push(adapter.status()); }
+            if fake_awui { adapters.push(Arc::new(crate::fake::FakeAdapter::new(Some("awui"), Some("Awui")))); }
+            else { adapters.extend(build("awui", config, env)); }
         } else if id.starts_with("fake") {
-            rows.push(crate::fake::FakeAdapter::new(Some(id), Some(id)).status());
-        } else if let Some(adapter) = build(id, config, env) { rows.push(adapter.status()); }
+            adapters.push(Arc::new(crate::fake::FakeAdapter::new(Some(id), Some(id))));
+        } else { adapters.extend(build(id, config, env)); }
     }
     for agent in &config.acp_agents {
-        if !config.harnesses.contains(&agent.id) { rows.push(AcpAdapter::from_agent(agent, &config.home, &config.state_dir).status()); }
+        if !config.harnesses.contains(&agent.id) { adapters.push(Arc::new(AcpAdapter::from_agent(agent, &config.home, &config.state_dir))); }
     }
-    rows
+    // Each asks its own program, so they ask at once: the list takes as long as its slowest CLI, not all of them.
+    std::thread::scope(|scope| {
+        let asking: Vec<_> = adapters.iter().map(|adapter| scope.spawn(move || adapter.discover())).collect();
+        asking.into_iter().zip(&adapters).map(|(row, adapter)| row.join().unwrap_or_else(|_| adapter.provisional_status())).collect()
+    })
 }
 
 /// The adapters a server (or an in-process mesh worker) runs, one per configured id, and the ids
@@ -134,15 +138,8 @@ struct Instance {
     refusal: Option<String>,
 }
 
-impl Adapter for Instance {
-    fn id(&self) -> &str { &self.id }
-    fn display_name(&self) -> &str { &self.name }
-    fn capabilities(&self) -> crate::types::Capabilities { self.adapter.capabilities() }
-    fn status(&self) -> crate::types::HarnessStatus {
-        // Honest availability comes from the base adapter's own discovery (a version probe,
-        // a gateway verdict), not a blanket true: an unavailable claude stays unavailable as
-        // an instance. The folder refusal still decides whether a chat may open.
-        let mut status = self.adapter.status();
+impl Instance {
+    fn named(&self, mut status: crate::types::HarnessStatus) -> crate::types::HarnessStatus {
         status.id = self.id.clone();
         status.display_name = self.name.clone();
         status.base_id = awui_core::user_config::instance_base_of(&self.id).map(str::to_string);
@@ -150,6 +147,17 @@ impl Adapter for Instance {
         status.reason = self.refusal.clone().or(status.reason);
         status
     }
+}
+
+impl Adapter for Instance {
+    fn id(&self) -> &str { &self.id }
+    fn display_name(&self) -> &str { &self.name }
+    fn capabilities(&self) -> crate::types::Capabilities { self.adapter.capabilities() }
+    // Honest availability comes from the base adapter's own discovery (a version probe,
+    // a gateway verdict), not a blanket true: an unavailable claude stays unavailable as
+    // an instance. The folder refusal still decides whether a chat may open.
+    fn status(&self) -> crate::types::HarnessStatus { self.named(self.adapter.status()) }
+    fn discover(&self) -> crate::types::HarnessStatus { self.named(self.adapter.discover()) }
     fn provisional_status(&self) -> crate::types::HarnessStatus {
         // Availability still comes from the base adapter once its probe settles; the
         // folder refusal is already known locally and must not wait for that probe.

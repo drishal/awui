@@ -105,39 +105,6 @@ fn run_command(program: &str, args: &[&str], timeout: Duration) -> Result<(Strin
     }
 }
 
-/// `versionLabel` in the reference: the first version or release date, the full line kept apart.
-fn version_label(raw: &str) -> (String, Option<String>) {
-    let line = raw.trim().split('\n').next().unwrap_or_default().trim().to_string();
-    let number = find_token(&line, true);
-    let date = find_token(&line, false);
-    let placeholder = number.as_ref().is_some_and(|number| number.split('.').all(|part| part.chars().all(|c| c == '0')));
-    let version = match number {
-        Some(number) if !(placeholder && date.is_some()) => number,
-        _ => date.or(number).unwrap_or_else(|| line.clone()),
-    };
-    if version.is_empty() || version == line { (line, None) } else { (version, Some(line)) }
-}
-
-/// A version token (`v1.2.3`, after a space, bracket or slash) or a release date (`2026.9.24`).
-fn find_token(line: &str, version: bool) -> Option<String> {
-    let bytes: Vec<char> = line.chars().collect();
-    for start in 0..bytes.len() {
-        let boundary = start == 0 || matches!(bytes[start - 1], ' ' | '(' | '/') || (version && bytes[start] == 'v');
-        if !boundary { continue }
-        let mut at = start;
-        if version && bytes[at] == 'v' { at += 1 }
-        let rest: String = bytes[at..].iter().collect();
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
-        let parts: Vec<&str> = digits.split('.').collect();
-        let ok = if version { parts.len() >= 2 && parts[0].chars().all(|c| c.is_ascii_digit()) } else { parts.len() == 3 && parts[0].len() == 4 };
-        if !ok { continue }
-        let after = bytes.get(at + digits.chars().count());
-        if after.is_some_and(|next| !matches!(next, ' ' | ')' | '·' | ',' | '\n')) { continue }
-        return Some(digits)
-    }
-    None
-}
-
 /// The interpreter a Python console script runs with: its shebang, or pip's long-path line.
 /// Null for anything else, including a shell wrapper or a binary.
 fn script_python(text: &str) -> Option<&str> {
@@ -2310,7 +2277,7 @@ impl Adapter for HermesAdapter {
             {
                 version = Some(stdout.trim().split('\n').next().unwrap_or_default().trim_start_matches("Hermes Agent ").to_string()).filter(|line| !line.is_empty());
             }
-            let (label, detail) = version_label(version.as_deref().unwrap_or("unknown"));
+            let (label, detail) = crate::version::label(version.as_deref().unwrap_or("unknown"));
             status.version = Some(label);
             if let Some(sha) = &endpoint.code_sha {
                 status.version_detail = Some(match version {
@@ -2334,7 +2301,7 @@ impl Adapter for HermesAdapter {
             let same_code = grant.client_code_sha.is_some() && grant.client_code_sha == grant.endpoint.code_sha;
             let line = if same_code { run_command(&self.launcher, &["--version"], Duration::from_secs(15)).ok() } else { None };
             let line = line.map(|(stdout, _)| stdout.trim().split('\n').next().unwrap_or_default().trim().trim_start_matches("Hermes Agent ").to_string()).filter(|line| !line.is_empty());
-            status.version = Some(version_label(line.as_deref().unwrap_or(&sha)).0);
+            status.version = Some(crate::version::label(line.as_deref().unwrap_or(&sha)).0);
             status.version_detail = Some(match line { Some(line) => format!("{line} · gateway {sha}"), None => format!("gateway {sha}") });
             if grant.client_code_sha.as_deref().zip(grant.endpoint.code_sha.as_deref()).is_some_and(|(client, running)| client != running) {
                 status.warnings.push("the Hermes gateway is running older code than the install on disk: restart it (`hermes gateway restart`)".to_string());
@@ -2354,7 +2321,7 @@ impl Adapter for HermesAdapter {
         }
         match run_command(&self.launcher, &["--version"], Duration::from_secs(15)) {
             Ok((stdout, _)) => {
-                let (label, detail) = version_label(stdout.trim().split('\n').next().unwrap_or_default().trim_start_matches("Hermes Agent "));
+                let (label, detail) = crate::version::label(stdout.trim().split('\n').next().unwrap_or_default().trim_start_matches("Hermes Agent "));
                 status.version = Some(label);
                 status.version_detail = detail;
                 let runtime = self.spawn_spec();
@@ -2913,13 +2880,6 @@ mod tests {
         assert_eq!(hermes_model_key("local/glm-local", "custom", &models, &mine), "local/glm-local");
         assert_eq!(hermes_model_key("opencode-go/deepseek-v4.1-flash", "custom", &models, &mine), "custom/opencode-go/deepseek-v4.1-flash");
         assert_eq!(hermes_model_key("deepseek-v4.1-flash", "opencode-go", &[], &Default::default()), "opencode-go/deepseek-v4.1-flash");
-    }
-
-    #[test]
-    fn a_version_line_keeps_its_short_form_and_the_whole_line_apart() {
-        assert_eq!(version_label("v1.2.3 (abc)"), ("1.2.3".to_string(), Some("v1.2.3 (abc)".to_string())));
-        assert_eq!(version_label("0.0.0 (2026.9.24)"), ("2026.9.24".to_string(), Some("0.0.0 (2026.9.24)".to_string())));
-        assert_eq!(version_label("Hermes Agent v2.0.0 (2026.9.24)"), ("2.0.0".to_string(), Some("Hermes Agent v2.0.0 (2026.9.24)".to_string())));
     }
 
     /// The scripted stdio entry point, driven through the chat registry end to end.

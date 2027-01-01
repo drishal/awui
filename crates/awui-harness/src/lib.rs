@@ -54,6 +54,7 @@ pub mod tool_launch;
 pub mod transcript_cache;
 pub mod file_cache;
 pub mod types;
+pub mod version;
 pub mod claude;
 pub mod codex;
 pub mod codex_exec;
