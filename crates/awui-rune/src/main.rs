@@ -4063,6 +4063,9 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
         if new_chat {
+                desktop::TrayAct::OpenWeb => {
+                    if let Some(Err(error)) = live_base().map(|base| tx.open_url(&base)) { eprintln!("awui: could not open the browser: {error}"); }
+                }
             s.show_start();
             changed = true;
         }

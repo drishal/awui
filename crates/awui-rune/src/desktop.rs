@@ -7,7 +7,7 @@
 //! The tray (Rune's own: StatusNotifierItem on Linux, the status bar on macOS, the notification area on Windows) is
 //! the way back to a window its close button hid: config.yml's `desktop_background` (on by default) keeps the app
 //! and its runs going with the window shut, as the Electron shell did. Its menu is Electron's minus Force reload,
-//! which a native window has no use for.
+//! which a native window has no use for, plus the web UI this app's server also serves.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -33,6 +33,8 @@ pub static ACTIVATIONS: Mutex<Option<Receiver<Activation>>> = Mutex::new(None);
 /// What the tray asks of the window beyond bringing it forward.
 pub enum TrayAct {
     NewChat,
+    /// The same chats in the browser: this app's server answers there too, on a port only it knows.
+    OpenWeb,
 }
 
 /// The tray's requests, drained by `poll` (which runs while the window is hidden too, when the handle wakes it).
@@ -57,7 +59,7 @@ pub fn bring_forward() {
 
 /// The tray's menu, in the Electron shell's order.
 fn menu() -> Vec<TrayItem> {
-    vec![TrayItem::action("open", "Open awui"), TrayItem::Separator, TrayItem::action("new", "New chat"), TrayItem::Separator, TrayItem::action("quit", "Quit awui")]
+    vec![TrayItem::action("open", "Open awui"), TrayItem::action("web", "Open in browser"), TrayItem::Separator, TrayItem::action("new", "New chat"), TrayItem::Separator, TrayItem::action("quit", "Quit awui")]
 }
 
 /// What a tray event does; split from the tray so a test can drive it without a tray host.
@@ -72,6 +74,12 @@ fn on_tray(event: TrayEvent, app: &AppHandle<State>, acts: &Mutex<Sender<TrayAct
                     let _ = tx.send(TrayAct::NewChat);
                 }
                 app.open();
+                app.wake();
+            }
+            "web" => {
+                if let Ok(tx) = acts.lock() {
+                    let _ = tx.send(TrayAct::OpenWeb);
+                }
                 app.wake();
             }
             "quit" => app.quit(),
@@ -307,6 +315,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(ids, ["open", "new", "quit"]);
+        assert_eq!(ids, ["open", "web", "new", "quit"]);
     }
 }
