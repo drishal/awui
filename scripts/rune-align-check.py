@@ -41,6 +41,7 @@ ALLOWLIST = (
     (re.compile(r".*/(?:choice-tag|.*-pill)(?:/.*)?$"), "A micro label is centred in its small label pill."),
     (re.compile(r".*/start-controls/start-[\w-]+(?:/.*)?$"), "A start-screen chip is a compact pill that centres its label vertically."),
     (re.compile(r".*/side-facts/side-quote/#0$"), "The 28px compact action centres its 20px label, as the web's .btn-small does."),
+    (re.compile(r".*/setup-foot/setup-back/#0$"), "The 34px button centres its 21px label, as the web's .btn does."),
     (re.compile(r".*/(?:effort-labels)(?:/.*)?$"), "Effort stop labels centre beneath their interactive track."),
     (re.compile(r".*/(?:badge|pending-badge|rail-badge|mono|review-chip|island-pill|island-bubble)(?:/.*)?$"), "A small badge, monogram, or status chip centres its own glyph and label inside it."),
     (re.compile(r"(?:.*/perm-\d+|.*rooms-open/room-[\w-]+)$"), "A selected row's accent wash is deliberately full-bleed; its text has the row inset."),

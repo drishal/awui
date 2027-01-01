@@ -92,6 +92,8 @@ mod polish_sidebar_tests;
 #[cfg(test)]
 mod polish_start_tests;
 #[cfg(test)]
+mod setup_ui_tests;
+#[cfg(test)]
 mod start_extras_tests;
 #[cfg(test)]
 mod agents_runtime_tests;
@@ -309,6 +311,7 @@ mod ui;
 mod term;
 mod start_ui;
 mod splash_ui;
+mod setup_ui;
 #[cfg(test)]
 mod splash_tests;
 mod workspace_ui;
@@ -647,6 +650,8 @@ struct State {
     pub window_focused: bool,
     /// config.yml's `sidebar_layout: inbox`: one sidebar for every agent, until this device's own switch is touched.
     pub inbox_by_default: bool,
+    /// The first run's questions over the whole window (setup_ui.rs).
+    pub setup: setup_ui::Setup,
     /// config.yml's `status_place` (the bootstrap's `ui.statusPlace`, then whatever Settings saves): where the status stack sits.
     pub status_place: awui_api::StatusPlace,
     /// What Enter and the running send do while the agent works (else Steer).
@@ -1273,6 +1278,7 @@ impl State {
             tray_acts: None,
             window_focused: true,
             inbox_by_default: false,
+            setup: Default::default(),
             status_place: awui_api::StatusPlace::Auto,
             followup_mode: None,
             breakdown_rules: None,
@@ -3897,6 +3903,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.room_ui.view { crate::room_ui::room_mention_seed(s); }
     pair_phone_ui::poll(s);
     let mut changed = splash_ui::poll(s, t, tx);
+    changed |= setup_ui::poll(s, t, tx);
     changed |= fallback_ui::poll(s, tx);
     if s.turns.iter().flat_map(|turn| turn.after.iter().chain(&turn.errors)).any(|notice| notice.fallback.as_ref().and_then(|offer| offer.resets_at).is_some_and(|reset| reset as f64 > s.wall_now())) {
         wake_again(tx, Duration::from_secs(1));
@@ -6916,6 +6923,13 @@ fn main() {
             ("queue-delivery-light", |s| queue_ui::scene_delivery(s, true)),
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
             ("splash", splash_ui::scene),
+            ("setup", |s| setup_ui::scene(s, false, false)),
+            ("setup-light", |s| { s.set_scheme(true); setup_ui::scene(s, false, false); }),
+            ("setup-base16", |s| { base16_ocean(s); setup_ui::scene(s, false, false); }),
+            ("setup-none", |s| setup_ui::scene(s, false, true)),
+            ("setup-look", |s| setup_ui::scene(s, true, false)),
+            ("setup-look-light", |s| { s.set_scheme(true); setup_ui::scene(s, true, false); }),
+            ("setup-look-base16", |s| { base16_ocean(s); setup_ui::scene(s, true, false); }),
             ("splash-light", |s| { splash_ui::scene(s); s.set_scheme(true); }),
             ("splash-base16", |s| { splash_ui::scene(s); base16_ocean(s); }),
             ("splash-starting", splash_ui::scene_starting),
@@ -8715,6 +8729,7 @@ fn start_state() -> State {
                     let saved = s.prefs.value(session_nav::HARNESS_KEY).as_str().or_else(|| boot.start_harness.as_deref()).unwrap_or("");
                     if let Some(harness) = boot.harnesses.iter().find(|h| h.id == saved && h.enabled != Some(false)).or_else(|| boot.harnesses.first()) { s.nav.harness = harness.id.clone(); }
                 }
+                if let Some(boot) = boot.as_ref().filter(|boot| setup_ui::wanted(boot) && !popout::is_child()) { setup_ui::open(&mut s, boot.harnesses.clone(), false); }
                 memory_ui::read_status(&mut s);
                 s.apply_listing(&overview);
                 let (tx, rx) = std::sync::mpsc::channel();

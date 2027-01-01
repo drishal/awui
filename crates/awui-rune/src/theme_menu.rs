@@ -64,7 +64,7 @@ fn committed_theme(s: &State) -> Theme {
 }
 
 /// Paint a look on the whole window, kits and memoized transcript included (the preview's way and the committed way back).
-fn paint(s: &mut State, theme: Theme) {
+pub(crate) fn paint(s: &mut State, theme: Theme) {
     s.theme = theme;
     s.kit = crate::kit_for(&s.theme);
     s.chat_kit = s.kit.with_text_scale(s.appearance.text_scale);
@@ -409,6 +409,23 @@ fn swatch_md(s: &State, entry: Option<&awui_client::ThemeEntry>, broken: bool, w
         };
         seed.with_server(&base)
     });
+    el().key("theme-swatch-md").w(w).h(h).radius(8.0).border(1.0, t.hairline_strong()).clip_rounded(8.0).shape(miniature(&painted, w, h))
+}
+
+/// The same card for a look that is not a library entry: one theme, or two halves for System (light, then dark).
+pub(crate) fn swatch_of(s: &State, faces: &[Theme], w: f32) -> El {
+    let h = (w * 9.0 / 16.0).round();
+    let part = w / faces.len().max(1) as f32;
+    let mut card = row().key("theme-swatch-md").w(w).h(h).radius(8.0).border(1.0, s.theme.hairline_strong()).clip_rounded(8.0);
+    for (i, face) in faces.iter().enumerate() {
+        let whole = el().key(format!("sw-face-{i}")).absolute(-part * i as f32, 0.0).w(w).h(h).shape(miniature(face, w, h));
+        card = card.child(el().key(format!("sw-half-{i}")).w(part).h(h).clip_rounded(0.0).child(whole));
+    }
+    card
+}
+
+/// An app drawn in a theme's own tokens, `w` by `h`.
+fn miniature(painted: &Theme, w: f32, h: f32) -> rune::Shape {
     let line = |shape: rune::Shape, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color| shape.rounded_rect([x, y, w, h], r, c);
     let mut shape = rune::Shape::new().view_box(w, h).rect([0.0, 0.0, w, h], painted.bg);
     // The sidebar: surface, three bars (the middle one accent), 9% top and 4% side padding.
@@ -434,8 +451,7 @@ fn swatch_md(s: &State, entry: Option<&awui_client::ThemeEntry>, broken: bool, w
     let input_y = h - 0.07 * w - input_h;
     shape = line(shape, main_x, input_y, main_w, input_h, 3.0, painted.surface_2);
     let send_d = 0.6 * input_h;
-    shape = shape.rounded_rect([main_x + main_w - 0.04 * main_w - send_d, input_y + (input_h - send_d) / 2.0, send_d, send_d], send_d / 2.0, painted.accent);
-    el().key("theme-swatch-md").w(w).h(h).radius(8.0).border(1.0, t.hairline_strong()).clip_rounded(8.0).shape(shape)
+    shape.rounded_rect([main_x + main_w - 0.04 * main_w - send_d, input_y + (input_h - send_d) / 2.0, send_d, send_d], send_d / 2.0, painted.accent)
 }
 
 /// The frame loop's theme work: a finished menu save (apply or revert), a library write's

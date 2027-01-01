@@ -463,6 +463,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             el().key("pop-dismiss").absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut State| s.close_pops()),
         );
     }
+    // The first run's questions stand over everything the window already holds.
+    if let Some(face) = crate::setup_ui::view(s, cx.window_size()) { frame = frame.child(face); }
     rune_kit::root(frame, layer).on_window_focus(|s: &mut State, focused, _tx: &mut rune::Tx| s.window_focused = focused)
 }
 

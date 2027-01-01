@@ -319,6 +319,34 @@ impl Default for SettingsState {
     }
 }
 
+/// What a server with every default answers for Settings (`GET /api/settings`), for the sample and for tests.
+pub(crate) const SAMPLE_SETTINGS: &str = r#"{
+        "editable": true, "writable": true, "canRestart": false, "restartPending": [], "envOverrides": [], "launchEditable": true,
+        "harnessDefaultOrder": ["pi", "omp", "claude", "codex", "opencode", "hermes", "grok", "dsh"],
+        "values": {
+            "port": 4783, "host": "127.0.0.1", "username": "", "hasPassword": false,
+            "workspaceRoots": ["~/projects"], "allowedHosts": [], "allowedTailscaleUsers": [],
+            "theme": null, "themeScheme": null, "textScale": null, "chatWidth": null, "density": "comfortable",
+            "sidebarStyle": null, "sidebarLayout": null, "toolStyle": null, "statusPlace": null, "font": null,
+            "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
+            "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
+            "orchestrationRoles": [{"id": "explorer", "route": "Find concrete evidence and cite file:line.", "prompt": "Read only; report unknowns.", "access": "read-only", "isolation": "none", "harness": "pi", "model": "acme/mini"}, {"id": "implementer", "route": "Make the change in its own worktree and run the tests.", "access": "write", "isolation": "worktree", "harness": "claude"}],
+            "harnessOrder": [], "harnessesOff": [], "harnessCheckMinutes": 0,
+            "harnessInstances": [{"id": "claude-work", "of": "claude", "name": "Claude (work)"}],
+            "harnessLaunch": [
+                {"id": "pi", "command": "", "args": [], "envNames": [], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
+                {"id": "claude", "command": "~/.local/bin/claude", "args": ["--verbose"], "envNames": ["CLAUDE_CONFIG_DIR"], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
+                {"id": "hermes", "command": "", "args": [], "envNames": [], "commandFromEnv": null, "takesArgs": false, "takesEnv": false}
+            ],
+            "normalizerEnabled": false, "normalizerBackend": "chat", "normalizerEndpoint": "",
+            "normalizerJevBaseUrl": "", "normalizerJevModel": "", "normalizerCloudflareAccountId": "",
+            "normalizerMinChoiceProbability": 0.7, "normalizerMinNoul": 0.7, "normalizerCache": true,
+            "normalizerTimeoutMs": null, "normalizerAllowFreeText": false, "normalizerRequestsPerHour": 30,
+            "hasJevKey": false, "hasCommandCodeKey": false, "hasCloudflareToken": false,
+            "voiceProvider": null, "voiceEndpoint": "", "voiceModel": "", "voiceSpeakModel": "", "voiceSpeakVoice": "alloy", "voiceWhisperModel": "", "voiceLanguage": "auto", "voiceShortcutMode": "hold", "hasVoiceKey": false
+        }
+    }"#;
+
 /// A server's settings and its harnesses as a window with no server shows them: the layout's sample, not a claim about this machine.
 pub fn sample_draft() -> SettingsDraft {
     sample_draft_with(usize::MAX)
@@ -346,32 +374,7 @@ pub fn sample_draft_with(harnesses: usize) -> SettingsDraft {
         .expect("a sample harness status")
     })
     .collect();
-    let server: ServerSettings = serde_json::from_str(r#"{
-        "editable": true, "writable": true, "canRestart": false, "restartPending": [], "envOverrides": [], "launchEditable": true,
-        "harnessDefaultOrder": ["pi", "omp", "claude", "codex", "opencode", "hermes", "grok", "dsh"],
-        "values": {
-            "port": 4783, "host": "127.0.0.1", "username": "", "hasPassword": false,
-            "workspaceRoots": ["~/projects"], "allowedHosts": [], "allowedTailscaleUsers": [],
-            "theme": null, "themeScheme": null, "textScale": null, "chatWidth": null, "density": "comfortable",
-            "sidebarStyle": null, "sidebarLayout": null, "toolStyle": null, "statusPlace": null, "font": null,
-            "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
-            "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
-            "orchestrationRoles": [{"id": "explorer", "route": "Find concrete evidence and cite file:line.", "prompt": "Read only; report unknowns.", "access": "read-only", "isolation": "none", "harness": "pi", "model": "acme/mini"}, {"id": "implementer", "route": "Make the change in its own worktree and run the tests.", "access": "write", "isolation": "worktree", "harness": "claude"}],
-            "harnessOrder": [], "harnessesOff": [], "harnessCheckMinutes": 0,
-            "harnessInstances": [{"id": "claude-work", "of": "claude", "name": "Claude (work)"}],
-            "harnessLaunch": [
-                {"id": "pi", "command": "", "args": [], "envNames": [], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
-                {"id": "claude", "command": "~/.local/bin/claude", "args": ["--verbose"], "envNames": ["CLAUDE_CONFIG_DIR"], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
-                {"id": "hermes", "command": "", "args": [], "envNames": [], "commandFromEnv": null, "takesArgs": false, "takesEnv": false}
-            ],
-            "normalizerEnabled": false, "normalizerBackend": "chat", "normalizerEndpoint": "",
-            "normalizerJevBaseUrl": "", "normalizerJevModel": "", "normalizerCloudflareAccountId": "",
-            "normalizerMinChoiceProbability": 0.7, "normalizerMinNoul": 0.7, "normalizerCache": true,
-            "normalizerTimeoutMs": null, "normalizerAllowFreeText": false, "normalizerRequestsPerHour": 30,
-            "hasJevKey": false, "hasCommandCodeKey": false, "hasCloudflareToken": false,
-            "voiceProvider": null, "voiceEndpoint": "", "voiceModel": "", "voiceSpeakModel": "", "voiceSpeakVoice": "alloy", "voiceWhisperModel": "", "voiceLanguage": "auto", "voiceShortcutMode": "hold", "hasVoiceKey": false
-        }
-    }"#)
+    let server: ServerSettings = serde_json::from_str(SAMPLE_SETTINGS)
     .expect("a sample settings document");
     SettingsDraft::from_responses(server, &statuses)
 }
@@ -866,6 +869,14 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             let editable = view.server.launch_editable.unwrap_or(view.editable);
             let launch_editable = editable;
             std::iter::once(crate::agents_ui::agent_list(s, view.editable && view.writable, launch_editable))
+                .chain(launch_editable.then(|| setting_row(
+                    t,
+                    "setup-again".into(),
+                    "Run setup again",
+                    "The screens awui opened with: which agents it found here, signing in to them, the sidebar and the theme.",
+                    crate::ui::small_action(t, "setup-again-open", "Open setup", crate::ui::SmallTone::Neutral, true, None).on_press(crate::setup_ui::again),
+                    false,
+                )))
                 .chain(std::iter::once(stack_row(
                     t,
                     "instances-row".into(),

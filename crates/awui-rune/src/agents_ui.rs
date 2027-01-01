@@ -159,15 +159,18 @@ fn row_boxes(ids: &[String]) -> std::sync::Arc<[(f32, f32)]> {
 }
 
 /// The "Default" chip beside the start harness's name (`.agent-default`).
-fn default_chip(t: &Theme, id: &str) -> El {
+fn default_chip(t: &Theme, id: &str) -> El { start_chip(t, format!("agent-{id}-default"), "Default") }
+
+/// The same chip in the first run's words ("Starts first").
+pub(crate) fn start_chip(t: &Theme, key: String, words: &str) -> El {
     el()
-        .key(format!("agent-{id}-default"))
+        .key(key)
         .h(17.0)
         .px(7.0)
         .radius(999.0)
         .fill(t.accent.alpha(0.16))
         .center()
-        .child(text("Default").font(TextStyle::new(11.0, 600.0).lh(14.0)).color(t.accent))
+        .child(text(words.to_string()).font(TextStyle::new(11.0, 600.0).lh(14.0)).color(t.accent))
 }
 
 fn hint(t: &Theme, words: String) -> El {

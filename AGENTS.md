@@ -313,7 +313,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   instance-draft.ts           Settings → Agents' instances, the pure side: a built-in harness again under a name of its own, its id fixed at
                               creation (`claude-work`), its folder variable as its launch's first variable; components/InstanceList.tsx draws it.
   setup.ts                    The first-run screens' pure side: which agents were found, what each row says and offers, and the one settings
-                              patch; components/SetupScreen.tsx draws it, the routes and the agents' logins are awui-http's setup_routes.rs (native only).
+                              patch; components/SetupScreen.tsx draws it, the routes and the agents' logins are awui-http's setup_routes.rs (native only),
+                              and Rune's twin is crates/awui-rune/src/setup_ui.rs over awui-view's setup.rs.
   agent-order.ts              Settings → Agents' harness list: the stored order applied, a move, the start harness (the first on and available), and the
                               switch that never turns off the last one on (pure); components/AgentList.tsx drags it with header-order.ts's geometry.
   header-order.ts             The chat header's icon row in the person's order: a stored order made whole, a move among the shown icons written back
