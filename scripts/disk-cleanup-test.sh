@@ -106,6 +106,32 @@ mkdir -p "$tmp/wt-race"
 pids+=($!)
 if busy "$tmp/wt-race"; then ok "raced short-lived process: kept"; else ok "raced short-lived process: already gone, eligible"; fi
 
+# --- 6. An idle T3 thread's folder: no process inside, but an unsettled thread still names it --------
+# The regression: a lead thread between turns has no agent process, so the /proc walk saw a merged clean
+# worktree and removed it. A settled or archived thread's folder stays eligible.
+if command -v sqlite3 >/dev/null; then
+  for name in claimed settled archived; do
+    git -C "$repo" -c core.fsmonitor=false worktree add -q -b "fixture-$name" "$tmp/t3-$name"
+    git -C "$repo" -c core.fsmonitor=false merge -q --no-edit "fixture-$name"
+  done
+  db="$tmp/state.sqlite"
+  sqlite3 "$db" "create table orchestration_v2_projection_threads (thread_id text, archived_at text, deleted_at text, payload_json text);
+    insert into orchestration_v2_projection_threads values
+      ('a', null, null, json_object('worktreePath', '$tmp/t3-claimed', 'settledAt', '2026-01-01', 'unsettledAt', '2026-01-02')),
+      ('b', null, null, json_object('worktreePath', '$tmp/t3-settled', 'settledAt', '2026-01-02')),
+      ('c', '2026-01-03', null, json_object('worktreePath', '$tmp/t3-archived'));"
+  out=$(AWUI_CLEANUP_REPO="$repo" AWUI_CLEANUP_T3_DB="$db" bash "$cleanup_script" --base main 2>&1)
+  if grep -q "keep: $tmp/t3-claimed .*unsettled T3 thread" <<<"$out"; then ok "dry run keeps a worktree an unsettled T3 thread names"; else fail "dry run would remove t3-claimed: $(grep "t3-claimed" <<<"$out" | head -2)"; fi
+  for name in settled archived; do
+    if grep -q "would:.*worktree remove.*t3-$name" <<<"$out"; then ok "dry run keeps a $name thread's worktree eligible"; else fail "dry run did not offer to remove t3-$name: $(grep "t3-$name" <<<"$out" | head -2)"; fi
+  done
+  echo garbage > "$tmp/broken.sqlite"
+  out=$(AWUI_CLEANUP_REPO="$repo" AWUI_CLEANUP_T3_DB="$tmp/broken.sqlite" bash "$cleanup_script" --base main 2>&1)
+  if grep -q "would:.*worktree remove" <<<"$out"; then fail "an unreadable T3 database still let a worktree go"; else ok "an unreadable T3 database keeps every worktree"; fi
+else
+  echo "skip: sqlite3 not on PATH, T3 thread guard untested"
+fi
+
 for p in "${pids[@]}"; do
   if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then wait "$p" 2>/dev/null || true; fi
 done

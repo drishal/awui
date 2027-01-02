@@ -18,6 +18,7 @@ export interface BesideChat {
 
 /** One tab as the strip draws it. */
 export interface PaneTab {
+  chat?: BesideChat;
   key: string;
   label: string;
   /** What a reader hears after the title; null while there is nothing to say. */
@@ -100,7 +101,7 @@ export function paneTabs({ sides, beside, shown, main, sessions, picking }: {
     const here = shown?.chatId === chat.chatId ? shown : null;
     const session = besideSession(chat, sessions);
     const state = (here ? here.pending.length > 0 : session?.asking) ? "asking" : isWorking(here?.status ?? session?.status ?? "idle") ? "working" : "idle";
-    tabs.push({ key: chatKey(chat.chatId), label: plainTitle(here?.title || session?.title || chat.title || "New chat"), word: state === "asking" ? "Needs you" : state === "working" ? "Working" : null, harnessId: chat.harnessId, state });
+    tabs.push({ chat, key: chatKey(chat.chatId), label: plainTitle(here?.title || session?.title || chat.title || "New chat"), word: state === "asking" ? "Needs you" : state === "working" ? "Working" : null, harnessId: chat.harnessId, state });
   }
   if (picking) tabs.push({ key: PICK_KEY, label: "Open a chat", word: null, harnessId: null, state: "idle" });
   return tabs;

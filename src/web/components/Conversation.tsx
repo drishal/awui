@@ -70,6 +70,7 @@ import { CopyButton } from "./CopyButton.js";
 import { AgentsCard, ChatIdContext, TranscriptSheet } from "./Subagents.js";
 import { ImageViewer, imageSize } from "./ImageViewer.js";
 import { TurnRail } from "./TurnRail.js";
+import { delegateReport } from "../delegate-report.js";
 import { StickyPrompt } from "./StickyPrompt.js";
 import { scrollTurnIntoView } from "./scroll-into-turn.js";
 import { IMPLEMENT_TEXT, PlanCard } from "./PlanCard.js";
@@ -1735,9 +1736,16 @@ const TurnView = memo(function TurnView({
       </section>
     );
   }
+  const report = turn.prompt && delegateReport(turn.prompt);
   return (
     <section className="turn" id={`turn-${turn.id}`} data-turn-id={turn.id} data-testid="turn">
-      {turn.prompt ? <UserPrompt item={turn.prompt} through={turn.through} canBranch={canBranch} hasCheckpoint={hasCheckpoint} actions={promptActions} /> : null}
+      {report && turn.prompt ? (
+        <div className="turn-prompt notice-row notice-detail">
+          <DisclosureRow icon={<IconInfo size={14} />} title={report.label} summary={report.summary} rowId={turn.prompt.id}>
+            <div className="notice-markdown"><Markdown text={turn.prompt.text} /></div>
+          </DisclosureRow>
+        </div>
+      ) : turn.prompt ? <UserPrompt item={turn.prompt} through={turn.through} canBranch={canBranch} hasCheckpoint={hasCheckpoint} actions={promptActions} /> : null}
       <TurnBody turn={turn} open={open} onToggle={onToggle} workspace={workspace} canFork={canFork} onFork={onFork} canRestore={canRestore} onRestore={onRestore} onImplement={onImplement} onTiming={openTiming} canRetryTurn={canRetryTurn} onRetryTurn={onRetryTurn} {...(opinions ? { opinions } : {})} {...(nameOfHarness ? { nameOfHarness } : {})} {...(onOpinion ? { onOpinion } : {})} {...(onSideThread ? { onSideThread } : {})} {...(onOpenOpinion ? { onOpenOpinion } : {})} {...(onReview ? { onReview } : {})} />
       {timingDialog}
     </section>

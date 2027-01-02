@@ -29,6 +29,7 @@ import type { OpenContinuedChat } from "./HandoffDialog.js";
 import { dotted } from "./Dot.js";
 import { ConfirmButton } from "./ConfirmButton.js";
 import { LineageChip } from "./LineageChip.js";
+import type { SidebarAction } from "./TabMenu.js";
 import { SideTabs } from "./SideTabs.js";
 
 /** Sessions the picker lists at first; a search reaches the rest. */
@@ -108,6 +109,7 @@ export function SidePane({
   limits,
   followupMode,
   main,
+  sidebarAction,
   draftRef,
   openSnapshot,
   onMakeMain,
@@ -127,6 +129,7 @@ export function SidePane({
   initial: ChatSnapshot | null;
   /** Bumped each time `initial` is handed over again; with a null `initial` it returns the pane to its picker. */
   generation: number;
+  sidebarAction: (chat: BesideChat) => SidebarAction | undefined;
   overview: SessionsOverview;
   harnesses: HarnessStatus[];
   maxChars: number;
@@ -353,6 +356,7 @@ export function SidePane({
     <section ref={pane} className="side-pane" data-pane="side" aria-label="Chat beside">
       {resizer}
       <SideTabs
+        sidebarAction={sidebarAction}
         tabs={tabs}
         shown={shown}
         sides={sides}
