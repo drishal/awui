@@ -2,6 +2,7 @@
 // navigator). Desktop only; hidden by CSS on narrow screens and for short chats.
 // It draws the current turn that turn-spy.ts reads for the chapters card too, so one
 // scroll answer names the same chapter in both places.
+import { promptPreview } from "../delegate-report.js";
 import type { Turn } from "../turns.js";
 import { scrollTurnIntoView } from "./scroll-into-turn.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
@@ -13,7 +14,7 @@ export function TurnRail({ turns, active, scroller, onReveal, onBeforeGo }: { tu
   return (
     <nav className="turn-rail" aria-label="Jump to turn">
       {prompted.map((turn, i) => {
-        const preview = (turn.prompt?.text ?? "").replace(/\s+/g, " ").slice(0, 90);
+        const preview = promptPreview(turn.prompt).replace(/\s+/g, " ").slice(0, 90);
         return (
           <button
             key={turn.id}

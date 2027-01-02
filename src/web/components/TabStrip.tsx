@@ -19,6 +19,7 @@ import { tabStateWord, type OpenChatRow } from "../open-chats.js";
 import { isBusy, isWorking } from "../session-groups.js";
 import { clampDrag, dropSlot, slideOf, type TabRect } from "../tab-order.js";
 import type { Tab } from "../tabs.js";
+import { TabMenu, tabAnchor, type SidebarAction } from "./TabMenu.js";
 import { OpenChatsMenu } from "./OpenChats.js";
 import { SlidingIndicator } from "./SlidingIndicator.js";
 import { WorkingRing } from "./WorkingRing.js";
@@ -29,6 +30,7 @@ export const TabStrip = memo(function TabStrip({
   rows,
   tabs,
   active,
+  sidebarAction,
   statusOf,
   askingOf,
   harnessName,
@@ -48,6 +50,7 @@ export const TabStrip = memo(function TabStrip({
   tabs: Tab[];
   active: number;
   /** A tab's chat status, when the server holds its chat. */
+  sidebarAction: (tab: Tab) => SidebarAction | undefined;
   statusOf: (tab: Tab) => ChatStatus | null;
   /** Whether a tab's chat is waiting on you: it wears the still amber dot, not the working ring. */
   askingOf?: (tab: Tab) => boolean;
@@ -70,7 +73,7 @@ export const TabStrip = memo(function TabStrip({
   const [drag, setDrag] = useState<{ from: number; dx: number; to: number; width: number } | null>(null);
   const press = useRef<{ id: number; x: number; from: number; rects: TabRect[]; started: boolean } | null>(null);
   const swallowClick = useRef(false);
-  const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<ReturnType<typeof tabAnchor> | null>(null);
   /** A distant keyboard jump arrives in place; a pointer switch moves between the tab boxes. */
   const [keyboardArrival, setKeyboardArrival] = useState(0);
   const overflowButton = useRef<HTMLButtonElement>(null);
@@ -260,12 +263,8 @@ export const TabStrip = memo(function TabStrip({
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerCancel}
               onContextMenu={(e) => {
-                e.preventDefault();
-                // A key press (the menu key, Shift+F10) arrives without a pointer position: open under the tab.
-                const r = e.currentTarget.getBoundingClientRect();
-                const keyed = e.clientX === 0 && e.clientY === 0;
                 setOverflowOpen(false);
-                setMenu({ key: tab.key, x: keyed ? r.left : e.clientX, y: keyed ? r.bottom : e.clientY });
+                setMenu(tabAnchor(e, tab.key));
               }}
               onKeyDown={(e) => onKey(e, i)}
             >
@@ -330,80 +329,62 @@ export const TabStrip = memo(function TabStrip({
         <IconPlus size={14} />
       </button>
       {menu && menuTab >= 0 ? (
-        <>
-          <div
-            className="menu-backdrop"
-            onClick={() => closeMenu()}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              closeMenu();
-            }}
-            aria-hidden="true"
-          />
-          <ul
-            className="menu-list row-menu tab-menu"
-            role="menu"
-            aria-label={`Tab ${tabs[menuTab]?.title ?? ""}`}
-            style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 220)), top: Math.min(menu.y + 4, window.innerHeight - 164), right: "auto" }}
-            onKeyDown={(e) => e.key === "Escape" && closeMenu(menu.key)}
-          >
+        <TabMenu anchor={menu} title={tabs[menuTab]?.title ?? ""} close={() => closeMenu()} sidebar={sidebarAction(tabs[menuTab] as Tab)}>
+          <li role="none">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                act(menu.key, () => onPin(menuTab, !tabs[menuTab]?.pinned));
+                closeMenu(menu.key);
+              }}
+            >
+              <IconPin size={14} /> {tabs[menuTab]?.pinned ? "Unpin tab" : "Pin tab"}
+            </button>
+          </li>
+          {onBeside && menuTab !== active && tabs[menuTab]?.chatId && !tabs[menuTab]?.roomId ? (
             <li role="none">
               <button
                 type="button"
                 role="menuitem"
-                autoFocus
                 onClick={() => {
-                  act(menu.key, () => onPin(menuTab, !tabs[menuTab]?.pinned));
-                  closeMenu(menu.key);
+                  closeMenu();
+                  onBeside(menuTab);
                 }}
               >
-                <IconPin size={14} /> {tabs[menuTab]?.pinned ? "Unpin tab" : "Pin tab"}
+                <IconSplit size={14} /> Open beside
               </button>
             </li>
-            {onBeside && menuTab !== active && tabs[menuTab]?.chatId && !tabs[menuTab]?.roomId ? (
-              <li role="none">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    closeMenu();
-                    onBeside(menuTab);
-                  }}
-                >
-                  <IconSplit size={14} /> Open beside
-                </button>
-              </li>
-            ) : null}
-            {tabs[menuTab]?.pinned ? null : (
-              <li role="none">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    closeMenu();
-                    onClose(menuTab);
-                  }}
-                >
-                  <IconX size={14} /> Close tab
-                </button>
-              </li>
-            )}
-            {menuTabWorks ? (
-              <li role="none">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    closeMenu();
-                    onStop(menuTab);
-                  }}
-                >
-                  <IconStop size={14} /> Stop and close chat
-                </button>
-              </li>
-            ) : null}
-          </ul>
-        </>
+          ) : null}
+          {tabs[menuTab]?.pinned ? null : (
+            <li role="none">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeMenu();
+                  onClose(menuTab);
+                }}
+              >
+                <IconX size={14} /> Close tab
+              </button>
+            </li>
+          )}
+          {menuTabWorks ? (
+            <li role="none">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeMenu();
+                  onStop(menuTab);
+                }}
+              >
+                <IconStop size={14} /> Stop and close chat
+              </button>
+            </li>
+          ) : null}
+        </TabMenu>
       ) : null}
     </div>
   );

@@ -3,7 +3,7 @@
 // beside it with its lineage chip, and the panel's own Cancel. A slow child keeps a row running
 // long enough to stop; the fast one is there to check a finished row.
 import { expect, test } from "@playwright/test";
-import { newChat, openIsland, send, signInAndOpen } from "./helpers.js";
+import { alwaysShowTabs, newChat, openIsland, send, signInAndOpen } from "./helpers.js";
 
 test("a delegated task shows, opens beside its parent, and cancels", async ({ page }) => {
   // The side pane needs the split layout, which a phone does not have.
@@ -41,4 +41,49 @@ test("a delegated task shows, opens beside its parent, and cancels", async ({ pa
   await row.getByRole("button", { name: /^Confirm: Cancel Fake delegated task$/ }).click();
   await expect(row.getByText("Cancelled")).toBeVisible({ timeout: 20_000 });
   await expect(rows.first().getByRole("button", { name: /^Cancel Fake delegated task$/ })).toBeDisabled();
+});
+
+test("a delegated chat only joins Sessions by its tab menu", async ({ page }) => {
+  await alwaysShowTabs(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signInAndOpen(page, "beta");
+  await newChat(page);
+  await send(page, "delegate a short task to another agent");
+  await openIsland(page, "Activity");
+  await page.getByTestId("task-row").getByRole("button", { name: "Open" }).click();
+  const tab = page.getByRole("tablist", { name: "Chats beside" }).getByRole("tab").first();
+  await expect(tab).toBeVisible();
+  const child = page.getByRole("complementary", { name: "Sessions" }).locator(".session-title", { hasText: "Reply with the word child" });
+  await expect(child).toHaveCount(0);
+  await tab.click({ button: "right" });
+  const show = page.getByRole("menuitem", { name: "Show in sidebar" });
+  await expect(show).toBeInViewport({ ratio: 1 });
+  await show.click();
+  await expect(child.first()).toBeVisible();
+  await page.getByRole("button", { name: "Make main" }).click();
+  const mainTab = page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: /Reply with the word child/ });
+  await expect(mainTab).toBeVisible();
+  // An idle child is normally absent from the unified inbox. An explicit choice survives reload.
+  await page.evaluate(() => window.localStorage.setItem("awui.unifiedNavigation", "true"));
+  await page.reload();
+  const inboxChild = page.getByRole("list", { name: "Sessions across harnesses" }).locator(".session-title", { hasText: "Reply with the word child" });
+  await expect(inboxChild).toBeVisible();
+  await mainTab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Hide from sidebar" }).click();
+  await expect(inboxChild).toHaveCount(0);
+  await expect(mainTab).toBeVisible();
+});
+
+test("a replayed delegation report folds into a readable notice", async ({ page }) => {
+  await signInAndOpen(page, "beta");
+  await newChat(page);
+  await send(page, '[awui delegate aa11aaaa · done · fake · 7s]\n"Review the sidebar"\n## Review findings\nSome details.\nthread_read("aa11aaaa") for more; thread_send("aa11aaaa", …) to continue it.');
+  const notice = page.getByRole("button", { name: /Subagent · done.*Review the sidebar/ });
+  await expect(notice).toHaveAttribute("aria-expanded", "false");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  await notice.click();
+  await expect(page.getByRole("heading", { name: "Review findings" }).first()).toBeVisible();
+  await notice.click();
+  await expect(notice).toHaveAttribute("aria-expanded", "false");
 });

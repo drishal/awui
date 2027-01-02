@@ -192,6 +192,9 @@ function leaveCard(): void {
   handoff("start-card", card ? boxOf(card) : null);
 }
 
+// Lineage is live. The orchestration ledger supplies origin after the chat is reaped.
+const isDelegatedSession = (s: ProjectSession) => s.origin === "agent" || Boolean(s.lineage);
+
 /** The tab Back shows when a room has no remembered chat tab: the nearest non-room tab, else none. */
 function nonRoomTabToShow(state: TabState, remembered: string | null): number {
   const named = remembered ? state.tabs.findIndex((t) => t.key === remembered && !t.roomId) : -1;
@@ -963,6 +966,35 @@ export function App() {
   useEffect(() => {
     if (strip.motion === " is-pane-out" && document.activeElement?.closest(".tab-strip")) focusComposer(25, tabState.tabs[tabState.active]?.chatId ?? undefined);
   }, [strip.motion]);
+
+  // Keep the full overview for chat lookup, search and activity. Only the sidebar opts children out.
+  const [shownChildren, setShownChildren] = useState(() => {
+    const ids = load<unknown>("sidebarChildren", []);
+    return new Set<string>(Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : []);
+  });
+  const sidebarOverview = useMemo(() => {
+    if (!overview.sessions.some(isDelegatedSession)) return overview;
+    // The shared inbox normally excludes idle children. Opt them in only on this device.
+    const sessions: ProjectSession[] = [];
+    for (const session of overview.sessions) {
+      if (!isDelegatedSession(session)) sessions.push(session);
+      else if (shownChildren.has(session.id)) sessions.push({ ...session, inbox: true });
+    }
+    return { ...overview, sessions };
+  }, [overview, shownChildren]);
+  const sidebarAction = useCallback((tab: Pick<Tab, "sessionId" | "chatId">) => {
+    const child = overview.sessions.find((s) => s.id === tab.sessionId || (tab.chatId !== null && s.liveChatId === tab.chatId));
+    if (!child || !isDelegatedSession(child)) return undefined;
+    const shown = shownChildren.has(child.id);
+    const toggle = () => {
+      const next = new Set(shownChildren);
+      if (shown) next.delete(child.id);
+      else next.add(child.id);
+      setShownChildren(next);
+      save("sidebarChildren", [...next]);
+    };
+    return { shown, toggle };
+  }, [overview.sessions, shownChildren]);
 
   const tabStatus = useCallback(
     (tab: Tab) =>
@@ -3247,7 +3279,7 @@ export function App() {
     >
       {railed ? (
         <SidebarRail
-          overview={overview}
+          overview={sidebarOverview}
           harnesses={offered}
           harnessId={harnessId}
           onHarness={stableHarness}
@@ -3281,7 +3313,7 @@ export function App() {
         newChatDisabled={newChatDisabled}
         canStartChat={Boolean(currentHarness?.available) && !opening}
         onNewChatIn={stableNewChatIn}
-        overview={overview}
+        overview={sidebarOverview}
         sessionsError={sessionsError}
         sessionsLoading={sessionsLoading}
         query={query}
@@ -3393,6 +3425,7 @@ export function App() {
       <main className={`main${viewSwap ? " is-swapping" : ""}`} inert={drawerOpen || undefined}>
         {strip.render ? (
           <TabStrip
+            sidebarAction={sidebarAction}
             motion={strip.motion}
             rows={openRows}
             tabs={tabState.tabs}
@@ -4002,6 +4035,7 @@ export function App() {
         <CrashGuard what="The chat beside">
         <GuardedSuspense what="The chat beside" fallback={<Loader label="Opening the chat beside…" />}>
         <SidePane
+          sidebarAction={sidebarAction}
           voice={voiceProps}
           initial={sidePane.value.initial}
           generation={sidePane.value.n}

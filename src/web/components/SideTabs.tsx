@@ -10,9 +10,10 @@ import { useDismiss, useLeave } from "../hooks.js";
 import { IconChat, IconChevronDown, IconPlus, IconSearch, IconX } from "../icons.js";
 import { useMenuKeys } from "../menu-focus.js";
 import { plainTitle } from "../plain-title.js";
-import { PICK_KEY, sideKey, type PaneTab } from "../side-tabs.js";
+import { PICK_KEY, sideKey, type BesideChat, type PaneTab } from "../side-tabs.js";
 import { ContextStatus } from "./ContextRows.js";
 import { SlidingIndicator } from "./SlidingIndicator.js";
+import { TabMenu, tabAnchor, type SidebarAction } from "./TabMenu.js";
 import { WorkingRing } from "./WorkingRing.js";
 
 /** Waiting on the person: the amber dot. A run in progress is only work. */
@@ -27,13 +28,19 @@ function Mark({ tab, harness }: { tab: PaneTab; harness: string }) {
   return <span className="harness-dot" role="img" aria-label={harness} />;
 }
 
-function Tabs({ tabs, shown, harnessName, onShow, onClose }: {
+type SidebarActionFor = (chat: BesideChat) => SidebarAction | undefined;
+
+function Tabs({ sidebarAction, tabs, shown, harnessName, onShow, onClose }: {
+  sidebarAction: SidebarActionFor;
   tabs: PaneTab[];
   shown: string | null;
   harnessName: (id: string) => string;
   onShow: (key: string) => void;
   onClose: (key: string) => void;
 }) {
+  const [menu, setMenu] = useState<ReturnType<typeof tabAnchor> | null>(null);
+  const target = tabs.find((tab) => tab.key === menu?.key);
+  const action = target?.chat && sidebarAction(target.chat);
   const strip = useRef<HTMLDivElement>(null);
   const onKey = (e: React.KeyboardEvent<HTMLDivElement>, i: number) => {
     // The ✕ is a button of its own: its Enter and Space are not the tab's.
@@ -76,6 +83,9 @@ function Tabs({ tabs, shown, harnessName, onShow, onClose }: {
             style={tab.harnessId === null ? undefined : harnessColor(tab.harnessId)}
             title={harness ? `${tab.label} · ${harness}` : tab.label}
             onClick={() => onShow(tab.key)}
+            onContextMenu={(event) => {
+              if (tab.chat && sidebarAction(tab.chat)) setMenu(tabAnchor(event, tab.key));
+            }}
             onMouseDown={(e) => {
               // Middle-click closes; stop the browser's autoscroll from starting.
               if (e.button === 1) e.preventDefault();
@@ -93,6 +103,7 @@ function Tabs({ tabs, shown, harnessName, onShow, onClose }: {
           </div>
         );
       })}
+      {menu && target && action ? <TabMenu anchor={menu} title={target.label} close={() => setMenu(null)} sidebar={action} /> : null}
       <SlidingIndicator target={strip} active={active} of=".session-tab" className="tab-active-line" />
     </div>
   );
@@ -137,8 +148,9 @@ function StripMenu({ label, name, icon, waiting = false, className = "", childre
   );
 }
 
-export function SideTabs({ tabs, shown, sides, harnessName, onShow, onClose, onOpenSide, onNewSideChat, noSideChat, onNewChat, onPick, onClosePane }: {
+export function SideTabs({ sidebarAction, tabs, shown, sides, harnessName, onShow, onClose, onOpenSide, onNewSideChat, noSideChat, onNewChat, onPick, onClosePane }: {
   tabs: PaneTab[];
+  sidebarAction: SidebarActionFor;
   /** The tab on show, or the one being opened. */
   shown: string | null;
   /** Every side chat of the main chat, open here or not. */
@@ -158,7 +170,7 @@ export function SideTabs({ tabs, shown, sides, harnessName, onShow, onClose, onO
   const waiting = sides.some((side) => sideKey(side.id) !== shown && asks(side));
   return (
     <header className="side-strip">
-      <Tabs tabs={tabs} shown={shown} harnessName={harnessName} onShow={onShow} onClose={onClose} />
+      <Tabs sidebarAction={sidebarAction} tabs={tabs} shown={shown} harnessName={harnessName} onShow={onShow} onClose={onClose} />
       <StripMenu label="Open another chat here" name="Open another chat here" icon={<IconPlus size={14} />}>
         {(close) => (
           <>

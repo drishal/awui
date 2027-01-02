@@ -2,6 +2,7 @@
 // There is no second summary store and no inferred heading for a request that asked none.
 // A chapter is navigation: a number and its prompt, plus one small mark when the turn itself
 // still wants the person or ended badly. A failed tool call is a normal step, not a chapter state.
+import { promptPreview } from "./delegate-report.js";
 import type { Turn } from "./turns.js";
 import { waitingOnYou } from "./working-phase.js";
 
@@ -46,7 +47,7 @@ export function chapters(turns: readonly Turn[]): Chapter[] {
     return {
       id: turn.id,
       ordinal: i + 1,
-      label: chapterLabel(turn.prompt?.text ?? ""),
+      label: chapterLabel(promptPreview(turn.prompt)),
       mark,
     };
   }).slice(-MAX_CHAPTERS);
