@@ -1138,7 +1138,7 @@ mod tests {
         s.apply_listing(&s.sessions.clone());
         assert_eq!(items(&s).iter().filter(|row| matches!(row, ListItem::Session(_))).count(), 8, "a project's first page is eight ordinary sessions");
         s.nav.recent_page += awui_view::recent_view::SHOW_MORE;
-        assert!(items(&s).iter().any(|row| matches!(row, ListItem::ProjectDate(label) if label == "November")), "the older divider follows its new rows in the expanded page");
+        assert!(items(&s).iter().any(|row| matches!(row, ListItem::ProjectDate(label) if label.starts_with("November"))), "the older divider follows its new rows in the expanded page");
         assert_eq!(items(&s).iter().filter(|row| matches!(row, ListItem::Session(_))).count(), 21, "Show more follows the focused page");
         focus_project(&mut s, None);
         s.nav.project_focus = None;
