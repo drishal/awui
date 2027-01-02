@@ -26,21 +26,26 @@ pub fn width(cap: f32, window: (f32, f32)) -> f32 {
 
 /// The shared dialog shell used by existing Rune dialogs whose bodies carry their own 20 px inset.
 pub fn shell(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El) -> El {
-    shell_at(s, key, title, width, window, close, body, 20.0, None)
+    shell_at(s, key, title, width, window, close, body, 20.0, None, None)
 }
 
 /// The same shell for a dialog that can come out of what was pressed (sheet_pour.rs).
 pub fn shell_poured(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El, pour: &SheetPour) -> El {
-    shell_at(s, key, title, width, window, close, body, 20.0, Some(pour).filter(|pour| pour.poured()))
+    shell_at(s, key, title, width, window, close, body, 20.0, Some(pour).filter(|pour| pour.poured()), None)
 }
 
 /// The shared dialog shell with the web `Dialog`'s 18 px horizontal inset. A dialog whose body
 /// supplies the web's 16/18/18 padding itself uses this so header, body and Close share one edge.
 pub fn web_shell(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El) -> El {
-    shell_at(s, key, title, width, window, close, body, 18.0, None)
+    shell_at(s, key, title, width, window, close, body, 18.0, None, None)
 }
 
-fn shell_at(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El, inset: f32, pour: Option<&SheetPour>) -> El {
+/// `web_shell` whose actions stay in reach under a long body (the web's sticky `.dialog-actions`): `foot` and its height.
+pub fn web_shell_foot(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El, foot: (El, f32)) -> El {
+    shell_at(s, key, title, width, window, close, body, 18.0, None, Some(foot))
+}
+
+fn shell_at(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El, inset: f32, pour: Option<&SheetPour>, foot: Option<(El, f32)>) -> El {
     let t = &s.theme;
     // responsive.css: `.icon-btn` is 34 px on a desk and 38 px at <= 640 px.
     let close_size = if window.0 <= 640.0 { 38.0 } else { 34.0 };
@@ -51,8 +56,10 @@ fn shell_at(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), c
         .child(title_el)
         .child(icon_button(format!("{key}-close"), icons::X, "Close", t.muted, t).size(close_size, close_size).on_press(close.clone()));
     // The whole card scrolls (header and actions included, as the web's native <dialog> does).
-    let scroll = col().key(format!("{key}-scroll")).w_full().max_h(max_h).scroll(rune::ScrollSpec { stick_bottom: false })
+    let (foot, foot_h) = foot.map_or((None, 0.0), |(foot, h)| (Some(foot.h(h).shrink_by(0.0)), h));
+    let mut scroll = col().key(format!("{key}-scroll")).w_full().max_h(max_h - foot_h).scroll(rune::ScrollSpec { stick_bottom: false })
         .child(head).child(body);
+    if let Some(foot) = foot { scroll = col().w_full().child(scroll).child(foot); }
     let room = col().key(format!("{key}-room")).w(width.clamp(280.0, (window.0 - 32.0).max(280.0))).max_h(max_h)
         .on_press(|_s: &mut State| {}).on_escape({ let close = close.clone(); move |s: &mut State, _tx| close(s) })
         .transition(if pour.is_some() { Transition::none() } else if window.0 <= 640.0 { theme::phone_dialog() } else { theme::dialog() }).transition_motion(theme::SPRING_ANIM, theme::LEAVE);

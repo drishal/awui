@@ -334,6 +334,8 @@ export interface RaceMemberView {
   chatId: string;
   harnessId: string;
   model: string | null;
+  /** The effort it was started on; null is the model's own default. */
+  thinkingLevel: string | null;
   branch: string;
   /** The worktree's folder name; the project's paths never leave the server. */
   worktree: string;
@@ -1918,7 +1920,16 @@ export const prStackCreateSchema = z.object({
 }).refine((input) => input.above !== undefined || input.base !== undefined, { message: "A stacked pull request needs the PR to stack above, or an explicit base branch" });
 /** Merge a stack bottom-up; optionally archive the managed checkouts whose PRs merged. */
 export const prStackMergeSchema = z.object({ archive: z.boolean().default(false) });
-export const compareStartSchema = z.object({ workspaceId: z.string().min(1).max(128), name: z.string().trim().min(1).max(64), base: z.string().trim().min(1).max(256), prompt: z.string().min(1).max(MAX_MESSAGE_CHARS), choices: z.array(z.object({ harnessId: z.string().min(1).max(64), model: z.string().min(1).max(512).optional() }).strict()).min(2).max(4) });
+/** The most runs one comparison starts: each is a worktree and a live agent. */
+export const MAX_COMPARE_CHOICES = 8;
+/** One prompt to several runs. A run is an agent, a model and a level; any of them may repeat, even all three (how much one setup varies). */
+export const compareStartSchema = z.object({
+  workspaceId: z.string().min(1).max(128),
+  name: z.string().trim().min(1).max(64),
+  base: z.string().trim().min(1).max(256),
+  prompt: z.string().min(1).max(MAX_MESSAGE_CHARS),
+  choices: z.array(z.object({ harnessId: z.string().min(1).max(64), model: z.string().min(1).max(512).optional(), thinkingLevel: z.string().min(1).max(64).optional() }).strict()).min(2).max(MAX_COMPARE_CHOICES),
+});
 /** Picking a race's winner: mark it, or also put its changes in the project's working tree. */
 export const raceWinnerSchema = z.object({ chatId: z.string().min(1).max(128), mode: z.enum(["keep", "apply"]).default("keep") });
 /** Cleaning up a race's losers: members whose unmerged branch the user chose to throw away. */

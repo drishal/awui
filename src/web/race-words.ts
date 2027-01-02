@@ -24,3 +24,29 @@ export const CLEANUP_WORD: Record<string, string> = {
   worktree_refused: "kept: git refused to remove it",
   outside_project: "kept: its worktree is outside the project",
 };
+
+/** The part of a model id a person reads: what follows the provider. */
+const shortModel = (model: string): string => model.split("/").pop() || model;
+
+/**
+ * What tells a comparison's members apart, in their order. An agent that runs once is its name; one that runs again
+ * adds its model, then its level when the model repeats, then a number when nothing else differs. `names` is each
+ * member's agent as the app calls it.
+ */
+export function memberLabels(members: Pick<RaceMemberView, "harnessId" | "model" | "thinkingLevel">[], names: string[]): string[] {
+  const labels = members.map((member, i) => {
+    const name = names[i] ?? member.harnessId;
+    const same = members.filter((other) => other.harnessId === member.harnessId);
+    if (same.length === 1) return name;
+    const short = member.model === null ? "default model" : shortModel(member.model);
+    // Two providers' ids for one model read the same once cut, so those keep the whole id.
+    const clash = same.some((other) => other.model !== null && other.model !== member.model && shortModel(other.model) === short);
+    const word = clash && member.model !== null ? member.model : short;
+    const levels = same.filter((other) => other.model === member.model).some((other) => other.thinkingLevel !== member.thinkingLevel);
+    return `${name} · ${word}${levels ? ` · ${member.thinkingLevel ?? "default effort"}` : ""}`;
+  });
+  return labels.map((label, i) => {
+    if (labels.filter((other) => other === label).length === 1) return label;
+    return `${label} #${labels.slice(0, i + 1).filter((other) => other === label).length}`;
+  });
+}

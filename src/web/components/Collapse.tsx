@@ -18,7 +18,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { motionOff, tokenMs } from "../morph.js";
 
 /** How long a small disclosure's grow takes (motion.css's .collapse), and how long a closed body stays mounted. */
-const COLLAPSE_MS = 290;
+export const COLLAPSE_MS = 290;
 
 /** An unfurl's grow when the open token cannot be read: --dur-open's own 0.38s. */
 const UNFURL_FALLBACK_MS = 380;

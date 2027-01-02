@@ -1993,7 +1993,7 @@ mod tests {
         let receive = std::thread::spawn(move || {
             let cases: [(&str, &str, Option<serde_json::Value>, &str); 5] = [
                 ("GET", "/api/races/66666666-6666-4666-8666-666666666666", None, include_str!("../../awui-api/tests/fixtures/race.json")),
-                ("POST", "/api/compare", Some(serde_json::json!({"workspaceId":"ws-alpha","name":"compare","base":"HEAD","prompt":"edit","choices":[{"harnessId":"fake","model":"fake/echo"},{"harnessId":"fake-b","model":null}]})), include_str!("../../awui-api/tests/fixtures/compare.json")),
+                ("POST", "/api/compare", Some(serde_json::json!({"workspaceId":"ws-alpha","name":"compare","base":"HEAD","prompt":"edit","choices":[{"harnessId":"fake","model":"fake/echo"},{"harnessId":"fake-b"}]})), include_str!("../../awui-api/tests/fixtures/compare.json")),
                 ("POST", "/api/races/66666666-6666-4666-8666-666666666666/winner", Some(serde_json::json!({"chatId":"77777777-7777-4777-8777-777777777777","mode":"apply"})), include_str!("../../awui-api/tests/fixtures/race-winner.json")),
                 ("POST", "/api/races/66666666-6666-4666-8666-666666666666/cleanup", Some(serde_json::json!({"discard":["88888888-8888-4888-8888-888888888888"]})), include_str!("../../awui-api/tests/fixtures/race-cleanup.json")),
                 ("GET", "/api/races/66666666-6666-4666-8666-666666666666/members/77777777-7777-4777-8777-777777777777/diff?path=src%2Fa.ts", None, include_str!("../../awui-api/tests/fixtures/race-member-diff.json")),
@@ -2041,8 +2041,8 @@ mod tests {
             base: "HEAD".into(),
             prompt: "edit".into(),
             choices: vec![
-                CompareChoice { harness_id: "fake".into(), model: Some("fake/echo".into()), extra: Default::default() },
-                CompareChoice { harness_id: "fake-b".into(), model: None, extra: Default::default() },
+                CompareChoice { harness_id: "fake".into(), model: Some("fake/echo".into()), thinking_level: None, extra: Default::default() },
+                CompareChoice { harness_id: "fake-b".into(), model: None, thinking_level: None, extra: Default::default() },
             ],
             extra: Default::default(),
         };

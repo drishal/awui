@@ -25,6 +25,8 @@ pub enum Reply {
     SideAction(SideAnswer),
     WorkerPlan(crate::worker_plan_ui::PlanReply),
     SideForm(crate::side_ui::FormReply),
+    /// One agent's models, for the Compare dialog's runs.
+    CompareModels { seq: u64, harness: String, result: Result<awui_client::ModelCatalog, String> },
     /// A side chat was discarded, by its durable id.
     SideGone { id: String, result: Result<(), String> },
     /// A side question answered: with the draft a `/btw` left and the chat it came from.
@@ -349,6 +351,7 @@ impl State {
             }
             Reply::SideGone { id, result } => self.side_gone(&id, result),
             Reply::SideForm(reply) => crate::side_ui::landed(self, reply),
+            Reply::CompareModels { seq, harness, result } => crate::compare_ui::landed(self, seq, &harness, result),
             Reply::WorkerPlan(reply) => crate::worker_plan_ui::apply(self, reply),
             Reply::Listing(overview) => self.apply_listing(&overview),
             Reply::RowOpen { serial, row_id, opened } => {

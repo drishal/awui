@@ -144,13 +144,22 @@ fn counts(t: &Theme, added: u64, removed: u64) -> El {
     row().gap(6.0).child(text(format!("+{added}")).font(theme::mono_small()).color(t.ok)).child(text(format!("−{removed}")).font(theme::mono_small()).color(t.danger))
 }
 
+/// What tells the members apart: an agent can run more than once in a comparison.
+fn label_of(race: &Race, chat: &str) -> String {
+    let names: Vec<String> = race.members.iter().map(|m| display_name(&m.harness_id).to_string()).collect();
+    let at = race.members.iter().position(|m| m.chat_id == chat);
+    at.and_then(|at| awui_view::race::member_labels(&race.members, &names).into_iter().nth(at)).unwrap_or_else(|| chat.to_string())
+}
+
 fn member_card(s: &State, race: &Race, member: &RaceMember) -> El {
     let t = &s.theme;
     let r = &s.races;
     let name = display_name(&member.harness_id);
     let mut head = row().w_full().gap(8.0).center_y().flex_wrap().child(text(name.to_string()).font(theme::heading()).color(t.text));
-    if let Some(model) = member.model.as_deref().filter(|m| !m.is_empty()) {
-        head = head.child(text(model.to_string()).font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink());
+    let level = member.thinking_level.as_deref().filter(|l| !l.is_empty()).map(awui_view::model_label::level_title);
+    let setup = [member.model.clone().filter(|m| !m.is_empty()), level.map(|l| l.to_string())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    if !setup.is_empty() {
+        head = head.child(text(setup).font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink());
     }
     head = head.child(status_chip(t, member));
     if member.winner {
@@ -166,7 +175,7 @@ fn member_card(s: &State, race: &Race, member: &RaceMember) -> El {
     }
     if !member.winner {
         let chat = member.chat_id.clone();
-        head = head.child(button(s, &format!("race-pick-{}", member.chat_id), &format!("Pick {name}"), ButtonVariant::Outline, move |s| s.race_pick(&chat)).opacity(if r.busy { 0.45 } else { 1.0 }));
+        head = head.child(button(s, &format!("race-pick-{}", member.chat_id), "Pick", ButtonVariant::Outline, move |s| s.race_pick(&chat)).label(format!("Pick {}", label_of(race, &member.chat_id))).opacity(if r.busy { 0.45 } else { 1.0 }));
     }
     let mut facts = row()
         .w_full()
@@ -233,7 +242,6 @@ fn member_card(s: &State, race: &Race, member: &RaceMember) -> El {
         };
         c = c.child(well.transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE));
     }
-    let _ = race;
     let mut face = card(t, &format!("race-member-{}", member.chat_id), vec![c.growth(rune::GrowthSpec::default())]);
     if member.winner {
         face = face.border(1.0, t.accent.alpha(0.55));
@@ -255,7 +263,7 @@ fn cleanup_card(s: &State, race: &Race) -> El {
         .child(text("Clean up the losers").font(theme::heading()).color(t.text))
         .child(text("Each worktree goes only when it has nothing left to lose; one whose branch this project does not have is kept, unless you choose to discard it.").font(theme::small()).color(t.muted).wrap());
     for member in &losers {
-        let name = display_name(&member.harness_id);
+        let name = label_of(race, &member.chat_id);
         let mut line = row().key(format!("race-loser-{}", member.chat_id)).w_full().gap(10.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.text)).child(text(awui_view::race::loser_state(member)).font(theme::small()).color(t.muted).truncate().grow(1.0).min_w(0.0));
         if member.unmerged.unwrap_or(0) > 0 {
             let on = r.discard.contains(&member.chat_id);
@@ -280,7 +288,7 @@ fn cleanup_card(s: &State, race: &Race) -> El {
     if let Some(cleaned) = &r.cleaned {
         let mut done = col().key("race-cleaned").w_full().gap(4.0);
         for row_ in cleaned {
-            let name = race.members.iter().find(|m| m.chat_id == row_.chat_id).map_or(row_.chat_id.as_str(), |m| display_name(&m.harness_id));
+            let name = label_of(race, &row_.chat_id);
             done = done.child(text(format!("{name}: {}", awui_view::race::cleanup_word(row_.reason.as_deref()))).font(theme::label()).color(t.text_2).wrap());
         }
         body = body.child(done.transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE));

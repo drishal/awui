@@ -4,6 +4,7 @@ use rune::{El, GrowthSpec, LoopSpec, TextEdit, TextStyle, Transition, col, el, r
 use rune_kit::*;
 use serde_json::Value;
 use crate::theme::{self, Theme};
+use crate::pick_pill::Part;
 use crate::side_tabs_ui::{Beside, Key, Menu};
 use crate::ui::{icon, icons};
 use crate::{State, session};
@@ -791,41 +792,25 @@ fn toggle_menu(s: &mut State, menu: &'static str) {
 
 /// Who answers: the start screen's joined pill, on the form's own pick.
 fn answered_by(s: &State, name: &str, models: bool, levels: bool) -> El {
-    use crate::start_ui::{segment, segment_chevron, segment_words};
-    let t = &s.theme;
     let ask = &s.side_question;
-    let phone = crate::ui::narrow();
-    let radius = if phone { 22.0 } else { crate::composer_ui::CAPSULE_R };
-    let open = ask.menu == Some("agent");
-    let ink = |accent: &str| theme::srgb_mix(crate::harness_mark::accent(t, accent), t.text, 0.20);
-    let mark = match s.harnesses.iter().find(|h| h.id == ask.pick.harness) {
-        Some(h) => crate::start_extras_ui::harness_mark_el(h, 16.0, ink(&h.accent), "side-ask-agent-mark"),
-        None => crate::start_extras_ui::fallback_mark_el(16.0, t.muted, "side-ask-agent-mark"),
-    };
-    let agent = segment(t, "side-ask-agent", format!("Agent for this side chat: {name}"), open).pl(12.0).pr(8.0).shrink().min_w(0.0).max_w(180.0)
-        .on_press(|s: &mut State| toggle_menu(s, "agent"))
-        .child(mark).child(segment_words(t, name, open).truncate().min_w(0.0)).child(segment_chevron(t, open));
-    let mut pill = row().key("side-ask-pill").h(if phone { 44.0 } else { 32.0 }).min_w(0.0).max_w(440.0).shrink().radius(radius).clip_rounded(radius).fill(t.hover())
-        .child(crate::ripple::on(agent, "side-ask-agent", 0.0, t.text, 0.14));
-    if models {
-        let open = s.picker.is_some();
-        let default = ask.catalog.default_model.clone().map(|d| awui_client::DefaultModel { thinking_level: None, ..d });
-        let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&ask.catalog.models, ask.pick.model.as_deref(), default, None, "Default model"), ask.loading);
-        let model = segment(t, "side-ask-model", words.clone(), open).px(8.0).shrink_by(20.0).min_w(0.0)
-            .on_press(|s: &mut State| if s.picker.is_some() { crate::picker_ui::close(s) } else { s.open_model_picker_on(crate::picker_ui::PickerHost::Side, "") })
-            .child(crate::composer_ui::segment_rule(t, phone)).child(segment_words(t, words, open).truncate().min_w(0.0)).child(segment_chevron(t, open));
-        pill = pill.child(crate::ripple::on(model, "side-ask-model", 0.0, t.text, 0.14));
-    }
-    if models && levels {
-        let open = ask.menu == Some("effort");
-        let inherited = if ask.pick.model.is_none() { ask.catalog.default_model.as_ref().and_then(|d| d.thinking_level.as_deref()) } else { None };
-        let level = if ask.pick.thinking.is_empty() { inherited.unwrap_or("default") } else { &ask.pick.thinking };
-        let effort = segment(t, "side-ask-effort", "Effort", open).pl(8.0).pr(12.0)
-            .on_press(|s: &mut State| toggle_menu(s, "effort"))
-            .child(crate::composer_ui::segment_rule(t, phone)).child(segment_words(t, awui_view::model_label::level_title(level), open)).child(segment_chevron(t, open));
-        pill = pill.child(crate::ripple::on(effort, "side-ask-effort", 0.0, t.text, 0.14));
-    }
-    row().w_full().child(pill)
+    crate::pick_pill::pill(s, crate::pick_pill::Pill {
+        keys: ["side-ask-agent", "side-ask-model", "side-ask-effort"],
+        harness: &ask.pick.harness,
+        name,
+        label: format!("Agent for this side chat: {name}"),
+        catalog: &ask.catalog,
+        model: ask.pick.model.as_deref(),
+        level: &ask.pick.thinking,
+        loading: ask.loading,
+        models,
+        levels: models && levels,
+        open: [ask.menu == Some("agent"), s.picker.is_some(), ask.menu == Some("effort")],
+        table: false,
+    }, |s: &mut State, part| match part {
+        Part::Agent => toggle_menu(s, "agent"),
+        Part::Model => if s.picker.is_some() { crate::picker_ui::close(s) } else { s.open_model_picker_on(crate::picker_ui::PickerHost::Side, "") },
+        Part::Effort => toggle_menu(s, "effort"),
+    })
 }
 
 /// The form's open menu, over the form in the dialogs' own layer: each hangs on a chip inside the dialog, so the dialog

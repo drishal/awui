@@ -264,10 +264,9 @@ fn race_pick_and_cleanup_answers_pass_the_same_stale_id_gate() {
 #[test]
 fn compare_reuses_a_receipt_only_for_the_unchanged_form_and_opens_its_race() {
     let mut compare = crate::compare_ui::CompareState::default();
-    compare.agents = crate::compare_ui::sample_agents();
-    compare.chosen = crate::compare_ui::first_choices(&compare.agents, Some("pi"));
+    compare.runs = awui_view::compare_runs::first_runs(&["pi".to_string(), "claude".into()], Some("pi"), Some("model-one"));
     compare.prompt = rune::TextEdit::new("try a fix");
-    let first = crate::compare_ui::request(&compare, "ws", Some("pi"), "model-one");
+    let first = crate::compare_ui::request(&compare, "ws");
     let client = awui_client::Client::new("http://127.0.0.1:1").unwrap();
     let first = serde_json::to_value(&first).unwrap();
     let first_key = client.idempotency_key("POST", "/api/compare", &first).unwrap();

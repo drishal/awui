@@ -9301,6 +9301,7 @@ async fn race_view(state: &AppState, record: &crate::races::RaceRecord) -> Value
             "chatId": member.chat_id,
             "harnessId": member.harness_id,
             "model": member.model,
+            "thinkingLevel": member.thinking_level,
             "branch": member.branch,
             "worktree": member.worktree,
             "startedAt": member.started_at,
@@ -9353,7 +9354,8 @@ async fn race_member_diff(State(state): State<AppState>, axum::extract::Path((id
 }
 
 /// `POST /api/compare { workspaceId, name, prompt, base, choices }`: one prompt in one
-/// isolated worktree per chosen harness, and the record of the comparison.
+/// isolated worktree per run, and the record of the comparison. A run is an agent, a model and a level,
+/// and any of them may repeat.
 async fn compare_agents(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
@@ -9375,32 +9377,34 @@ async fn compare_agents(State(state): State<AppState>, req: Request) -> Response
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "prompt: is required", None);
     };
     let base = body.get("base").and_then(Value::as_str).unwrap_or("HEAD").to_string();
-    let Some(choices) = body.get("choices").and_then(Value::as_array).filter(|list| (1..=4).contains(&list.len())) else {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "choices: two to four agents are required", None);
+    let Some(choices) = body.get("choices").and_then(Value::as_array).filter(|list| awui_api::COMPARE_RUNS.contains(&list.len())) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "choices: two to eight runs are required", None);
     };
     let parent = match state.workspaces().get(workspace_id).await {
         Ok(parent) => parent,
         Err(error) => return workspace_refusal(error),
     };
-    let mut seen: Vec<String> = Vec::new();
     for choice in choices {
         let Some(harness) = choice.get("harnessId").and_then(Value::as_str) else {
             return error_response(StatusCode::BAD_REQUEST, "invalid_request", "Each choice needs a harnessId", None);
         };
-        if seen.contains(&harness.to_string()) {
-            return error_response(StatusCode::BAD_REQUEST, "duplicate_harness", "Each harness can run once in a comparison", None);
-        }
         if state.adapter_for(harness).is_none() {
             return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", "Every chosen harness must be available before a comparison starts", None);
         }
-        seen.push(harness.to_string());
     }
     let mut results = Vec::new();
     let mut members = Vec::new();
-    for choice in choices {
-        let harness = choice.get("harnessId").and_then(Value::as_str).unwrap_or("");
-        let model = choice.get("model").and_then(Value::as_str).map(str::to_string);
-        let suffix: String = harness.chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' { c } else { '-' }).collect();
+    let mut started = Vec::new();
+    for (index, choice) in choices.iter().enumerate() {
+        let agent = |choice: &Value| choice.get("harnessId").and_then(Value::as_str).unwrap_or("").to_string();
+        let harness = agent(choice);
+        let harness = harness.as_str();
+        let pick = |key: &str| choice.get(key).and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_string);
+        let (model, thinking_level) = (pick("model"), pick("thinkingLevel"));
+        // An agent's second run is `claude-2`: the branch says which it is before anything opens it.
+        let nth = choices[..=index].iter().filter(|other| agent(other) == harness).count();
+        let mut suffix: String = harness.chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' { c } else { '-' }).collect();
+        if nth > 1 { suffix.push_str(&format!("-{nth}")); }
         let slug: String = format!("{}-{}", &name[..name.len().min(63_usize.saturating_sub(suffix.len()))], suffix).chars().take(64).collect();
         let tree_id = format!("{slug}-{:04x}", rand::random::<u16>());
         let path = std::path::Path::new(&parent.path).join(".awui").join("worktrees").join(&tree_id);
@@ -9445,28 +9449,49 @@ async fn compare_agents(State(state): State<AppState>, req: Request) -> Response
         };
         let Some(adapter) = state.adapter_for(harness) else { continue };
         let chat = state.chats().create_with(adapter.as_ref(), opened.clone(), None, Vec::new());
-        if let Some(model) = &model {
-            chat.set_model(model);
-        }
-        chat.send(prompt);
-        members.push(crate::races::RaceMember {
+        let member = crate::races::RaceMember {
             chat_id: chat.chat_id.clone(),
             worktree_id: tree_id.clone(),
             worktree: tree_id.clone(),
             path: path.to_string_lossy().to_string(),
             branch: branch.clone(),
             harness_id: harness.to_string(),
-            model: model.clone(),
+            model,
+            thinking_level,
             started_at: now_ms(),
             fork,
-        });
+        };
+        started.push((results.len(), chat, member));
         results.push(json!({
             "harnessId": harness,
             "tree": { "id": tree_id, "name": name, "branch": branch, "base": base, "path": path.to_string_lossy() },
             "workspace": opened,
-            "snapshot": chat.snapshot_json(),
+            "snapshot": Value::Null,
             "error": Value::Null,
         }));
+    }
+    // The agents start side by side; each is then put on its own pick before it reads the prompt. A run on another
+    // model than the one asked for would be compared as something it is not, so a refused pick is that run's failure.
+    for (row, chat, member) in started {
+        let mut patch = serde_json::Map::new();
+        if let Some(model) = &member.model { patch.insert("model".into(), json!(model)); }
+        if let Some(level) = &member.thinking_level { patch.insert("thinkingLevel".into(), json!(level)); }
+        if !patch.is_empty() {
+            chat.opened(OPEN_WAIT).await;
+            if let Err((_, code)) = chat.set_config(&Value::Object(patch)) {
+                chat.dispose("The chosen model or thinking level was refused");
+                state.chats().remove(&chat.chat_id);
+                results[row]["error"] = json!(match code {
+                    "busy" => "The agent did not start in time to take the chosen model",
+                    "config_rejected" => "The agent refused the chosen model or level",
+                    _ => "This agent has no such setting",
+                });
+                continue;
+            }
+        }
+        chat.send(prompt);
+        results[row]["snapshot"] = json!(chat.snapshot_json());
+        members.push(crate::races::RaceMember { started_at: now_ms(), ..member });
     }
     let race_id = if members.is_empty() {
         Value::Null

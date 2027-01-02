@@ -98,6 +98,7 @@ pub mod highlight;
 pub mod words;
 pub mod pr;
 pub mod project_config;
+pub mod compare_runs;
 pub mod race;
 pub mod review;
 pub mod atui_git;

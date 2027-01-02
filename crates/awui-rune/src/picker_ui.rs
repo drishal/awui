@@ -164,7 +164,14 @@ pub enum PickKind { Model, Agent }
 
 /// Which surface open the picker: choosing commits a pending start choice or a chat's config patch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PickerHost { Chat, Start, Side, Beside }
+pub enum PickerHost {
+    Chat,
+    Start,
+    Side,
+    Beside,
+    /// A run of the Compare dialog, by its place.
+    Compare(usize),
+}
 
 /// The open picker. The row a key moves to is `active` in the flat list; a pointer picks the same rows.
 #[derive(Debug)]
@@ -278,10 +285,10 @@ const UNSEEN: f32 = 0.001;
 
 /// The open model panel's element, and the chip it pours out of.
 pub(crate) fn panel_key(host: PickerHost) -> &'static str {
-    match host { PickerHost::Chat => "model-menu", PickerHost::Start => "start-model-menu", PickerHost::Side => "side-ask-model-menu", PickerHost::Beside => "beside-model-menu" }
+    match host { PickerHost::Chat => "model-menu", PickerHost::Start => "start-model-menu", PickerHost::Side => "side-ask-model-menu", PickerHost::Beside => "beside-model-menu", PickerHost::Compare(_) => "compare-model-menu" }
 }
 fn chip_key(host: PickerHost) -> &'static str {
-    match host { PickerHost::Chat => "model-chip", PickerHost::Start => "start-model", PickerHost::Side => "side-ask-model", PickerHost::Beside => "beside-model" }
+    match host { PickerHost::Chat => "model-chip", PickerHost::Start => "start-model", PickerHost::Side => "side-ask-model", PickerHost::Beside => "beside-model", PickerHost::Compare(at) => crate::compare_ui::model_chip(at) }
 }
 
 /// The open picker's clocks: its pour, and the first look at a list, which brings the active row to its middle.
@@ -1176,7 +1183,7 @@ fn beside_source(s: &State) -> ModelSource {
 
 /// What a picker on this surface reads.
 pub(crate) fn source_of(s: &State, host: PickerHost) -> ModelSource {
-    match host { PickerHost::Chat => chat_source(s), PickerHost::Start => start_source(s), PickerHost::Side => side_source(s), PickerHost::Beside => beside_source(s) }
+    match host { PickerHost::Chat => chat_source(s), PickerHost::Start => start_source(s), PickerHost::Side => side_source(s), PickerHost::Beside => beside_source(s), PickerHost::Compare(at) => crate::compare_ui::source(s, at) }
 }
 
 /// The source the open picker actually reads, for key handling and choices.
@@ -1234,6 +1241,7 @@ impl State {
             PickerHost::Start => Some(self.start.model.clone().or_else(|| self.start.catalog.default_model.as_ref().map(|d| d.model.clone()))?),
             PickerHost::Side => self.side_question.pick.model.clone().or_else(|| self.side_question.catalog.default_model.as_ref().map(|d| d.model.clone())),
             PickerHost::Beside => self.side.session.as_ref().and_then(|session| session.value["config"]["model"].as_str()).map(str::to_string),
+            PickerHost::Compare(at) => { let source = crate::compare_ui::source(self, at); source.current.or(source.default_model) }
         }
     }
 
@@ -1257,6 +1265,7 @@ impl State {
         if self.now > 0.0 && !self.reduced_motion() && crate::appearance_ui::liquid(self) { picker.pour = Pour::New; }
         self.draft.focused = false;
         self.side_question.text.focused = false;
+        self.compare.prompt.focused = false;
         if host == PickerHost::Start { self.start.menu = None; }
         self.picker = Some(picker);
     }
@@ -1335,6 +1344,7 @@ pub(crate) fn choose(s: &mut State, key: &str) {
             if source.current.as_deref() != Some(key) { s.patch_config(serde_json::json!({ "model": key })); }
         }
         PickerHost::Side => crate::side_ui::choose_model(s, key),
+        PickerHost::Compare(at) => crate::compare_ui::choose_model(s, at, key),
         PickerHost::Beside => {
             if source.current.as_deref() != Some(key) { s.side_request(crate::r2::SideRequest::Config(serde_json::json!({ "model": key }))); }
         }
@@ -1365,13 +1375,13 @@ pub(crate) fn save_pref(s: &mut State, edit: PrefEdit, key: &str) {
     // The chat's own session client answers first (its base is the server this chat lives on);
     // the start screen reads the live base, else the base this window opened against.
     let client = match picker.host {
-        PickerHost::Chat | PickerHost::Side | PickerHost::Beside => s.session.as_ref().map(|session| session.chat_client()).or_else(|| s.start_client()),
+        PickerHost::Chat | PickerHost::Side | PickerHost::Beside | PickerHost::Compare(_) => s.session.as_ref().map(|session| session.chat_client()).or_else(|| s.start_client()),
         PickerHost::Start => s.start_client().or_else(|| s.base.clone().and_then(|base| awui_client::Client::new(&base).ok())),
     };
     let Some(client) = client else {
         // Offline fixtures keep the choice for this run only (never a fake server write).
         match picker.host {
-            PickerHost::Chat | PickerHost::Side | PickerHost::Beside => { s.model_prefs.insert(harness, next); }
+            PickerHost::Chat | PickerHost::Side | PickerHost::Beside | PickerHost::Compare(_) => { s.model_prefs.insert(harness, next); }
             PickerHost::Start => { s.start.model_prefs.insert(harness, next); }
         }
         refocus_search(s);
@@ -1409,6 +1419,11 @@ pub(crate) fn refresh(s: &mut State) {
             if let Some(picker) = &mut s.picker { picker.refreshing = true; }
             crate::side_ui::read_models(s, true);
         }
+        PickerHost::Compare(at) => {
+            let harness = source_of(s, PickerHost::Compare(at)).harness;
+            if let Some(picker) = &mut s.picker { picker.refreshing = true; }
+            crate::compare_ui::read_models(s, &harness, true);
+        }
         PickerHost::Chat | PickerHost::Beside => {
             let Some(session) = (if host == PickerHost::Chat { &s.session } else { &s.side.session }) else { return };
             let client = session.chat_client();
@@ -1445,7 +1460,7 @@ pub(crate) fn agent_choose(s: &mut State, id: &str) {
     match picker.host {
         PickerHost::Start => { s.start.agent = Some(id.to_string()); }
         // Neither has a role choice of its own.
-        PickerHost::Side | PickerHost::Beside => {}
+        PickerHost::Side | PickerHost::Beside | PickerHost::Compare(_) => {}
         PickerHost::Chat => {
             let (_, current) = s.agents_and_current();
             if current.as_deref() != Some(id) { s.patch_config(serde_json::json!({ "agent": id })); }
@@ -1482,6 +1497,7 @@ pub(crate) fn close(s: &mut State) {
     if host == Some(PickerHost::Start) { s.start.menu = None; }
     match host {
         Some(PickerHost::Side) => s.side_question.text.focused = true,
+        Some(PickerHost::Compare(_)) => s.compare.prompt.focused = true,
         Some(PickerHost::Beside) => s.side.draft.focused = true,
         _ => s.draft.focused = true,
     }

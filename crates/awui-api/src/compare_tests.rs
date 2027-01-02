@@ -19,19 +19,19 @@ fn compare_and_race_routes_match_the_server_and_escape_every_opaque_id() {
         name: "compare".into(),
         base: "HEAD".into(),
         prompt: "edit".into(),
-        choices: vec![CompareChoice { harness_id: "fake".into(), model: Some("fake/echo".into()), extra: Default::default() }, CompareChoice { harness_id: "fake-b".into(), model: None, extra: Default::default() }],
+        choices: vec![CompareChoice { harness_id: "fake".into(), model: Some("fake/echo".into()), thinking_level: Some("high".into()), extra: Default::default() }, CompareChoice { harness_id: "fake-b".into(), model: None, thinking_level: None, extra: Default::default() }],
         extra: Default::default(),
     };
     assert!(request.ready());
-    // `model: None` still serializes, matching what the web dialog sends: a chosen model or null.
+    // A default is left out, as the web leaves it out: the server's schema takes a model or none, never null.
     request_with_body(compare(&request).unwrap(), Method::Post, "/api/compare", json!({
         "workspaceId": "ws-alpha",
         "name": "compare",
         "base": "HEAD",
         "prompt": "edit",
         "choices": [
-            { "harnessId": "fake", "model": "fake/echo" },
-            { "harnessId": "fake-b", "model": null }
+            { "harnessId": "fake", "model": "fake/echo", "thinkingLevel": "high" },
+            { "harnessId": "fake-b" }
         ]
     }));
     request_with_body(race_winner(race_id, &RaceWinnerRequest { chat_id: "77777777-7777-4777-8777-777777777777".into(), mode: Some("apply".into()), extra: Default::default() }).unwrap(), Method::Post, "/api/races/race%2Fone%3F%23/winner", json!({
@@ -66,20 +66,20 @@ fn compare_name_ok_takes_the_same_word_the_server_and_dialog_use() {
 }
 
 #[test]
-fn ready_requires_two_to_four_choices_and_non_empty_prompt_and_base() {
+fn ready_requires_two_to_eight_choices_and_non_empty_prompt_and_base() {
     let base = |choices: usize| CompareRequest {
         workspace_id: "ws".into(),
         name: "compare".into(),
         base: "HEAD".into(),
         prompt: "edit".into(),
-        choices: (0..choices).map(|index| CompareChoice { harness_id: format!("h{index}"), model: None, extra: Default::default() }).collect(),
+        choices: (0..choices).map(|index| CompareChoice { harness_id: format!("h{index}"), model: None, thinking_level: None, extra: Default::default() }).collect(),
         extra: Default::default(),
     };
     assert!(!base(0).ready());
     assert!(!base(1).ready());
     assert!(base(2).ready());
-    assert!(base(4).ready());
-    assert!(!base(5).ready());
+    assert!(base(8).ready());
+    assert!(!base(9).ready());
     let mut one_choice = base(2);
     one_choice.prompt = "  ".into();
     assert!(!one_choice.ready());

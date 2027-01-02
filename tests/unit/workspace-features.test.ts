@@ -115,17 +115,25 @@ describe("workspace feature flows", () => {
     expect((await agent.post(`/api/chats/${snapshot.chatId}/html-render/${id}/preview`).send({ appearance: "dark", theme: {}, width: 50 })).status).toBe(400);
   }, 20_000);
 
-  it("refuses a comparison that names one harness twice before creating anything", async () => {
+  it("runs one harness twice in a comparison, each on its own model and in its own worktree", async () => {
     const app = await makeTestApp();
     t.push(app);
     const agent = await signedIn(app);
     runGit(app.project, "init", "-q");
     runGit(app.project, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base");
     const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body;
-    const res = await agent.post("/api/compare").send({ workspaceId: ws.id, name: "twice", base: "HEAD", prompt: "go", choices: [{ harnessId: "fake" }, { harnessId: "fake" }] });
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe("duplicate_harness");
-    expect(existsSync(path.join(app.project, ".awui", "worktrees"))).toBe(false);
+    const res = await agent.post("/api/compare").send({ workspaceId: ws.id, name: "twice", base: "HEAD", prompt: "go", choices: [{ harnessId: "fake", model: "fake/slow", thinkingLevel: "high" }, { harnessId: "fake" }] });
+    expect(res.status).toBe(201);
+    const [first, second] = res.body.results;
+    expect(first.snapshot.config).toMatchObject({ model: "fake/slow", thinkingLevel: "high" });
+    expect(second.snapshot.config.model).not.toBe("fake/slow");
+    expect(first.snapshot.workspace.path).not.toBe(second.snapshot.workspace.path);
+    const race = (await agent.get(`/api/races/${res.body.raceId}`)).body;
+    expect(race.members[0]).toMatchObject({ model: "fake/slow", thinkingLevel: "high" });
+    expect(race.members).toHaveLength(2);
+    // Past eight runs nothing is created.
+    const many = await agent.post("/api/compare").send({ workspaceId: ws.id, name: "many", base: "HEAD", prompt: "go", choices: Array.from({ length: 9 }, () => ({ harnessId: "fake" })) });
+    expect(many.status).toBe(400);
   });
 
   it("answers an unknown terminal's event stream with a plain 404, not an empty stream", async () => {

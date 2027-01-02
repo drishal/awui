@@ -8,8 +8,9 @@ import { useEffect, useState } from "react";
 import type { BreakdownRules } from "../../shared/breakdown.js";
 import type { HarnessStatus, RaceCleanupResult, RaceMemberView, RaceSummary, RaceWinnerResult, ToolDiff } from "../../shared/protocol.js";
 import { ago } from "../turns.js";
-import { CLEANUP_WORD, STATUS_WORD, loserState } from "../race-words.js";
+import { CLEANUP_WORD, STATUS_WORD, loserState, memberLabels } from "../race-words.js";
 import { api, errorText } from "../api.js";
+import { levelTitle } from "../config-summary.js";
 import { startAlignedTimer } from "../aligned-clock.js";
 import { Dialog } from "./Dialog.js";
 import { CodeBreakdown } from "./CodeBreakdown.js";
@@ -109,6 +110,9 @@ export function RacePanel({
       setOpen({ chatId, path: result.path, diff: result.diff });
     });
 
+  // An agent can run more than once here, so a member is called by what tells it apart.
+  const labels = race ? memberLabels(race.members, race.members.map((member) => nameOf(member.harnessId))) : [];
+  const labelOf = (chatId: string) => labels[race?.members.findIndex((member) => member.chatId === chatId) ?? -1] ?? chatId;
   const losers = race ? race.members.filter((member) => !member.winner) : [];
   return (
     <Dialog title="Races" onClose={onClose} className="dialog-wide">
@@ -139,7 +143,7 @@ export function RacePanel({
               <li className={`race-member${member.winner ? " is-winner" : ""}`} key={member.chatId}>
                 <div className="race-member-head">
                   <strong>{nameOf(member.harnessId)}</strong>
-                  {member.model ? <span className="muted race-model">{member.model}</span> : null}
+                  {member.model || member.thinkingLevel ? <span className="muted race-model">{[member.model, member.thinkingLevel ? levelTitle(member.thinkingLevel) : null].filter(Boolean).join(" · ")}</span> : null}
                   <span className="race-status">{STATUS_WORD[member.status]}</span>
                   {member.winner ? <span className="race-winner">Winner</span> : null}
                   <span className="race-counts" title="Lines added and removed against the fork point">
@@ -153,8 +157,8 @@ export function RacePanel({
                     </button>
                   ) : null}
                   {member.winner ? null : (
-                    <button className="btn btn-small" disabled={busy} onClick={() => void pick(member.chatId)}>
-                      Pick {nameOf(member.harnessId)}
+                    <button className="btn btn-small" disabled={busy} aria-label={`Pick ${labelOf(member.chatId)}`} onClick={() => void pick(member.chatId)}>
+                      Pick
                     </button>
                   )}
                 </div>
@@ -192,7 +196,7 @@ export function RacePanel({
               <ul className="race-losers">
                 {losers.map((member) => (
                   <li key={member.chatId}>
-                    <span>{nameOf(member.harnessId)}</span>
+                    <span>{labelOf(member.chatId)}</span>
                     <span className="muted">{loserState(member)}</span>
                     {(member.unmerged ?? 0) > 0 ? (
                       <label className="checkbox">
@@ -218,7 +222,7 @@ export function RacePanel({
                 <ul className="race-cleanup-results" aria-label="What the cleanup did">
                   {cleaned.map((row) => (
                     <li key={row.chatId}>
-                      {nameOf(race.members.find((m) => m.chatId === row.chatId)?.harnessId ?? row.chatId)}: {row.reason ? CLEANUP_WORD[row.reason] ?? row.reason : "worktree and branch removed"}
+                      {labelOf(row.chatId)}: {row.reason ? CLEANUP_WORD[row.reason] ?? row.reason : "worktree and branch removed"}
                     </li>
                   ))}
                 </ul>

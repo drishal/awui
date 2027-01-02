@@ -12,6 +12,7 @@ import type { ChatItem, ChatStatus, RaceCleanupResult, RaceFile, RaceFileDiff, R
 import type { Chat } from "./chats/chat.js";
 import { ChatError, errorMessage } from "./chats/chat.js";
 import { git, worktreePatch } from "./git.js";
+import { MAX_COMPARE_CHOICES } from "../shared/protocol.js";
 import { parseUnified } from "../shared/unified-diff.js";
 import { isObj, readJson, writeJsonChecked } from "./state-file.js";
 import { isWithin } from "./workspaces.js";
@@ -19,8 +20,8 @@ import type { WorktreeService } from "./worktrees.js";
 
 /** Races kept in the state file. The oldest that has nothing running is the one dropped. */
 export const MAX_RACES = 50;
-/** A record's members; a comparison starts two to four, so this only bounds a hand-edited file. */
-export const MAX_RACE_MEMBERS = 8;
+/** A record's members: as many as a comparison may start. */
+export const MAX_RACE_MEMBERS = MAX_COMPARE_CHOICES;
 /** Stored prompt text: far more than the panel shows, far less than a message may be. */
 const MAX_PROMPT_CHARS = 2_000;
 /** The last answer's opening words in a view: how the panel tells members apart at a glance. */
@@ -57,6 +58,7 @@ export interface RaceRecordMember {
   branch: string;
   harnessId: string;
   model?: string;
+  thinkingLevel?: string;
   startedAt: number;
   /** The commit this member's branch was forked from; empty when the base could not be resolved. */
   fork: string;
@@ -127,16 +129,17 @@ const isHex = (value: unknown): value is string => typeof value === "string" && 
 /** A member from the state file, or null when it is not one (a hand-edited file loses only that row). */
 function cleanMember(raw: unknown, root: string): RaceRecordMember | null {
   if (!isObj(raw)) return null;
-  const { chatId, worktreeId, worktree, path: tree, branch, harnessId, model, startedAt, fork } = raw;
+  const { chatId, worktreeId, worktree, path: tree, branch, harnessId, model, thinkingLevel, startedAt, fork } = raw;
   if (typeof chatId !== "string" || !chatId || typeof worktreeId !== "string") return null;
   if (typeof worktree !== "string" || !worktree || typeof branch !== "string" || !branch) return null;
   if (typeof harnessId !== "string" || !harnessId) return null;
   if (typeof model !== "string" && model !== undefined) return null;
+  if (typeof thinkingLevel !== "string" && thinkingLevel !== undefined) return null;
   if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return null;
   if (!isHex(fork)) return null;
   // A tree outside its own project is not this record's to remove or read.
   if (typeof tree !== "string" || !isWithin(root, tree)) return null;
-  return { chatId, worktreeId, worktree, path: tree, branch, harnessId, startedAt, fork, ...(typeof model === "string" ? { model } : {}) };
+  return { chatId, worktreeId, worktree, path: tree, branch, harnessId, startedAt, fork, ...(typeof model === "string" ? { model } : {}), ...(typeof thinkingLevel === "string" ? { thinkingLevel } : {}) };
 }
 
 function cleanRecord(raw: unknown): RaceRecord | null {
@@ -386,6 +389,7 @@ export class Races {
         chatId: member.chatId,
         harnessId: member.harnessId,
         model: member.model ?? null,
+        thinkingLevel: member.thinkingLevel ?? null,
         branch: member.branch,
         worktree: member.worktree,
         startedAt: member.startedAt,

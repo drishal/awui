@@ -193,6 +193,8 @@ pub struct RaceMember {
     pub chat_id: String,
     pub harness_id: String,
     pub model: Option<String>,
+    /// The effort it was started on; none is the model's own default.
+    pub thinking_level: Option<String>,
     pub branch: String,
     pub worktree: String,
     pub started_at: Option<Timestamp>,
@@ -249,10 +251,16 @@ pub struct RaceMemberDiff {
 #[serde(rename_all = "camelCase", default)]
 pub struct CompareChoice {
     pub harness_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
+
+/// How many runs one comparison starts: each is a worktree and a live agent (`MAX_COMPARE_CHOICES`).
+pub const COMPARE_RUNS: std::ops::RangeInclusive<usize> = 2..=8;
 
 /// `POST /api/compare { workspaceId, name, base, prompt, choices }`: the dialog's request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,10 +276,10 @@ pub struct CompareRequest {
 }
 
 impl CompareRequest {
-    /// The two or more available agents the dialog requires, and non-empty prompt and base.
+    /// As many runs as one comparison takes, and a non-empty prompt and base.
     /// Name validity is separate (`compare_name_ok`), as the dialog checks it in its own field.
     pub fn ready(&self) -> bool {
-        (2..=4).contains(&self.choices.len())
+        COMPARE_RUNS.contains(&self.choices.len())
             && !self.prompt.trim().is_empty()
             && !self.base.trim().is_empty()
             && !self.workspace_id.trim().is_empty()

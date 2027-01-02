@@ -57,6 +57,7 @@ fn member(chat_id: &str, branch: &str, path: &Path) -> RaceMember {
         branch: format!("awui/{branch}"),
         harness_id: "fake".into(),
         model: None,
+        thinking_level: None,
         started_at: 1,
         fork: String::new(),
     }
@@ -260,4 +261,32 @@ async fn a_winner_that_cannot_be_applied_is_refused_and_not_recorded() {
     assert!(status.starts_with("HTTP/1.1 200"), "{status} {body}");
     assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "mine\n");
     assert_eq!(state.races().get("race-2").unwrap().winner.unwrap().mode, "keep");
+}
+
+/// A run is an agent, a model and a level, and the same agent may run more than once. The chosen model has to reach
+/// the agent itself, not only the picture of the chat, and a refused one is that run's failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comparison_puts_each_run_on_its_own_model_and_may_repeat_an_agent() {
+    let (_temporary, app, state, workspace, _, _) = fixture().await;
+    let body = json!({
+        "workspaceId": workspace.id, "name": "twice", "base": "HEAD", "prompt": "what model is this",
+        "choices": [
+            { "harnessId": "fake", "model": "fake/slow", "thinkingLevel": "high" },
+            { "harnessId": "fake" },
+            { "harnessId": "fake", "model": "fake/gone" },
+        ],
+    });
+    let server = serve(app).await;
+    let (status, answer) = http(&server.base, "/api/compare", body).await;
+    assert!(status.contains("201"), "{status}: {answer}");
+    let results = answer["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!((&results[0]["snapshot"]["config"]["model"], &results[0]["snapshot"]["config"]["thinkingLevel"]), (&json!("fake/slow"), &json!("high")));
+    assert!(results[1]["tree"]["branch"].as_str().unwrap().starts_with("awui/twice-fake-2-"), "{}", results[1]["tree"]);
+    assert!(results[2]["snapshot"].is_null() && results[2]["error"].as_str().is_some_and(|why| why.contains("refused")), "{}", results[2]);
+    let race = state.races().get(answer["raceId"].as_str().unwrap()).unwrap();
+    assert_eq!(race.members.len(), 2, "the refused run is not a member");
+    assert_eq!(race.members[0].model.as_deref(), Some("fake/slow"));
+    assert_eq!(race.members[0].thinking_level.as_deref(), Some("high"));
+    assert_eq!(race.members[1].model, None);
 }

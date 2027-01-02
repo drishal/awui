@@ -2401,11 +2401,6 @@ impl Chat {
     pub fn orchestration_token(&self) -> Option<String> { self.orchestration_token.lock().ok()?.clone() }
     /// A resumed worker's new scoped token is server metadata, not a harness credential.
     pub fn orchestration_slot(&self)->&std::sync::Mutex<Option<String>> { &self.orchestration_token }
-    /// Set the model the next run starts on, as the composer's picker does.
-    pub fn set_model(&self, model: &str) {
-        self.apply(HarnessEvent::Config { config: serde_json::json!({ "model": model }) });
-    }
-
     /// Keep this chat out of the person's session list: the server made it for itself.
     pub fn hide(&self) {
         self.hidden.store(true, std::sync::atomic::Ordering::Relaxed);

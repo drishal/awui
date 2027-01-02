@@ -236,6 +236,7 @@ mod routines_ui;
 mod memory_ui;
 mod rename_ui;
 mod compare_ui;
+mod pick_pill;
 mod race_ui;
 mod desktop;
 mod ripple;
@@ -2483,9 +2484,10 @@ impl State {
         self.dashboard.filter_menu = None;
         self.remote.presence = None;
         // An open picker owns its own close (Escape returns focus to the composer); it is not a pop.
-        if self.side_question.open { self.side_question.text.focused = true; } else if self.picker.as_ref().is_some_and(|p| p.host == picker_ui::PickerHost::Beside) { self.side.draft.focused = true; } else if self.picker.is_some() { self.draft.focused = true; }
+        if self.side_question.open { self.side_question.text.focused = true; } else if self.compare.open { self.compare.prompt.focused = true; } else if self.picker.as_ref().is_some_and(|p| p.host == picker_ui::PickerHost::Beside) { self.side.draft.focused = true; } else if self.picker.is_some() { self.draft.focused = true; }
         self.picker = None;
         self.side_question.menu = None;
+        self.compare.menu = None;
         if self.worker_plan_menu.is_some() { self.worker_plan_menu = None; }
     }
 
@@ -2738,40 +2740,34 @@ impl State {
     /// Open Compare agents: the chat's own harness and the other available ones are offered, read from the server's
     /// bootstrap on a worker (a window with no server offers the sample's).
     fn open_compare(&mut self) {
-        let own = self.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string)
-            .or_else(|| (!self.start.harness.is_empty()).then(|| self.start.harness.clone()));
-        self.compare = compare_ui::CompareState { open: true, ..Default::default() };
+        self.close_pops();
+        self.compare = compare_ui::CompareState { open: true, seq: self.compare.seq + 1, ..Default::default() };
         self.compare.prompt.focused = true;
-        let Some(client) = self.session.as_ref().and_then(|x| x.file_client()).map(|(c, _)| c).or_else(|| self.start_client()) else {
-            self.compare.agents = compare_ui::sample_agents();
-            self.compare.chosen = compare_ui::first_choices(&self.compare.agents, own.as_deref().or(Some("pi")));
+        self.draft.focused = false;
+        let Some((client, _)) = compare_ui::target(self) else {
+            compare_ui::offer(self, compare_ui::sample_agents());
             return;
         };
         let (tx, rx) = std::sync::mpsc::channel();
         self.compare_rx = Some(rx);
         std::thread::spawn(move || {
-            let agents = client.bootstrap().map(|b| b.harnesses.into_iter().filter(|h| h.available).map(|h| compare_ui::Agent { id: h.id, name: h.display_name }).collect()).unwrap_or_default();
+            let agents = client.bootstrap().map(|b| b.harnesses).unwrap_or_default();
             let _ = tx.send(compare_ui::Reply::Agents(agents));
         });
     }
 
-    /// Start the comparison: one request for every chosen agent. The started chats open (the first in view), and the
+    /// Start the comparison: one request for every run. The started chats open (the first in view), and the
     /// dialog closes unless an agent failed to start, when it stays to say which and why.
     fn start_compare(&mut self) {
         if !compare_ui::ready(&self.compare) {
             return;
         }
-        let target = self.session.as_ref().and_then(|x| x.file_client())
-            .or_else(|| self.start_client().zip(self.start.workspace.as_ref().map(|w| w.id.clone())));
-        let Some((client, workspace)) = target else { return };
-        let own = self.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string)
-            .or_else(|| (!self.start.harness.is_empty()).then(|| self.start.harness.clone()));
-        let own_model = if self.session.is_some() { self.model.clone() } else { self.start.model.clone().unwrap_or_default() };
-        let request = compare_ui::request(&self.compare, &workspace, own.as_deref(), &own_model);
+        let Some((client, workspace)) = compare_ui::target(self) else { return };
+        let request = compare_ui::request(&self.compare, &workspace);
+        let labels = compare_ui::labels(self);
         self.compare.busy = true;
         self.compare.error = None;
         self.compare.failures.clear();
-        let names: std::collections::HashMap<String, String> = self.compare.agents.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
         let (tx, rx) = std::sync::mpsc::channel();
         self.compare_rx = Some(rx);
         std::thread::spawn(move || {
@@ -2780,10 +2776,9 @@ impl State {
                     return Err("No worktrees were created".to_string());
                 }
                 let started = response.results.iter().filter_map(|r| r.snapshot.as_ref().map(|chat| chat.chat_id.clone())).collect();
-                let failed = response
-                    .results
-                    .iter()
-                    .filter_map(|r| r.error.as_ref().map(|why| format!("{}: {why}", r.tree.as_ref().map(|t| t.path.clone()).unwrap_or_else(|| names.get(&r.harness_id).cloned().unwrap_or_else(|| r.harness_id.clone())))))
+                // Results come in the runs' order.
+                let failed = response.results.iter().enumerate()
+                    .filter_map(|(i, r)| r.error.as_ref().map(|why| format!("{}: {why}", labels.get(i).unwrap_or(&r.harness_id))))
                     .collect();
                 Ok((started, failed))
             });
@@ -3208,6 +3203,7 @@ impl State {
             return crate::picker_ui::start_stops(self).len();
         }
         if self.side_question.menu == Some("effort") { return side_ui::stops(self).len(); }
+        if let Some(stops) = compare_ui::effort_stops(self) { return stops; }
         if self.side.menu == Some(side_tabs_ui::Menu::Effort) { return side_ui::levels(self).len(); }
         crate::ui::level_count(&self.levels)
     }
@@ -4432,9 +4428,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.compare_rx = None;
                 match reply {
                     compare_ui::Reply::Agents(agents) => {
-                        let own = s.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string);
-                        s.compare.chosen = compare_ui::first_choices(&agents, own.as_deref());
-                        s.compare.agents = agents;
+                        if s.compare.open { compare_ui::offer(s, agents); }
                     }
                     compare_ui::Reply::Started(Ok((started, failed))) => {
                         s.compare.busy = false;
@@ -4442,7 +4436,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                             s.open_work_chat(&first);
                         }
                         if failed.is_empty() {
-                            s.compare.open = false;
+                            compare_ui::close(s);
                         } else {
                             s.compare.failures = failed;
                         }
@@ -4880,6 +4874,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if key.key == Key::Escape && s.worker_plan_menu.is_some() { s.worker_plan_menu = None; return true; }
     // A menu over the side chat form closes before the form does.
     if key.key == Key::Escape && s.side_question.open && (s.side_question.menu.is_some() || s.picker.is_some()) { s.close_pops(); return true; }
+    if key.key == Key::Escape && s.compare.open && (s.compare.menu.is_some() || s.picker.is_some()) { s.close_pops(); return true; }
     if image_store::viewer_key(s, &key.key) { return true; }
     if agent_transcript_ui::key(s, &key.key) { return true; }
     if key.key == Key::Escape && s.file_viewer.search_open {
@@ -6926,8 +6921,10 @@ fn main() {
                 s.kit = kit_for(&s.theme);
                 s.start.error = Some("Could not start Pi: harness exited before answering.".into());
             }),
-            ("r1-compare", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); s.open_compare(); }),
-            ("r1-compare-light", |s| { start_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); s.open_compare(); }),
+            ("r1-compare", |s| { compare_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
+            ("compare-agents", |s| { compare_ui::scene(s); s.compare.menu = Some((0, "agent")); }),
+            ("compare-model", |s| { compare_ui::scene(s); s.open_model_picker_on(picker_ui::PickerHost::Compare(1), ""); }),
+            ("r1-compare-light", |s| { compare_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("model-picker-dark", |s| { picker_ui::scene_model_picker(s); s.set_scheme(false); }),
             ("model-picker-compare", |s| { picker_ui::scene_model_picker(s); s.set_scheme(false); if let Some(p) = &mut s.picker { p.comparing = true; } }),
             ("model-picker-compare-light", |s| { picker_ui::scene_model_picker(s); s.set_scheme(true); if let Some(p) = &mut s.picker { p.comparing = true; } }),

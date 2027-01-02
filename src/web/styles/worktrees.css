@@ -1,6 +1,6 @@
 /* Project checkout and comparison dialogs: forms keep their hierarchy without nested cards. */
 .worktree-create { display: grid; gap: 10px; margin-bottom: 16px; }
-.worktree-create label, .compare-prompt { color: var(--text-2); font-size: 13px; }
+.worktree-create label { color: var(--text-2); font-size: 13px; }
 .worktree-create .input { margin-top: 5px; width: 100%; }
 .worktree-actions, .picker-work-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 16px; }
 /* The project's own awui.yml: what it asks for, its trust button, and its one command. */
@@ -13,11 +13,51 @@
 .worktree-list { display: grid; gap: 6px; list-style: none; padding: 0; }
 .worktree-row { display: flex; align-items: center; gap: 8px; }
 .worktree-row .picker-item { flex: 1; min-width: 0; }
-.compare-harnesses { border: 0; margin: 0 0 16px; padding: 0; }
-.compare-harnesses legend { margin-bottom: 8px; color: var(--text-2); font-size: 13px; }
-.compare-harnesses { display: flex; flex-wrap: wrap; gap: 8px 16px; }
-.compare-harnesses legend { width: 100%; }
-#compare-prompt, .compare-prompt { width: 100%; resize: vertical; margin: 12px 0; font: var(--chat-font)/1.5 var(--font-sans); }
+/* Comparing: the prompt's card, then the runs as one list. Both are wells with one hairline and a 12px inset. */
+.compare-form { display: grid; gap: 12px; min-width: 0; margin-top: 14px; }
+.compare-card { min-width: 0; padding: 12px; border: 1px solid var(--hairline); border-radius: calc(var(--r-panel) + 4px); background: var(--inset-well); transition: border-color var(--dur-hover) var(--ease-out), box-shadow var(--dur-hover) var(--ease-out); }
+/* The composer's focus: one accent ring around the card, whichever of its fields has it. */
+.compare-card:focus-within { border-color: transparent; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }
+.compare-prompt { display: block; width: 100%; min-height: 4.5em; max-height: 12em; padding: 0 2px; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(15px * var(--chat-scale)); line-height: 1.5; resize: none; field-sizing: content; scrollbar-width: thin; }
+.compare-prompt::placeholder { color: var(--muted-text); }
+.compare-from { display: flex; gap: 6px; margin-top: 8px; }
+/* A capsule of the composer's row that is typed in: its word, then its value. */
+.compare-chip { display: flex; flex: 0 1 180px; align-items: center; gap: 6px; min-width: 0; height: var(--pill-h); padding: 0 12px; border-radius: calc(var(--pill-h) / 2); background: var(--hover); color: var(--muted-text); font-size: 13px; font-weight: 500; cursor: text; }
+.compare-chip:is(:hover, :focus-within) { background: var(--active); }
+.compare-chip input { flex: 1; width: 0; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; }
+/* The ring is the capsule's, never a box around the words in it. */
+.compare-card :is(.compare-prompt, .compare-chip input):focus-visible { outline: none; box-shadow: none; }
+.compare-chip:has(input:focus-visible) { box-shadow: inset 0 0 0 1px var(--accent); }
+.compare-chip:has(input:invalid) { box-shadow: inset 0 0 0 1px var(--danger); }
+
+.compare-list { min-width: 0; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: var(--inset-well); }
+.compare-run { padding: 6px 12px; border-bottom: 1px solid var(--hairline); }
+.compare-run-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--pill-h); }
+/* The cross sits in a 28px target: its glyph, not the target, keeps the row's 12px. */
+.compare-run-line > .ghost-icon { margin-right: -6px; }
+/* The pickers stand in the same columns on every row, so the pill has no face of its own here: the list is the surface.
+   The first column's mark keeps the row's 12px edge. */
+.compare-run .composer-controls { flex: 1; min-width: 0; }
+.compare-run .composer-pill { flex: 1; margin-left: -8px; background: transparent; }
+.compare-run .composer-pill > .harness-menu-wrap { flex: 0 0 168px; }
+.compare-run .composer-pill > .harness-menu-wrap:only-child { flex: 1; }
+.compare-run .composer-pill-settings { flex: 1; }
+.compare-run .composer-pill-settings > .model-picker:first-child { flex: 1; min-width: 0; }
+.compare-run .composer-pill-settings > .model-picker + .model-picker { flex: 0 0 120px; }
+/* An agent without effort levels keeps the column empty, so the models stay in line. */
+.compare-run .composer-pill-settings > .model-picker:only-child { margin-right: 120px; }
+.compare-run .agent-model-picker .composer-pill > :is(.harness-menu-wrap, .composer-pill-settings) :is(button.harness-chip, .pill-trigger) { width: 100%; max-width: none; padding: 0 8px; border-radius: var(--r-control); }
+.compare-run .composer-pill .harness-label { flex: 1; }
+.compare-run .composer-pill :is(.harness-label, .pill-trigger) > .icon:not(:first-child) { margin-left: auto; }
+.compare-run .composer-pill-settings > .model-picker::before { content: none; }
+
+.compare-add { display: flex; align-items: center; gap: 8px; width: 100%; height: 44px; padding: 0 12px; border: 0; border-radius: 0 0 calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px); background: transparent; color: var(--text-2); font: inherit; font-size: 13px; font-weight: 500; text-align: left; transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out); }
+.compare-add:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.compare-add:disabled { color: var(--muted-text); }
+.compare-count { margin-left: auto; color: var(--muted-text); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+/* The actions stay in reach under a long list; an open menu draws over them. */
+.dialog-actions.compare-actions { position: sticky; bottom: 0; margin: 4px -18px -18px; padding: 12px 18px 18px; background: var(--card); }
+.compare-form .notice p { margin: 0; }
 .dialog-actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
 /* Races: one row per compared agent, its changed files, and the cleanup of its losers. */
 .race-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -50,4 +90,10 @@
 .race-row:hover { background: var(--hover); }
 .race-row-title { font-weight: 600; }
 .race-row-prompt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--text-2); overflow: hidden; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .compare-chip { flex: 1; height: 44px; border-radius: 22px; }
+  .compare-run .composer-pill:has(.composer-pill-settings) > .harness-menu-wrap { flex-basis: 52px; }
+  .compare-run .composer-pill-settings > .model-picker + .model-picker { flex-basis: 96px; }
+  .compare-run .composer-pill-settings > .model-picker:only-child { margin-right: 96px; }
+}
 @media (max-width: 640px) { .worktree-row { align-items: stretch; } .worktree-row .btn { min-height: 44px; } }

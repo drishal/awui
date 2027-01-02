@@ -11,6 +11,7 @@ fn race_words_answer_as_the_web_does() {
             "statusWord" => json!(race::status_word(Some(&arg::<awui_client::RaceMemberStatus>(args, 0)))),
             "loserState" => json!(race::loser_state(&arg::<awui_client::RaceMember>(args, 0))),
             "cleanupWord" => json!(race::cleanup_word(args.first().and_then(Value::as_str))),
+            "memberLabels" => json!(race::member_labels(&arg::<Vec<awui_client::RaceMember>>(args, 0), &arg::<Vec<String>>(args, 1))),
             _ => return None,
         })
     });

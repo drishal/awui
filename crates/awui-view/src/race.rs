@@ -52,6 +52,33 @@ pub fn cleanup_word(reason: Option<&str>) -> String {
     }
 }
 
+/// The part of a model id a person reads: what follows the provider.
+fn short_model(model: &str) -> &str {
+    model.rsplit('/').next().filter(|word| !word.is_empty()).unwrap_or(model)
+}
+
+/// What tells a comparison's members apart, in their order (`memberLabels`). An agent that runs once is its name; one
+/// that runs again adds its model, then its level when the model repeats, then a number when nothing else differs.
+/// `names` is each member's agent as the app calls it.
+pub fn member_labels(members: &[RaceMember], names: &[String]) -> Vec<String> {
+    let labels: Vec<String> = members.iter().enumerate().map(|(i, member)| {
+        let name = names.get(i).unwrap_or(&member.harness_id);
+        let same: Vec<&RaceMember> = members.iter().filter(|other| other.harness_id == member.harness_id).collect();
+        if same.len() == 1 { return name.clone(); }
+        let short = member.model.as_deref().map_or("default model", short_model);
+        // Two providers' ids for one model read the same once cut, so those keep the whole id.
+        let clash = same.iter().any(|other| other.model != member.model && other.model.as_deref().is_some_and(|model| short_model(model) == short));
+        let word = member.model.as_deref().filter(|_| clash).unwrap_or(short);
+        let levels = same.iter().any(|other| other.model == member.model && other.thinking_level != member.thinking_level);
+        let level = if levels { format!(" · {}", member.thinking_level.as_deref().unwrap_or("default effort")) } else { String::new() };
+        format!("{name} · {word}{level}")
+    }).collect();
+    labels.iter().enumerate().map(|(i, label)| {
+        if labels.iter().filter(|other| *other == label).count() == 1 { return label.clone(); }
+        format!("{label} #{}", labels[..=i].iter().filter(|other| *other == label).count())
+    }).collect()
+}
+
 /// The context rail's readout for one race. The precedence is the web's: a chosen winner
 /// reads done, else any running member reads working, else the race waits for review.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

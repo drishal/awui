@@ -749,9 +749,7 @@ fn pinned_dialog_state() -> State {
 
 fn compare_dialog_state() -> State {
     let mut s = dialog_base();
-    let agents = crate::compare_ui::sample_agents();
-    let chosen = crate::compare_ui::first_choices(&agents, Some("fake"));
-    s.compare = crate::compare_ui::CompareState { open: true, agents, chosen, ..Default::default() };
+    s.open_compare();
     s
 }
 
@@ -854,18 +852,18 @@ fn dialogs_scroll_internally_like_the_web() {
     let max = rt.scroll_max_f64("restore-list").map(|(_, y)| y).unwrap_or(0.0);
     assert!(max > 100.0, "restore list scrolls its files: {max}");
 
-    // Compare scrolls the whole dialog body; its actions are normal flow, not pinned.
+    // Compare scrolls its body under actions that stay in reach.
     let mut s = compare_dialog_state();
     s.compare.failures = (0..30).map(|i| format!("worktree-{i}: Could not start")).collect();
     let mut rt = runtime_at(s, 390.0, 844.0);
     for _ in 0..4 { rt.frame(1.0 / 60.0); }
     let max = rt.scroll_max_f64("compare-scroll").map(|(_, y)| y).unwrap_or(0.0);
-    assert!(max > 100.0, "compare dialog scrolls as a whole: {max}");
+    assert!(max > 100.0, "compare's body scrolls: {max}");
     let before = by_key(&rt, "compare-actions").rect[1];
     rt.update(|_, tx| tx.scroll_to_y("compare-scroll", 120.0));
     rt.frame(1.0 / 60.0);
     let after = by_key(&rt, "compare-actions").rect[1];
-    assert!(after < before - 40.0, "compare actions scroll with the body: {before} -> {after}");
+    assert!((after - before).abs() <= 0.5, "compare actions stay in reach: {before} -> {after}");
 }
 
 #[test]

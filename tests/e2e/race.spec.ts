@@ -44,12 +44,10 @@ async function compare(page: Page, prompt: string): Promise<Locator> {
   await palette(page, "compare agents");
   const dialog = page.getByRole("dialog", { name: /^Compare agents in / });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("checkbox", { name: "Fake", exact: true }).check();
-  await dialog.getByRole("checkbox", { name: "Fake B", exact: true }).check();
-  // The e2e server also offers OpenCode (a stand-in), checked by default: a two-agent comparison leaves it out.
-  await dialog.getByRole("checkbox", { name: "OpenCode", exact: true }).uncheck();
+  // It opens with two runs: the chat's own agent, and the next one.
+  await expect(dialog.getByRole("listitem")).toHaveCount(2);
   await dialog.getByLabel("Prompt").fill(prompt);
-  await dialog.getByRole("button", { name: "Compare 2 agents" }).click();
+  await dialog.getByRole("button", { name: "Compare 2 runs" }).click();
   const panel = page.getByRole("dialog", { name: "Races" });
   await expect(panel).toBeVisible();
   return panel;
@@ -97,4 +95,57 @@ test("the races panel is usable on a phone", async ({ page }) => {
   const panel = page.getByRole("dialog", { name: "Races" });
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("button", { name: "Refresh" })).toBeInViewport();
+});
+
+test("a comparison holds any agent with any model, added with the plus, and may repeat one", async ({ page }) => {
+  const dir = project(`runs-${Date.now()}`);
+  await openProject(page, dir);
+  await palette(page, "compare agents");
+  const dialog = page.getByRole("dialog", { name: /^Compare agents in / });
+  const runs = dialog.getByRole("listitem");
+  await expect(runs).toHaveCount(2);
+  // Two is the fewest, so neither can go yet.
+  await expect(dialog.getByRole("button", { name: /^Remove run/ })).toHaveCount(0);
+  const add = dialog.getByRole("button", { name: "Add a run" });
+  await add.click();
+  await add.click();
+  await expect(runs).toHaveCount(4);
+  await dialog.getByRole("button", { name: "Remove run 2" }).click();
+  await expect(runs).toHaveCount(3);
+  await dialog.getByRole("button", { name: "Remove run 2" }).click();
+  await expect(runs).toHaveCount(2);
+
+  // The same model under two agents: choose it on the first, then give the second run the first's model on Fake B.
+  const pickModel = async (run: Locator, name: RegExp) => {
+    await run.getByTestId("model-picker").click();
+    await run.getByRole("option", { name }).first().click();
+  };
+  const pickAgent = async (run: Locator, name: string) => {
+    await run.getByRole("button", { name: /^Agent for run/ }).click();
+    // The last run's menu may still be closing: only this one's counts.
+    await run.getByRole("listbox", { name: "Run with" }).getByRole("option", { name, exact: true }).click();
+  };
+  await pickAgent(runs.nth(0), "Fake");
+  await pickAgent(runs.nth(1), "Fake");
+  await pickModel(runs.nth(0), /Fake Slow/);
+  await pickModel(runs.nth(1), /Fake Slow/);
+  await pickAgent(runs.nth(1), "Fake B");
+  await expect(runs.nth(1).getByTestId("model-picker")).toContainText("Fake Slow");
+  // The two rows' models stand in one column, so they can be read against each other.
+  const [first, second] = await Promise.all([0, 1].map((i) => runs.nth(i).getByTestId("model-picker").boundingBox()));
+  expect(second!.x).toBe(first!.x);
+
+  // On a phone the effort menu is a sheet inside the window.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await runs.nth(0).getByTestId("thinking-picker").click();
+  await expect(runs.nth(0).getByRole("dialog", { name: "Thinking effort" })).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  await dialog.getByLabel("Prompt").fill("edit src/app.ts");
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/compare"));
+  await dialog.getByRole("button", { name: "Compare 2 runs" }).click();
+  expect((await sent).postDataJSON().choices).toMatchObject([{ harnessId: "fake", model: "fake/slow" }, { harnessId: "fake-b", model: "fake/slow" }]);
+  const panel = page.getByRole("dialog", { name: "Races" });
+  await expect(panel.getByText(/^fake\/slow/)).toHaveCount(2);
 });

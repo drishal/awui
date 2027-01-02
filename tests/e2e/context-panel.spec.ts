@@ -775,11 +775,8 @@ test("section jumps cover asking and empty, settled, and live races", async ({ p
   await page.getByRole("combobox", { name: "Search commands and sessions" }).fill("compare agents");
   await page.keyboard.press("Enter");
   const compare = page.getByRole("dialog", { name: /^Compare agents in / });
-  await compare.getByRole("checkbox", { name: "Fake", exact: true }).check();
-  await compare.getByRole("checkbox", { name: "Fake B", exact: true }).check();
-  await compare.getByRole("checkbox", { name: "OpenCode", exact: true }).uncheck();
   await compare.getByLabel("Prompt").fill("slow race");
-  await compare.getByRole("button", { name: "Compare 2 agents" }).click();
+  await compare.getByRole("button", { name: "Compare 2 runs" }).click();
   const races = page.getByRole("dialog", { name: "Races" });
   await expect(races).toBeVisible();
   await expect(races.getByText(/Working|finished/).first()).toBeVisible({ timeout: 20_000 });

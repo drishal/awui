@@ -20,6 +20,8 @@ pub struct RaceMember {
     pub harness_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
     pub started_at: i64,
     /// The commit this member's branch was forked from; empty when the base could not be resolved.
     #[serde(default)]

@@ -2451,12 +2451,12 @@ export async function createApp(deps: AppDeps) {
     // Past that, a partial fan-out is a useful result: each failure is reported
     // beside the chats that did start, never as a 500 that orphans them.
     if (!/^[a-z0-9][a-z0-9-]*$/.test(input.name)) throw new ChatError(400, "bad_name", "The task prefix takes lowercase letters, digits, and hyphens");
-    const harnessIds = input.choices.map((choice) => choice.harnessId);
-    if (new Set(harnessIds).size !== harnessIds.length) throw new ChatError(400, "duplicate_harness", "Each harness can run once in a comparison");
-    const planned = input.choices.map((choice) => {
+    const planned = input.choices.map((choice, index) => {
       const adapter = registry.get(choice.harnessId);
       if (!adapter) throw new ChatError(404, "unknown_harness", "Unknown harness");
-      const suffix = choice.harnessId.replace(/[^a-z0-9-]/g, "-");
+      // An agent's second run is `claude-2`: the branch says which it is before anything opens it.
+      const nth = input.choices.slice(0, index + 1).filter((other) => other.harnessId === choice.harnessId).length;
+      const suffix = `${choice.harnessId.replace(/[^a-z0-9-]/g, "-")}${nth > 1 ? `-${nth}` : ""}`;
       return { choice, adapter, slug: `${input.name.slice(0, Math.max(1, 63 - suffix.length))}-${suffix}`.slice(0, 64) };
     });
     const results: Array<{ harnessId: string; tree: WorktreeInfo | null; workspace: WorkspaceInfo | null; chat?: Chat; error?: string }> = [];
@@ -2474,10 +2474,16 @@ export async function createApp(deps: AppDeps) {
         const fork = await git(["rev-parse", "--verify", "--end-of-options", `${tree.base}^{commit}`], { cwd: parent.path }).then((sha) => sha.trim()).catch(() => "");
         ws = await workspaces.open(tree.path);
         const chat = await manager.create(adapter, ws);
-        if (choice.model) await chat.setConfig({ model: choice.model });
+        // A run on another model than the one asked for would be compared as something it is not: a refused pick is that run's failure.
+        if (choice.model || choice.thinkingLevel) {
+          await chat.setConfig({ ...(choice.model ? { model: choice.model } : {}), ...(choice.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}) }).catch(async (error: unknown) => {
+            await chat.dispose("The chosen model or thinking level was refused").catch(() => undefined);
+            throw error;
+          });
+        }
         await chat.send(input.prompt, "normal");
         results.push({ harnessId: choice.harnessId, tree, workspace: ws, chat });
-        members.push({ chatId: chat.chatId, worktreeId: tree.id, worktree: path.basename(tree.path), path: tree.path, branch: tree.branch, harnessId: choice.harnessId, startedAt: Date.now(), ...(choice.model ? { model: choice.model } : {}), fork });
+        members.push({ chatId: chat.chatId, worktreeId: tree.id, worktree: path.basename(tree.path), path: tree.path, branch: tree.branch, harnessId: choice.harnessId, startedAt: Date.now(), ...(choice.model ? { model: choice.model } : {}), ...(choice.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}), fork });
       } catch (error) {
         results.push({ harnessId: choice.harnessId, tree, workspace: ws, error: errorMessage(error) });
       }

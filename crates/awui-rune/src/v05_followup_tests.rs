@@ -74,22 +74,21 @@ mod dialog_field_geometry_tests {
     }
 
     #[test]
-    fn the_compare_fields_box_at_34px_and_the_prompt_at_the_chat_font() {
+    fn the_compare_capsules_stand_at_32px_and_the_prompt_at_the_composers_font() {
         let mut rt = runtime(compare_state(), (1280.0, 900.0));
         settle(&mut rt, 6);
-        for key in ["compare-name", "compare-base"] {
+        for key in ["compare-name-chip", "compare-base-chip"] {
             let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn"));
-            assert!((field.rect[3] - 34.0).abs() <= 1.0, "{key} at the web .input's 34px: {:?}", field.rect);
+            assert!((field.rect[3] - 32.0).abs() <= 1.0, "{key} at the web --pill-h: {:?}", field.rect);
         }
-        // worktrees.css `.compare-prompt`: rows=7 of the 21.75px chat line over 6px of padding, at least
-        // the .input's 34px — 7*21.75 + 12 = 164.25, within a point of the web's measured 166.3 box.
+        // Three rows of the composer's 22.5px line.
         let prompt = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("compare-prompt")).expect("prompt area is drawn");
-        assert!(prompt.rect[3] >= 150.0, "the empty prompt grows past the kit's 138.5px to the chat font's rows: {:?}", prompt.rect);
+        assert!(prompt.rect[3] >= 67.0, "the empty prompt stands at three of the composer's rows: {:?}", prompt.rect);
         // The container carries no typography of its own; the inner editor does.
         let line = rt.elements().into_iter()
             .filter(|e| e.path.starts_with("kit-root").then_some(()).is_some() && e.path.contains("compare-prompt"))
-            .find_map(|e| e.text_style.as_ref().map(|s| s.line_height).filter(|h| (*h - 21.75).abs() <= 0.6));
-        assert!(line.is_some(), "the prompt sets the dialog textarea's 21.75px line: {line:?}");
+            .find_map(|e| e.text_style.as_ref().map(|s| s.line_height).filter(|h| (*h - 22.5).abs() <= 0.6));
+        assert!(line.is_some(), "the prompt sets the composer's 22.5px line: {line:?}");
     }
 
     #[test]

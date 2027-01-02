@@ -435,6 +435,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         frame = frame.child(crate::palette_ui::palette(s, cx.window_size()));
     }
     if let Some(menus) = crate::side_ui::menus(s) { frame = frame.child(menus); }
+    if let Some(menus) = crate::compare_ui::menus(s) { frame = frame.child(menus); }
     crate::dashboard_ui::menus(s, &mut layer, cx.window_size());
     if s.nav.browse {
         frame = frame.child(match s.nav.scope { crate::session_nav::Scope::Sessions => crate::browse_ui::dialog(s, cx.window_size()), crate::session_nav::Scope::Project => crate::project_search_ui::dialog(s, cx.window_size()) });
