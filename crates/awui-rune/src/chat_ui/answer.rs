@@ -53,7 +53,7 @@ pub(super) fn answer(s: &State, t: &Turn) -> El {
                 .children(read_aloud_button(s, t))
                 .children(s.copy_turn_markdown(&t.id).map(|markdown| copy_icon(s, format!("am-{}", t.id), icons::FILE, "Copy turn as Markdown", "Turn copied", markdown)))
                 .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) }))
-                .children((!facts.is_empty()).then(|| text(facts.join(" · ")).key("answer-time").ml(8.0).font(theme::label()).color(th.muted))),
+                .children((!facts.is_empty()).then(|| text(facts.join(" · ")).key("answer-time").ml(8.0).shrink().min_w(0.0).truncate().font(theme::label()).color(th.muted))),
         );
     }
     // The turn's second opinions, one card each under the answer (`SecondOpinionCard`): awui's
