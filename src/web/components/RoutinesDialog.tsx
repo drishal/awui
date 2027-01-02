@@ -9,6 +9,7 @@ import { api, errorText } from "../api.js";
 import { IconCopy, IconX } from "../icons.js";
 import { CopyButton } from "./CopyButton.js";
 import { Dialog } from "./Dialog.js";
+import { Select, agentOption } from "./Select.js";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** A few expressions worth one click, in the same five fields the cron box takes. */
@@ -16,6 +17,15 @@ const CRON_PRESETS = ["*/15 * * * *", "0 * * * *", "0 9 * * 1-5", "30 18 * * 5"]
 /** How many of a routine's last runs its row shows: enough to see a couple of nights, not a log. */
 const RUN_ROWS_PER_ROUTINE = 3;
 type Kind = RoutineCadence["kind"];
+
+const KINDS: Array<{ value: Kind; label: string }> = [
+  { value: "hourly", label: "Hourly" },
+  { value: "daily", label: "Daily" },
+  { value: "weekdays", label: "Weekdays" },
+  { value: "weekly", label: "Weekly" },
+  { value: "cron", label: "Cron" },
+  { value: "once", label: "Once" },
+];
 
 /** How a run ended, in the list's words: "posted 09:00", "quiet 09:00", "skipped 09:00 — precheck exited 1". */
 function outcomeWords(outcome: RoutineOutcome): string {
@@ -363,94 +373,63 @@ export function RoutinesDialog({ harnesses, workspaces, bots, rooms, onClose, on
           <input className="input" aria-label="Precheck command" placeholder="Optional precheck command: run in the project first, a non-zero exit skips this run" value={precheck} onChange={(e) => setPrecheck(e.target.value)} />
           <p className="muted routines-hint">Runs only when this command exits 0 — the cheapest cost control, so keep one where a quiet slot is fine.</p>
           <div className="routines-picks">
-            <label>
-              Project
-              <select aria-label="Project" value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
-                {workspaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Agent
-              <select aria-label="Agent" value={harnessId} onChange={(e) => setHarnessId(e.target.value)}>
-                {harnesses.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.displayName}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Bot
-              <select
-                aria-label="Bot"
+            <div className="routines-pick">
+              <span>Project</span>
+              <Select label="Project" value={workspaceId} options={workspaces.map((w) => ({ value: w.id, label: w.name, hint: w.path }))} onChange={setWorkspaceId} />
+            </div>
+            <div className="routines-pick">
+              <span>Agent</span>
+              <Select label="Agent" value={harnessId} options={harnesses.map((h) => agentOption(h))} onChange={setHarnessId} />
+            </div>
+            <div className="routines-pick">
+              <span>Bot</span>
+              <Select
+                label="Bot"
                 value={botId}
-                onChange={(e) => {
-                  const next = e.target.value;
+                options={[{ value: "", label: "No bot", hint: "run as today" }, ...bots.map((b) => ({ value: b.id, label: b.name, harness: harnesses.find((h) => h.id === b.harnessId) }))]}
+                onChange={(next) => {
                   // The save takes one target: a new bot choice replaces a room choice.
                   setBotId(next);
                   if (next) setRoomId("");
                   const bot = bots.find((b) => b.id === next);
                   if (bot) setHarnessId(bot.harnessId);
                 }}
-              >
-                <option value="">No bot (run as today)</option>
-                {bots.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} · {b.harnessId}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Room
-              <select aria-label="Room" value={roomId} onChange={(e) => {
-                const next = e.target.value;
-                // A room routine posts there instead of opening a chat as a bot.
-                setRoomId(next);
-                if (next) setBotId("");
-              }}>
-                <option value="">No room (open a chat)</option>
-                {rooms
-                  .filter((r) => !r.archived)
-                  .map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
+              />
+            </div>
+            <div className="routines-pick">
+              <span>Room</span>
+              <Select
+                label="Room"
+                value={roomId}
+                options={[{ value: "", label: "No room", hint: "open a chat" }, ...rooms.filter((r) => !r.archived).map((r) => ({ value: r.id, label: r.name }))]}
+                onChange={(next) => {
+                  // A room routine posts there instead of opening a chat as a bot.
+                  setRoomId(next);
+                  if (next) setBotId("");
+                }}
+              />
+            </div>
           </div>
           <p className="muted routines-hint">Choose a bot or a room, not both. A bot routine runs as that bot with its settings, memory, and budget. A room routine posts the prompt there instead. Leave both empty to run as today.</p>
           <div className="routines-picks">
-            <label>
-              When
-              <select aria-label="When" value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
-                <option value="hourly">Hourly</option>
-                <option value="daily">Daily</option>
-                <option value="weekdays">Weekdays</option>
-                <option value="weekly">Weekly</option>
-                <option value="cron">Cron</option>
-                <option value="once">Once</option>
-              </select>
-            </label>
+            <div className="routines-pick">
+              <span>When</span>
+              <Select label="When" value={kind} options={KINDS} onChange={(next) => setKind(next as Kind)} />
+            </div>
             {kind === "hourly" ? (
               <label>
                 Minute
-                <input type="number" min={0} max={59} aria-label="Minute" value={minute} onChange={(e) => setMinute(Math.max(0, Math.min(59, Number(e.target.value) || 0)))} />
+                <input className="input input-short" type="number" min={0} max={59} aria-label="Minute" value={minute} onChange={(e) => setMinute(Math.max(0, Math.min(59, Number(e.target.value) || 0)))} />
               </label>
             ) : kind === "cron" ? null : kind === "once" ? (
               <label>
                 At
-                <input type="datetime-local" aria-label="Once at" value={onceAt} onChange={(e) => setOnceAt(e.target.value)} />
+                <input className="input input-short" type="datetime-local" aria-label="Once at" value={onceAt} onChange={(e) => setOnceAt(e.target.value)} />
               </label>
             ) : (
               <label>
                 At
-                <input type="time" aria-label="At" value={time} onChange={(e) => setTime(e.target.value)} />
+                <input className="input input-short" type="time" aria-label="At" value={time} onChange={(e) => setTime(e.target.value)} />
               </label>
             )}
             <label>
@@ -458,16 +437,10 @@ export function RoutinesDialog({ harnesses, workspaces, bots, rooms, onClose, on
               <input className="input input-short" aria-label="Timezone" placeholder="this machine" value={timezone} onChange={(e) => setTimezone(e.target.value)} />
             </label>
             {kind === "weekly" ? (
-              <label>
-                Day
-                <select aria-label="Day" value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
-                  {WEEKDAYS.map((day, index) => (
-                    <option key={day} value={index}>
-                      {day}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="routines-pick">
+                <span>Day</span>
+                <Select label="Day" value={String(weekday)} options={WEEKDAYS.map((day, index) => ({ value: String(index), label: day }))} onChange={(next) => setWeekday(Number(next))} />
+              </div>
             ) : null}
           </div>
           {kind === "cron" ? (
@@ -489,7 +462,7 @@ export function RoutinesDialog({ harnesses, workspaces, bots, rooms, onClose, on
           <div className="routines-picks">
             <label>
               Stop after
-              <input type="date" aria-label="Runs until" value={until} onChange={(e) => setUntil(e.target.value)} />
+              <input className="input input-short" type="date" aria-label="Runs until" value={until} onChange={(e) => setUntil(e.target.value)} />
             </label>
             <label>
               Runs

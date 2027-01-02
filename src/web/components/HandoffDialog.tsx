@@ -34,8 +34,10 @@ import { startAlignedTimer } from "../aligned-clock.js";
 import type { Computer, ComputersResponse } from "../api.js";
 import { Collapse } from "./Collapse.js";
 import { load, save } from "../storage.js";
+import { ComboInput } from "./ComboInput.js";
 import { Dialog } from "./Dialog.js";
 import { ModelPicker } from "./ModelPicker.js";
+import { Select, agentOption } from "./Select.js";
 
 /** Makes the request. Resolves once the new chat is open; throws what the server said otherwise. */
 export type RunHandoff = (harnessId: string, opts: HandoffOptions, key: string) => Promise<void>;
@@ -318,14 +320,11 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
             <div className="handoff-repository">
               <div className="handoff-repo-field">
                 <label className="handoff-label" htmlFor={`${baseId}-computer`}>Computer</label>
-                <select id={`${baseId}-computer`} className="select" value={computer === "" ? firstAllowed : computer} disabled={busy || !computersRead || destinationsList.length === 0} onChange={(event) => setComputer(event.target.value)}>
-                  {destinationsList.map((choice) => <option key={choice.id} value={choice.id} disabled={choice.blocked !== null}>{choice.name}{choice.blocked ? ` (${choice.blocked})` : ""}</option>)}
-                </select>
+                <Select id={`${baseId}-computer`} label="Computer" wide value={computer === "" ? firstAllowed : computer} placeholder="No linked computer" disabled={busy || !computersRead} options={destinationsList.map((choice) => ({ value: choice.id, label: choice.name, disabled: choice.blocked !== null, hint: choice.blocked ?? "" }))} onChange={setComputer} />
               </div>
               <div className="handoff-repo-field">
                 <label className="handoff-label" htmlFor={repoId}>Repository</label>
-                <input id={repoId} className="input" list={`${repoId}-folders`} value={targetRepo} placeholder="/home/you/project" disabled={busy || !reachable} required onChange={(event) => setTargetRepo(event.target.value)} />
-                <datalist id={`${repoId}-folders`}>{remoteFolders.map((folder) => <option key={folder.id} value={folder.path}>{folder.name}</option>)}</datalist>
+                <ComboInput id={repoId} menuLabel="Repositories there" value={targetRepo} options={remoteFolders.map((folder) => ({ value: folder.path, label: folder.name, hint: folder.path }))} placeholder="/home/you/project" disabled={busy || !reachable} required onChange={setTargetRepo} />
               </div>
             </div>
           </Collapse>
@@ -384,22 +383,16 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
             {writing && writer ? (
               <div className="handoff-writer" role="group" aria-label="Writer">
                 <span className="handoff-label">Writer</span>
-                <select
-                  className="select select-small"
-                  aria-label="Writer harness"
+                <Select
+                  label="Writer harness"
                   value={writer.harness}
                   disabled={busy}
-                  onChange={(e) => {
+                  options={writers.map((h) => agentOption(h))}
+                  onChange={(harness) => {
                     setWriterCatalog(null);
-                    setPick({ harness: e.target.value, model: null });
+                    setPick({ harness, model: null });
                   }}
-                >
-                  {writers.map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.displayName}
-                    </option>
-                  ))}
-                </select>
+                />
                 {writerModels ? (
                   <ModelPicker
                     models={writerCatalog?.id === writer.harness ? writerCatalog.models : []}

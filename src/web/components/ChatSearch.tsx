@@ -12,7 +12,7 @@ import { IconSearch, IconTerminal, IconWarning } from "../icons.js";
 import { ago } from "../turns.js";
 import { Dialog } from "./Dialog.js";
 import { HarnessMark } from "./HarnessMark.js";
-import { Select } from "./Select.js";
+import { Select, agentOption } from "./Select.js";
 import { Segmented } from "./Segmented.js";
 import { isModKey, keyHint } from "../shortcuts.js";
 import { browserSessions, matchesBrowserFilters, type BrowserAge, type BrowserStatus, type SessionBrowserFilters } from "../unified-navigation.js";
@@ -220,7 +220,7 @@ export function ChatSearch({
           }}
         />
         <div className="session-browser-filters">
-          <Select label="Filter by harness" value={filters.harnessId ?? ""} onChange={(v) => set("harnessId", v || null)} options={[{ value: "", label: "Any harness" }, ...harnesses.map((h) => ({ value: h.id, label: h.displayName }))]} />
+          <Select label="Filter by harness" value={filters.harnessId ?? ""} onChange={(v) => set("harnessId", v || null)} options={[{ value: "", label: "Any harness" }, ...harnesses.map((h) => agentOption(h))]} />
           <Select label="Filter by project" value={filters.workspaceId ?? ""} onChange={(v) => set("workspaceId", v || null)} options={[{ value: "", label: "Any project" }, ...overview.workspaces.map((w) => ({ value: w.id, label: w.name }))]} />
           <Select
             label="Filter by state"

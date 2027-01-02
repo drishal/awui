@@ -65,7 +65,9 @@ src/web/styles/` finds a class's rules.
 |---|---|---|
 | A button | `btn` (`btn-primary`, `btn-danger`), `icon-btn` for a glyph only; `is-on` for a pressed toggle | `controls.css` |
 | A menu or popover list | `<ul className="menu-list">` with plain `<button>` items (the list styles them), `useMenuKeys`, `useDismiss`, `useLeave` for its exit | `header.css`, `glass.css`, `hooks.ts` |
-| A dropdown | `Select.tsx` (the composer's pill and its menu); in Rune's Settings `settings_ui.rs`'s `select_button`, with the list put on the window by the section's `overlay` | `model-picker.css` (`.pill-trigger`, `.harness-menu`) |
+| A dropdown | `Select.tsx` (the composer's pill and its menu; `agentOption` for an agent, with its mark; typed letters find a row). Never a native `<select>`; in Rune's Settings `settings_ui.rs`'s `select_button`, with the list put on the window by the section's `overlay` | `model-picker.css` (`.pill-trigger`, `.harness-menu`) |
+| A text field with suggestions | `ComboInput.tsx` (free text, with the same menu under it). Never a native `<datalist>` | `controls.css` |
+| An agent, a model and a level | `AgentModelPicker.tsx` (the composer's three pickers in one pill, for a form); Rune's `pick_pill.rs` | `composer.css` |
 | Two to five exclusive choices | `Segmented.tsx` (its face glides with `SlidingIndicator.tsx`) | `controls.css`, `indicator.css` |
 | An on/off setting | `Switch.tsx` | `controls.css` |
 | A dialog or a phone sheet | `Dialog.tsx` (its exit is `useSheetClose`) | `banners-dialogs.css`, `phones.css` |

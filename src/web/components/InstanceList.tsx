@@ -9,7 +9,7 @@ import { INSTANCE_BASE_IDS, INSTANCE_FOLDER_VARS, type HarnessInstanceSettings, 
 import { IconPlus, IconX } from "../icons.js";
 import { instanceIdFor } from "../instance-draft.js";
 import { HarnessMark } from "./HarnessMark.js";
-import { Select } from "./Select.js";
+import { Select, agentOption } from "./Select.js";
 
 interface Props {
   rows: HarnessInstanceSettings[];
@@ -27,7 +27,7 @@ interface Props {
 export function InstanceList({ rows, harnesses, taken, editable, issue, onChange, onAdd }: Props) {
   const bases = INSTANCE_BASE_IDS.flatMap((id) => {
     const h = harnesses.find((s) => s.id === id);
-    return h ? [{ id, name: h.displayName }] : [];
+    return h ? [{ id, name: h.displayName, harness: h }] : [];
   });
   const nameOf = (id: string) => bases.find((b) => b.id === id)?.name ?? id;
   const [of, setOf] = useState<InstanceBaseId | "">("");
@@ -70,7 +70,7 @@ export function InstanceList({ rows, harnesses, taken, editable, issue, onChange
       ) : null}
       {bases.length > 0 ? (
         <div className="instance-add" role="group" aria-label="Add an instance">
-          <Select label="Harness to copy" value={base} disabled={!editable} options={bases.map((b) => ({ value: b.id, label: b.name }))} onChange={(value) => setOf(value as InstanceBaseId)} />
+          <Select label="Harness to copy" value={base} disabled={!editable} options={bases.map((b) => agentOption(b.harness))} onChange={(value) => setOf(value as InstanceBaseId)} />
           <input className="input" aria-label="New instance name" placeholder={`${nameOf(base)} (work)`} value={name} maxLength={48} disabled={!editable} onChange={(e) => setName(e.target.value)} />
           <input
             className="input launch-mono"

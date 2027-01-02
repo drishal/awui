@@ -349,7 +349,6 @@ function AddMember({
             value: b.id,
             label: b.name,
             hint: b.harnessId + (b.role ? ` · ${b.role}` : ""),
-            dot: `var(--harness-${b.harnessId}, var(--muted))`,
           }))}
         />
       </FormRow>

@@ -4,7 +4,7 @@ import { moveId } from "../agent-order.js";
 import { api } from "../api.js";
 import { IconChevronDown, IconChevronUp, IconGrip, IconPlus, IconX } from "../icons.js";
 import { FormRow } from "./FormRow.js";
-import { Select, type SelectOption } from "./Select.js";
+import { Select, agentOption, type SelectOption } from "./Select.js";
 import { Switch } from "./Switch.js";
 
 const MODES = [
@@ -33,7 +33,7 @@ function Target({ entry, index, harnesses, workspaceId, disabled, onChange }: {
       .catch(() => undefined);
     return () => { active = false; };
   }, [source, workspaceId]);
-  const agents: SelectOption[] = harnesses.map((h) => ({ value: h.id, label: h.displayName, disabled: !h.available || h.enabled === false }));
+  const agents: SelectOption[] = harnesses.map((h) => agentOption(h, { disabled: !h.available || h.enabled === false }));
   if (!harness) agents.push({ value: entry.harness, label: entry.harness, disabled: true });
   const choices = [{ value: "", label: "Harness default" }, ...(models ?? []).map((model) => ({ value: model.key, label: `${model.name} · ${model.provider}` }))];
   if (entry.model && !choices.some(({ value }) => value === entry.model)) choices.push({ value: entry.model, label: entry.model });

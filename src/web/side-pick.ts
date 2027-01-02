@@ -4,6 +4,13 @@
 import type { ChatConfig, ModelInfo, sideThreadSchema } from "../shared/protocol.js";
 import type { z } from "zod";
 
+/** What an agent offers in this project, as `/api/harnesses/:id/models` answers. */
+export interface RunCatalog {
+  models: ModelInfo[];
+  thinkingLevels: string[];
+  defaultModel: { model: string; thinkingLevel: string | null } | null;
+}
+
 export interface SidePick {
   harnessId: string;
   /** Null: the harness's own default. */

@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { HarnessStatus } from "../../shared/protocol.js";
 import { errorText } from "../api.js";
 import { Dialog } from "./Dialog.js";
+import { Select, agentOption } from "./Select.js";
 
 export function SecondOpinionDialog({
   turn,
@@ -43,17 +44,10 @@ export function SecondOpinionDialog({
         <p className="muted">
           The turn goes to another harness as the first prompt of an ordinary chat in this project, which opens beside this one. It reviews and changes nothing.
         </p>
-        <label className="form-row">
+        <div className="form-row">
           <span>Ask</span>
-          <select aria-label="Harness to ask" value={harness} disabled={others.length === 0 || sending} onChange={(e) => setHarness(e.target.value)}>
-            {others.length === 0 ? <option value={from}>No other harness is available</option> : null}
-            {others.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.displayName}
-              </option>
-            ))}
-          </select>
-        </label>
+          <Select label="Harness to ask" value={harness} placeholder="No other harness is available" options={others.map((h) => agentOption(h))} disabled={sending} onChange={setHarness} />
+        </div>
         <label className="form-row">
           <span>Question</span>
           <textarea

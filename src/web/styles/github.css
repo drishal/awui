@@ -135,9 +135,17 @@
 }
 
 /* Proposal fields may be long; the task list scrolls without losing the existing dialog shell. */
-.dialog:has(.worker-plan-editor) { height: min(86dvh, 760px); }
+.dialog:has(.worker-plan-editor > form) { height: min(86dvh, 760px); }
+/* The form scrolls; the proposal's own buttons stay under it. */
+.dialog-body:has(> .worker-plan-editor > form) { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .worker-plan-editor { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.worker-plan-editor > form { min-height: 0; overflow-y: auto; padding-right: 4px; }
+.worker-plan-editor > form { display: grid; flex: 1; align-content: start; gap: 12px; min-height: 0; overflow-y: auto; padding-right: 4px; }
+.worker-plan-editor > form > .btn { justify-self: start; }
+.worker-plan-editor fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--hairline); border-radius: var(--r-sm); }
+.worker-plan-editor legend { padding: 0 6px; margin-left: -6px; font-weight: 600; }
+.worker-plan-field { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: var(--pill-h); }
+.worker-plan-field > span { flex: none; min-width: 64px; color: var(--text-2); }
+.worker-plan-picks { display: grid; gap: 6px; margin: 8px 0; }
 /* Order and status stay visible while one file's real diff is read at a time. */
 .pr-tour { display: grid; gap: 14px; margin-top: 12px; }
 .pr-tour-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }

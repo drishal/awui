@@ -12,6 +12,7 @@ import { anchorOf, buildLineIndex, collectChanges, commentable, commentKey, plac
 import { useAttribution } from "../attribution.js";
 import { load, save } from "../storage.js";
 import { FileLink } from "./FileLink.js";
+import { Select, agentOption } from "./Select.js";
 import { DiffBadge, DiffView } from "./ToolBody.js";
 import { Dot } from "./Dot.js";
 import { isModKey } from "../shortcuts.js";
@@ -414,33 +415,30 @@ export function ReviewPanel({
                 This chat
                 <span className="muted">{busy ? (followUp ? " — it is working, so they queue as a follow-up" : " — wait until it is idle") : null}</span>
               </label>
-              <label>
-                <input type="radio" name="review-target" checked={where === "new"} onChange={() => { setWhere("new"); void loadChats(); }} />
-                A new chat
-                <select aria-label="New chat's harness" value={newHarness} onChange={(e) => setNewHarness(e.target.value)}>
-                  {harnesses.filter((h) => h.available).map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.displayName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <input type="radio" name="review-target" checked={where === "session"} onChange={() => { setWhere("session"); void loadChats(); }} />
-                Another chat of this project
-                <select aria-label="Chat to send to" value={session} onChange={(e) => setSession(e.target.value)}>
-                  <option value="">{chats === null ? "Loading…" : "Choose a chat"}</option>
-                  {(chats ?? []).map((c) => {
-                    const blocked = c.status !== undefined && c.status !== "idle" && c.status !== "error" && !(harnesses.find((h) => h.id === c.harnessId)?.capabilities.supportsFollowUp ?? false);
-                    return (
-                      <option key={c.id} value={c.id} disabled={blocked}>
-                        {c.title || "New chat"}
-                        {c.status === "running" ? " · working" : c.liveChatId ? "" : " · resumes it"}
-                      </option>
-                    );
+              <div className="review-send-row">
+                <label>
+                  <input type="radio" name="review-target" checked={where === "new"} onChange={() => { setWhere("new"); void loadChats(); }} />
+                  A new chat
+                </label>
+                <Select label="New chat's harness" value={newHarness} options={harnesses.filter((h) => h.available).map((h) => agentOption(h))} onChange={setNewHarness} />
+              </div>
+              <div className="review-send-row">
+                <label>
+                  <input type="radio" name="review-target" checked={where === "session"} onChange={() => { setWhere("session"); void loadChats(); }} />
+                  Another chat of this project
+                </label>
+                <Select
+                  label="Chat to send to"
+                  value={session}
+                  placeholder={chats === null ? "Loading…" : chats.length === 0 ? "No other chat" : "Choose a chat"}
+                  options={(chats ?? []).map((c) => {
+                    const harness = harnesses.find((h) => h.id === c.harnessId);
+                    const blocked = c.status !== undefined && c.status !== "idle" && c.status !== "error" && !(harness?.capabilities.supportsFollowUp ?? false);
+                    return { value: c.id, label: c.title || "New chat", harness, disabled: blocked, hint: c.status === "running" ? "working" : c.liveChatId ? "" : "resumes it" };
                   })}
-                </select>
-              </label>
+                  onChange={setSession}
+                />
+              </div>
             </fieldset>
             <div className="review-send-actions">
               <button type="button" className="btn btn-small" onClick={() => setPicking(false)}>

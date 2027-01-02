@@ -142,14 +142,15 @@ fn field(s: &State, label: &'static str, edit: &TextEdit, key: String, area: boo
             else { TextInput::new(edit).label(label).width(None).on_edit(on_edit).build(&s.kit).key(key) })
 }
 
-/// The native equivalent of a native `<select>`: one named button and an anchored menu below it.
+/// A form's dropdown across its column: the same tinted face as `settings_ui::select_button`, with an anchored menu below it.
 fn select(s: &State, id: String, label: &str, current: &str, disabled: bool) -> El {
     let t = &s.theme;
-    row().key(format!("worker-select-{id}")).w_full().h(36.0).px(10.0).gap(8.0).radius(8.0).fill(t.bg).border(1.0, t.hairline_strong()).center_y()
-        .role("button").label(format!("{label}: {current}")).focusable(!disabled).disabled(disabled).hover(t.hover())
+    let open = s.worker_plan_menu.as_deref() == Some(id.as_str());
+    row().key(format!("worker-select-{id}")).w_full().h(32.0).pl(12.0).pr(10.0).gap(6.0).radius(10.0).fill(if open { t.active() } else { t.hover() }).center_y()
+        .role("button").label(format!("{label}: {current}")).focusable(!disabled).disabled(disabled).hover(t.active())
         .on_press(move |s: &mut State| if !disabled { s.worker_plan_menu = Some(id.clone()); })
         .child(text(current.to_string()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0))
-        .child(icon("worker-select-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
+        .child(icon("worker-select-chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN))
 }
 
 fn harness_name(s: &State, id: &str) -> String {

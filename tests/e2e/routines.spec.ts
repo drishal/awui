@@ -1,7 +1,7 @@
 // Routines: a prompt on a cadence, made from the palette, listed, run now, read back
 // (its last runs), switched off, and removed.
 import { expect, test } from "@playwright/test";
-import { signInAndOpen } from "./helpers.js";
+import { selectField, signInAndOpen } from "./helpers.js";
 
 test("a routine is created, listed with its cadence, run once now, switched off, and deleted", async ({ page }) => {
   await signInAndOpen(page);
@@ -46,7 +46,11 @@ test("a cron routine is made from an expression and says when it next runs", asy
 
   await dialog.getByLabel("Routine name").fill("Cron nightly");
   await dialog.getByLabel("Prompt").fill("Review today's commits");
-  await dialog.getByLabel("When").selectOption("cron");
+  // Typing a name finds its row, as on a native select.
+  await selectField(dialog, "When").focus();
+  await page.keyboard.type("cr");
+  await page.keyboard.press("Enter");
+  await expect(selectField(dialog, "When")).toHaveAttribute("data-value", "cron");
   await dialog.getByLabel("Cron expression").fill("0 9 * * 1-5");
   await dialog.getByLabel("Timezone").fill("Europe/Berlin");
   await dialog.getByRole("button", { name: "Add routine" }).click();

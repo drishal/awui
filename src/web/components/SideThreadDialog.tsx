@@ -7,17 +7,10 @@ import { useRef, useState } from "react";
 import type { HarnessStatus, ModelInfo } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import type { ChatState } from "../chat-state.js";
+import type { RunCatalog } from "../side-pick.js";
 import { levelsFor, parentPick, sidePickBody, type SidePickBody } from "../side-pick.js";
+import { AgentModelPicker } from "./AgentModelPicker.js";
 import { Dialog } from "./Dialog.js";
-import { HarnessMenu } from "./HarnessMenu.js";
-import { ModelPicker } from "./ModelPicker.js";
-import { ThinkingPicker } from "./ThinkingPicker.js";
-
-interface Catalog {
-  models: ModelInfo[];
-  thinkingLevels: string[];
-  defaultModel: { model: string; thinkingLevel: string | null } | null;
-}
 
 export function SideThreadDialog({
   turn,
@@ -37,8 +30,8 @@ export function SideThreadDialog({
   // The parent as it was when the form opened: a change in the chat behind it must not turn an untouched form into a pick.
   const [parent] = useState(() => parentPick(chat));
   const [pick, setPick] = useState(parent);
-  const [own, setOwn] = useState<Catalog>({ models: chat.config.models, thinkingLevels: chat.config.thinkingLevels, defaultModel: null });
-  const [other, setOther] = useState<Catalog | null>(null);
+  const [own, setOwn] = useState<RunCatalog>({ models: chat.config.models, thinkingLevels: chat.config.thinkingLevels, defaultModel: null });
+  const [other, setOther] = useState<RunCatalog | null>(null);
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,12 +43,11 @@ export function SideThreadDialog({
   const caps = foreign ? harness?.capabilities : chat.capabilities;
   const catalog = foreign ? other : own;
   const models = catalog?.models ?? [];
-  const levels = levelsFor(models, pick.model ?? catalog?.defaultModel?.model ?? null, catalog?.thinkingLevels ?? []);
 
   const read = async (harnessId: string, refresh = false) => {
     const seq = ++reading.current;
     try {
-      const answer = await api<{ models: ModelInfo[]; thinkingLevels?: string[]; defaultModel?: Catalog["defaultModel"] }>(
+      const answer = await api<{ models: ModelInfo[]; thinkingLevels?: string[]; defaultModel?: RunCatalog["defaultModel"] }>(
         `/api/harnesses/${encodeURIComponent(harnessId)}/models?workspaceId=${encodeURIComponent(chat.workspace.id)}${refresh ? "&refresh=1" : ""}`,
       );
       if (seq !== reading.current) return;
@@ -64,7 +56,9 @@ export function SideThreadDialog({
       else setOther(next);
     } catch (e) {
       // The side chat can still start on the harness's own default.
-      if (seq === reading.current) setError(errorText(e));
+      if (seq !== reading.current) return;
+      setError(errorText(e));
+      if (harnessId !== parent.harnessId) setOther((current) => current ?? { models: [], thinkingLevels: [], defaultModel: null });
     }
   };
   const pickHarness = (harnessId: string) => {
@@ -118,46 +112,24 @@ export function SideThreadDialog({
             void send();
           }}
         />
-        <div className="composer-controls" role="group" aria-label="Who answers">
-          <div className="composer-pill">
-            <HarnessMenu
-              variant="chip"
-              label={`Agent for this side chat: ${name}`}
-              menuLabel="Answered by"
-              currentId={pick.harnessId}
-              disabled={sending}
-              choices={harnesses
-                .filter((h) => h.id === parent.harnessId || h.capabilities.supportsProjectFolders)
-                .map((h) => ({ harness: h, blocked: h.available || h.id === parent.harnessId ? null : (h.reason ?? "Not available") }))}
-              onPick={pickHarness}
-            />
-            {caps?.supportsModelSelection && models.length > 0 ? (
-              <div className="composer-pill-settings">
-                <ModelPicker
-                  models={models}
-                  current={pick.model}
-                  defaultModel={catalog?.defaultModel ? { ...catalog.defaultModel, thinkingLevel: null } : null}
-                  harnessId={pick.harnessId}
-                  disabled={sending}
-                  onSelect={pickModel}
-                  onRefresh={() => read(pick.harnessId, true)}
-                  emptyLabel="Default model"
-                />
-                {caps.supportsThinkingLevel && levels.length > 0 ? (
-                  <ThinkingPicker
-                    levels={levels}
-                    current={pick.thinkingLevel}
-                    sent={null}
-                    defaultLevel="Model default"
-                    inherited={pick.model ? null : catalog?.defaultModel?.thinkingLevel}
-                    disabled={sending}
-                    onSelect={(thinkingLevel) => setPick({ ...pick, thinkingLevel })}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </div>
+        <AgentModelPicker
+          choices={harnesses
+            .filter((h) => h.id === parent.harnessId || h.capabilities.supportsProjectFolders)
+            .map((h) => ({ harness: h, blocked: h.available || h.id === parent.harnessId ? null : (h.reason ?? "Not available") }))}
+          harnessId={pick.harnessId}
+          caps={caps}
+          catalog={catalog}
+          model={pick.model}
+          thinkingLevel={pick.thinkingLevel}
+          groupLabel="Who answers"
+          agentLabel={`Agent for this side chat: ${name}`}
+          menuLabel="Answered by"
+          disabled={sending}
+          onAgent={pickHarness}
+          onModel={pickModel}
+          onLevel={(thinkingLevel) => setPick({ ...pick, thinkingLevel })}
+          onRefresh={() => read(pick.harnessId, true)}
+        />
         {foreign ? <p className="muted">This conversation's text goes to {name}.</p> : null}
         {error ? (
           <p className="notice notice-error" role="alert">

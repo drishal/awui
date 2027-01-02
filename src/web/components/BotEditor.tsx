@@ -15,7 +15,7 @@ import { ConfirmButton } from "./ConfirmButton.js";
 import { Dialog } from "./Dialog.js";
 import { BotMemoryTab } from "./BotMemoryTab.js";
 import { FormRow } from "./FormRow.js";
-import { Select } from "./Select.js";
+import { Select, agentOption } from "./Select.js";
 import { Switch } from "./Switch.js";
 import { ModelPicker } from "./ModelPicker.js";
 
@@ -253,12 +253,9 @@ export function BotEditor({
                   label="Harness"
                   value={harnessId}
                   onChange={setHarnessId}
-                  options={harnesses.map((h) => ({
-                    value: h.id,
-                    label: h.displayName,
+                  options={harnesses.map((h) => agentOption(h, {
                     hint: h.available ? (h.version ?? "") : (h.reason ?? "not installed"),
                     disabled: !h.available,
-                    dot: `var(--harness-${h.id}, var(--muted))`,
                   }))}
                 />
               )}

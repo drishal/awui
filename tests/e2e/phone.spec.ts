@@ -6,7 +6,7 @@
 // another app arriving in a new chat's composer, the composer's settings folded
 // into one chip, and the permission list kept on screen from its row in that sheet.
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, openChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, openChat, selectField, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 // The share target is the service worker's, so this file lets it run (playwright.config.ts blocks it elsewhere).
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "allow" });
@@ -313,7 +313,7 @@ test("the handoff pane has the writer box, its pickers, the time it takes, and S
   await write.check();
   // The writer's pickers stack inside the pane, and fit it.
   const writer = pane.getByRole("group", { name: "Writer" });
-  await expect(writer.getByRole("combobox", { name: "Writer harness" })).toHaveValue("fake");
+  await expect(selectField(writer, "Writer harness")).toHaveAttribute("data-value", "fake");
   const box = await writer.boundingBox();
   const paneBox = await pane.locator(".handoff-form").boundingBox();
   expect(box!.x).toBeGreaterThanOrEqual(paneBox!.x - 1);

@@ -14,6 +14,7 @@ import { IconChevronDown, IconPlus, IconX } from "../icons.js";
 import { AcpAddDialog } from "./AcpAddDialog.js";
 import { Collapse } from "./Collapse.js";
 import { HarnessMark } from "./HarnessMark.js";
+import { Select } from "./Select.js";
 
 interface Props {
   values: AcpAgentRow[];
@@ -221,18 +222,14 @@ export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons,
                 <div className="acp-group">
                   <span className="form-label acp-group-title">Auth &amp; environment</span>
                   <AcpField label="Auth method" help="Which sign-in the agent uses. Leave on default unless the agent asks" controlId={`${id}-auth-${i}`}>
-                    <select className="input" id={`${id}-auth-${i}`} aria-label="ACP agent auth method" value={otherAuth[i] !== undefined ? "__other" : auth.stored} disabled={!editable} onChange={(e) => {
-                      const value = e.target.value;
+                    <Select id={`${id}-auth-${i}`} label="ACP agent auth method" value={otherAuth[i] !== undefined ? "__other" : auth.stored} disabled={!editable} options={[...auth.options, { value: "__other", label: "Other…" }]} onChange={(value) => {
                       if (value === "__other") {
                         setOtherAuth((state) => ({ ...state, [i]: auth.known.has(auth.stored) ? "" : auth.stored }));
                         return;
                       }
                       setOtherAuth((state) => (state[i] === undefined ? state : { ...state, [i]: undefined }));
                       change(i, { authMethod: value });
-                    }}>
-                      {auth.options.map((option) => <option key={option.value === "" ? "default" : option.value} value={option.value}>{option.label}</option>)}
-                      <option value="__other">Other…</option>
-                    </select>
+                    }} />
                     {otherAuth[i] !== undefined ? <><label className="visually-hidden" htmlFor={`${id}-auth-other-${i}`}>Custom auth method</label><input className="input" id={`${id}-auth-other-${i}`} aria-label="ACP agent custom auth method" placeholder="auth method (optional)" spellCheck={false} autoComplete="off" value={otherAuth[i]} disabled={!editable} onChange={(e) => { const value = e.target.value; setOtherAuth((state) => ({ ...state, [i]: value })); change(i, { authMethod: value }); }} /></> : null}
                   </AcpField>
                   <div className="acp-field">

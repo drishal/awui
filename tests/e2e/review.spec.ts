@@ -2,7 +2,7 @@
 // be resolved, and the open ones go to an agent as one numbered prompt — to this
 // chat, to a new chat, or to another chat of the same project.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { newChat, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { newChat, pickOption, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
 
 const prompts = (page: Page) => page.getByTestId("user-prompt");
 
@@ -77,7 +77,7 @@ test("the batch goes to another chat of the same project, which receives one pro
 
   await dialog.getByRole("button", { name: "Send 1 comment" }).click();
   await dialog.getByRole("radio", { name: /Another chat of this project/ }).check();
-  await dialog.getByLabel("Chat to send to").selectOption({ label: "the second chat" });
+  await pickOption(dialog, "Chat to send to", "the second chat");
   await dialog.getByRole("button", { name: "Send", exact: true }).click();
   await expect(dialog.getByRole("status")).toContainText("Sent 1 comment to the second chat");
 

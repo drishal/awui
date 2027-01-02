@@ -175,8 +175,7 @@
 /* A text field: a well a shade into the page, its hairline firming under the pointer, and on focus an accent
    edge with a soft halo that eases in (the ring every field shares, in place of the page's outline ring, which
    a text field would show on every click). Invalid reads in --danger; disabled recedes. */
-.input,
-.select {
+.input {
   min-height: 34px;
   padding: 6px 10px;
   border: 1px solid var(--hairline-strong);
@@ -199,13 +198,11 @@
   opacity: 0.7;
 }
 
-.input:hover:not(:disabled, :focus),
-.select:hover:not(:disabled, :focus) {
+.input:hover:not(:disabled, :focus) {
   border-color: color-mix(in srgb, var(--text) 28%, transparent);
 }
 
-.input:focus,
-.select:focus {
+.input:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow:
@@ -223,8 +220,7 @@
     0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent);
 }
 
-.input:disabled,
-.select:disabled {
+.input:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -362,12 +358,6 @@ textarea.input[rows="8"] { min-height: calc(1.5em * 8 + 14px); }
 :where(input[type="checkbox"]:not(.switch), input[type="radio"]):disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.select-small {
-  min-height: 28px;
-  padding: 2px 6px;
-  font-size: 12px;
 }
 
 .checkbox {

@@ -25,7 +25,7 @@ import { DelegationModelList } from "./DelegationModelList.js";
 import { AgentsCard } from "./AgentsCard.js";
 import { roleDraftOf, rolesChanged, rolesPatchOf, type RoleDraft } from "../role-draft.js";
 import { Segmented } from "./Segmented.js";
-import { Select } from "./Select.js";
+import { Select, agentOption } from "./Select.js";
 import { SlidingIndicator } from "./SlidingIndicator.js";
 import { SaveButton, type SaveFace } from "./SaveButton.js";
 import { Switch } from "./Switch.js";
@@ -539,7 +539,7 @@ function CardReaderPicker({ harnesses, workspaceId, harness, model, disabled, on
   useEffect(() => void load(), [harness, workspaceId]);
   const current = catalog?.harness === harness ? catalog : null;
   // A saved agent that is off now stays listed, so the row says what is stored.
-  const options = harnesses.filter((h) => h.capabilities.supportsReadOnlyOpen === true || h.id === harness).map((h) => ({ value: h.id as string, label: h.displayName, ...(h.available ? {} : { hint: h.reason ?? "not available" }) }));
+  const options = harnesses.filter((h) => h.capabilities.supportsReadOnlyOpen === true || h.id === harness).map((h) => agentOption(h, h.available ? {} : { hint: h.reason ?? "not available" }));
   if (harness && !options.some((o) => o.value === harness)) options.push({ value: harness, label: harness, hint: "not available" });
   return (
     <>

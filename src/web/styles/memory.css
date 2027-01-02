@@ -291,7 +291,7 @@
   margin-bottom: 12px;
 }
 
-.memory-note-fields > label {
+.memory-note-fields > :is(label, .memory-note-field) {
   display: flex;
   flex-direction: column;
   gap: 6px;

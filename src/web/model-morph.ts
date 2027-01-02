@@ -10,6 +10,8 @@ import { boxOf } from "./measure.js";
 export const POPUP_ENTER_MS = 190;
 export const POPUP_LEAVE_MS = 140;
 export const MORPH_TRAVEL_PX = 8;
+/** The parts of a dialog that scroll on their own, over a bar that stays: a menu fits inside their visible box. */
+const PANES = ".settings-pane, .worker-plan-editor > form";
 export interface Box { top: number; left: number; right: number; bottom: number }
 
 
@@ -131,8 +133,10 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
           const floor = headerBottom + 8;
           // A scrolling pane fades its last rows, so the menu must end above that fade as well as the bar.
           const ceiling = (bounds?.bottom ?? body.bottom) - inset - (clip ? paneFade(clip) : 0);
-          if (chip.closest(".settings-pane")) {
-            // Settings scrolls a section inside its own pane, and the Save bar sits right under it: the menu has to
+          // A form's select drops under its field wherever it fits, as it does outside a dialog; over it, it hides its own label.
+          const field = chip.closest(".select-wrap") !== null;
+          if (chip.closest(PANES)) {
+            // Settings scrolls a section inside its own pane (the worker plan does too), and the Save bar sits right under it: the menu has to
             // fit that visible box, never hang off the chip into the pane's overflow. The side of the chip with more
             // room takes it, and a catalogue taller than that room scrolls its own list. Both edges hold, so a pane
             // scrolled under an open menu cannot cut its last row, and the menu keeps a gutter off the pane's edge.
@@ -144,7 +148,7 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
             const room = Math.max(aboveRoom, belowRoom, face.classList.contains("model-pop") ? 320 : 0);
             face.style.maxHeight = `${Math.max(120, Math.min(room, ceiling - head))}px`;
             const fit = face.offsetHeight;
-            const wanted = aboveRoom >= belowRoom ? chipRect.top - 8 - fit : chipRect.bottom + 8;
+            const wanted = !(field && fit <= belowRoom) && aboveRoom >= belowRoom ? chipRect.top - 8 - fit : chipRect.bottom + 8;
             const top = Math.min(Math.max(head, wanted), Math.max(head, ceiling - fit));
             face.style.bottom = "auto";
             face.style.top = `${Math.round(top - chipRect.top)}px`;
@@ -153,7 +157,7 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
             const below = chipRect.bottom + 8;
             face.style.maxHeight = `${Math.max(120, ceiling - floor)}px`;
             const availableHeight = face.offsetHeight;
-            const top = above < floor && below + availableHeight <= ceiling ? below : Math.max(floor, above);
+            const top = (field || above < floor) && below + availableHeight <= ceiling ? below : Math.max(floor, above);
             face.style.bottom = "auto";
             face.style.top = `${Math.round(top - chipRect.top)}px`;
           }
@@ -179,7 +183,7 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
     };
     // A Settings section scrolls under an open menu, and that pane's visible box is the menu's only room: the fit is
     // measured again on each scroll, so the pane's edge never cuts the last row.
-    const pane = chip.closest<HTMLElement>(".settings-pane");
+    const pane = chip.closest<HTMLElement>(PANES);
     // Content arriving late can change a card-anchored panel's height and chosen side.
     const grow = new ResizeObserver(() => measure());
     const watch = () => {

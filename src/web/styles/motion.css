@@ -811,11 +811,6 @@
   animation: sheen-sweep var(--dur-spring) var(--ease-out);
 }
 
-/* A select pill's focus is the native select's, so the wrapper has to ask for it. */
-.pill-select:has(select:focus-visible)::after {
-  animation: sheen-sweep var(--dur-spring) var(--ease-out);
-}
-
 @keyframes sheen-sweep {
   0% {
     opacity: 0;

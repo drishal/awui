@@ -12,7 +12,7 @@ import { capabilityWords } from "../team.js";
 import { IconPlus, IconX } from "../icons.js";
 import { Dialog } from "./Dialog.js";
 import { FormRow } from "./FormRow.js";
-import { Select } from "./Select.js";
+import { Select, agentOption } from "./Select.js";
 
 export function StarterTeamDialog({
   harnesses,
@@ -145,7 +145,7 @@ export function StarterTeamDialog({
                       label={`Harness for ${name}`}
                       value={seat.harnessId}
                       onChange={(id) => chooseHarness(seat.role, id)}
-                      options={editing.map((h) => ({ value: h.id, label: h.displayName, hint: h.version ?? "", dot: `var(--harness-${h.id}, var(--muted))` }))}
+                      options={editing.map((h) => agentOption(h, { hint: h.version ?? "" }))}
                     />
                   </FormRow>
                   <SeatModel label={`Model for ${name}`} models={models[seat.harnessId] ?? []} value={seat.model} onChange={(model) => setSeat(seat.role, { model })} />

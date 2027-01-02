@@ -371,9 +371,21 @@
   font-size: 13px;
 }
 
-.review-send select {
-  max-width: 60%;
-  margin-left: auto;
+.review-send-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--pill-h);
+}
+
+.review-send-row > label {
+  flex: none;
+}
+
+/* The long part is a chat's title: it gives way, the choice's own words do not. */
+.review-send-row > .select-wrap {
+  min-width: 0;
 }
 
 .review-send-actions {
@@ -1378,7 +1390,7 @@
   gap: 8px 14px;
 }
 
-.routines-picks label {
+.routines-picks :is(label, .routines-pick) {
   display: flex;
   align-items: center;
   gap: 6px;

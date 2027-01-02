@@ -26,6 +26,15 @@ export async function alwaysShowTabs(page: Page): Promise<void> {
   await page.addInitScript(() => window.localStorage.setItem("awui.openChats", JSON.stringify("always")));
 }
 
+/** A form's select (Select.tsx), by its field's name. What it holds is its `data-value`. */
+export function selectField(scope: Page | Locator, label: string): Locator { return scope.getByRole("button", { name: label, exact: true }); }
+
+/** Choose an option of a form's select, as a person does: open it, press the row. */
+export async function pickOption(scope: Page | Locator, label: string, option: string): Promise<void> {
+  await selectField(scope, label).click();
+  await scope.getByRole("listbox", { name: label, exact: true }).getByRole("option", { name: option, exact: true }).click();
+}
+
 /** Leave a focused project for the all-projects list: the head is one switch button whose menu starts with "All projects". */
 export async function showAllProjects(page: Page): Promise<void> {
   await page.locator(".focus-switch").click();

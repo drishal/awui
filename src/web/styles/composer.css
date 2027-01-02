@@ -1141,6 +1141,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* In a form on a phone there is no room for three names: beside a model the agent is its mark alone (the button keeps its name). */
+@media (max-width: 640px) { .agent-model-picker .composer-pill:has(.composer-pill-settings) .harness-row-name { display: none; } }
 
 /* Every chevron of the row: 12px, muted, and turned while its menu is open. */
 .composer-controls :is(.pill-trigger, .harness-chip, .folder-chip) .icon:last-child:not(:first-child) {
@@ -1428,11 +1430,11 @@
 }
 
 .handoff-form.is-pane .handoff-repo-field .input,
-.handoff-form.is-pane .handoff-repo-field .select {
+.handoff-form.is-pane .handoff-repo-field .select-trigger {
   min-height: 44px;
 }
 
-.handoff-form.is-pane .handoff-writer .select {
+.handoff-form.is-pane .handoff-writer .select-trigger {
   min-height: 44px;
 }
 
@@ -1489,44 +1491,6 @@
   background: var(--hover);
   color: var(--text-2);
 }
-
-/* A picker deepens under the pointer like its trigger: one hover language for the family. */
-.pill-select:hover:has(select:not(:disabled)) {
-  background: var(--active);
-  color: var(--text);
-}
-
-.pill-select select {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 100%;
-  height: 100%;
-  padding: 0 26px 0 12px;
-  border: 0;
-  border-radius: var(--r-control);
-  background: transparent;
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.pill-select select:disabled {
-  opacity: 0.6;
-}
-
-.pill-select .icon {
-  position: absolute;
-  right: 10px;
-  pointer-events: none;
-}
-
-.pill-select select option {
-  background: var(--bg);
-  color: var(--text);
-}
-
 
 .composer-actions {
   display: flex;

@@ -554,6 +554,14 @@
   flex: 1;
 }
 
+/* The chosen agent's mark, in the 16px box the harness chip gives it. */
+.select-trigger > .harness-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 0;
+  background: none;
+}
+
 .select-trigger > .icon {
   flex: none;
   opacity: 0.7;

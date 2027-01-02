@@ -30,6 +30,7 @@ import { api } from "../api.js";
 import { IconCheck, IconNewTab, IconSearch, IconX } from "../icons.js";
 import { Dialog } from "./Dialog.js";
 import { HarnessMark } from "./HarnessMark.js";
+import { Select } from "./Select.js";
 
 type Step = 1 | 2 | 3;
 
@@ -427,12 +428,12 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
           <p className="acp-preview"><span className="acp-preview-label">Runs</span><code>{parsed.error || parsed.command === "" ? "—" : joinCommandLine(parsed.command, parsed.args)}</code></p>
           <div className="acp-form-field">
             <label className="form-label" htmlFor={`${uid}-auth`}>Auth method</label>
-            <select
+            <Select
               id={`${uid}-auth`}
-              className="input"
+              label="Auth method"
               value={otherAuth !== undefined ? "__other" : draft.authMethod}
-              onChange={(event) => {
-                const value = event.target.value;
+              options={authOptions}
+              onChange={(value) => {
                 if (value === "__other") {
                   setOtherAuth(draft.authMethod);
                   return;
@@ -440,9 +441,7 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
                 setOtherAuth(undefined);
                 setDraft({ ...draft, authMethod: value });
               }}
-            >
-              {authOptions.map((option) => <option key={option.value === "" ? "default" : option.value} value={option.value}>{option.label}</option>)}
-            </select>
+            />
             {otherAuth !== undefined ? (
               <>
                 <label className="visually-hidden" htmlFor={`${uid}-auth-other`}>Custom auth method</label>

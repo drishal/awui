@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { chooseHarness, commandChat, expectDraft, newChat, openChat, openIsland, openSettings, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { chooseHarness, commandChat, expectDraft, newChat, openChat, openIsland, openSettings, pickOption, selectField, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 import { isolatedTest } from "./isolated-fixture.js";
 
 const status = (page: Page) => page.getByTestId("chat-status");
@@ -2076,7 +2076,7 @@ test("the handoff dialog has a model write the summary, shows the time it takes,
   await write.check();
   // The chat's own harness writes it by default, and its model is the one to choose from.
   const writer = dialog.getByRole("group", { name: "Writer" });
-  await expect(writer.getByRole("combobox", { name: "Writer harness" })).toHaveValue("fake");
+  await expect(selectField(writer, "Writer harness")).toHaveAttribute("data-value", "fake");
   await expect(writer.getByTestId("model-picker")).toBeVisible();
   await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(dialog.getByRole("button", { name: /^Writing the summary… 0:0\d$/ })).toBeVisible();
@@ -2184,7 +2184,7 @@ test("a copy handoff carries no writer, and a summary carries only the one that 
   await sendAndWait(page, "first tool question");
   const named = await openHandoffToFakeB(page);
   await named.getByRole("radio", { name: /Send it compacted/ }).check();
-  await named.getByRole("group", { name: "Writer" }).getByRole("combobox", { name: "Writer harness" }).selectOption("fake-b");
+  await pickOption(named.getByRole("group", { name: "Writer" }), "Writer harness", "Fake B");
   await named.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
   expect(bodies).toHaveLength(3);
@@ -2203,7 +2203,7 @@ test("a limited chat hands the writing to the target, and says so", async ({ pag
   await dialog.getByRole("radio", { name: /Send it compacted/ }).check();
   await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
   await expect(dialog.getByText("Fake is limited. Fake B writes it.")).toBeVisible();
-  await expect(dialog.getByRole("combobox", { name: "Writer harness" })).toHaveValue("fake-b");
+  await expect(selectField(dialog, "Writer harness")).toHaveAttribute("data-value", "fake-b");
   // Both limited: no one writes, with the reason, and the box is off.
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await page.unroute("**/api/limits**");
@@ -2288,9 +2288,14 @@ test("the handoff dialog offers a linked computer, and a continue opens its remo
   const revealed = dialog.locator(".handoff-repository");
   await expect(revealed).toBeVisible();
   // One first online computer is picked, its folders suggested; the offline one is refused.
-  await expect(revealed.getByRole("combobox", { name: "Computer" })).toHaveValue("desk1234");
-  await expect(revealed.getByRole("combobox", { name: "Computer" }).getByRole("option", { name: /Offline/ })).toBeDisabled();
-  await expect(revealed.getByRole("combobox", { name: "Computer" }).getByRole("option", { name: /full control with agent access/ })).toBeDisabled();
+  const computer = selectField(revealed, "Computer");
+  await expect(computer).toHaveAttribute("data-value", "desk1234");
+  await computer.click();
+  const computers = revealed.getByRole("listbox", { name: "Computer" });
+  await expect(computers.getByRole("option").filter({ hasText: /Offline/ })).toHaveAttribute("aria-disabled", "true");
+  await expect(computers.getByRole("option").filter({ hasText: /full control with agent access/ })).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Escape");
+  await expect(computers).toHaveCount(0);
   await expect(revealed.getByRole("combobox", { name: "Repository" })).toHaveValue("/home/desk/demo");
   // The submit button names the transfer, not a handoff, and the request carries the choice.
   await expect(dialog.getByRole("button", { name: "Continue on…", exact: true })).toBeEnabled();

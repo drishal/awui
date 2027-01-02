@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { ChatState } from "../chat-state.js";
 import type { OauthAccountChoice } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
+import { Select } from "./Select.js";
 
 /** Whether each harness had an account to offer when last asked, so a sheet opened again has its row (or knows it has
  *  none) from its first frame. Only that: which account is current belongs to one chat. */
@@ -31,24 +32,23 @@ export function AccountPicker({ chat }: { chat: ChatState }) {
     <div className="config-row">
       <label htmlFor={`account-${chat.chatId}`} className="config-row-label">Account</label>
       <div className="config-account-picker">
-        <select
+        <Select
           id={`account-${chat.chatId}`}
-          className="input"
-          aria-label="Native session account"
+          label="Native session account"
+          placeholder="Native account…"
           disabled={!idle || busy || !choices}
-          value={choices?.find((choice) => choice.current)?.id ?? "default"}
-          onChange={async (e) => {
+          value={choices?.find((choice) => choice.current)?.id ?? ""}
+          options={(choices ?? []).filter((a) => a.supported).map((a) => ({ value: a.id, label: `${a.provider} account ${a.index}` }))}
+          onChange={async (id) => {
             setBusy(true); setError(null);
             try {
-              await api(`/api/chats/${chat.chatId}/account`, { body: { id: e.target.value } });
+              await api(`/api/chats/${chat.chatId}/account`, { body: { id } });
+              setChoices((current) => current?.map((choice) => ({ ...choice, current: choice.id === id })) ?? null);
             } catch (e) {
               setError(errorText(e));
             } finally { setBusy(false); }
           }}
-        >
-          <option value="default" disabled={true}>Native account…</option>
-          {choices?.filter((a) => a.supported).map((a) => <option key={a.id} value={a.id}>{a.provider} account {a.index}</option>)}
-        </select>
+        />
 
         {error ? <span className="notice-error">{error}</span> : null}
       </div>
