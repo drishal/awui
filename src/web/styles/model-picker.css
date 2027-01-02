@@ -906,9 +906,12 @@ button.harness-chip:disabled {
 .config-sheet .config-row .pill-trigger { height: 44px; }
 @media (pointer: coarse) { .config-sheet .dialog-head .icon-btn { width: 44px; height: 44px; } }
 .composer-pickers > .model-picker > .agent-menu,
-.composer-pickers > .model-picker > .effort-pop,
-.composer-pill-settings > .model-picker > .effort-pop,
 .composer-policy > .model-picker > .permission-menu { bottom: calc(100% + 8px); max-height: min(440px, 55dvh); }
+/* Narrower, the effort menu is a sheet fixed to the window's foot: measured from its chip it would stand above the screen. */
+@media (min-width: 820px) {
+  .composer-pickers > .model-picker > .effort-pop,
+  .composer-pill-settings > .model-picker > .effort-pop { bottom: calc(100% + 8px); max-height: min(440px, 55dvh); }
+}
 /* The measured WAAPI path and fallback both retain whole laid-out content during
  * a short opaque facing-axis translate. Text stays opaque over the hero's large type. */
 @media (min-width: 820px) {
